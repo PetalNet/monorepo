@@ -1,0 +1,10 @@
+services:
+  design-site:
+    image: caddy:2-alpine
+    container_name: design-site
+    restart: unless-stopped
+    command: caddy file-server --root /srv --listen :80
+    volumes:
+      - ./site:/srv:ro
+    ports:
+      - "127.0.0.1:8772:80"

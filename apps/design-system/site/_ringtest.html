@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<style>
+:root{--petal:#bc5638;--surface:#f6f5f3;--bg:#fff;--rule-strong:#d9d7d3;--radius:12px}
+body{background:#fff;font-family:sans-serif;padding:40px;display:flex;flex-wrap:wrap;gap:60px}
+.box{display:flex;flex-direction:column;gap:8px}
+label{font:12px monospace;color:#888}
+
+/* ===== A: original inset box-shadow on overflow:hidden shell (the BUG) ===== */
+.a-shell{width:260px;border-radius:var(--radius);background:var(--bg);overflow:hidden;box-shadow:inset 0 0 0 1.5px var(--petal)}
+.a-shell .bar{padding:8px 12px;border-bottom:1px solid #eee;background:var(--surface);font:11px monospace;color:#888}
+.a-shell .body{padding:18px 20px}
+
+/* ===== B: pseudo ::after ring on the SAME overflow:hidden shell (still clipped) ===== */
+.b-shell{position:relative;width:260px;border-radius:var(--radius);background:var(--bg);overflow:hidden}
+.b-shell::after{content:'';position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1.5px var(--petal);pointer-events:none}
+.b-shell .bar{padding:8px 12px;border-bottom:1px solid #eee;background:var(--surface);font:11px monospace;color:#888}
+.b-shell .body{padding:18px 20px}
+
+/* ===== C: overflow moved to INNER wrapper, ring ::after on non-clipping shell ===== */
+.c-shell{position:relative;width:260px;border-radius:var(--radius);background:var(--bg)}
+.c-clip{border-radius:inherit;overflow:hidden}
+.c-shell::after{content:'';position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1.5px var(--petal);pointer-events:none;z-index:2}
+.c-shell .bar{padding:8px 12px;border-bottom:1px solid #eee;background:var(--surface);font:11px monospace;color:#888}
+.c-shell .body{padding:18px 20px}
+
+/* ===== D: input — pseudo ring needs wrapper (input can't have ::after). Use box-shadow inset on input (no overflow:hidden so should be fine) ===== */
+.d-field input{font:14px sans-serif;background:var(--surface);border:0;border-radius:10px;padding:11px 13px;outline:0;box-shadow:inset 0 0 0 1.5px var(--petal);width:240px}
+
+/* ===== E: swatch.ring reference ===== */
+.e-swatch{width:160px;border-radius:var(--radius);overflow:hidden;background:var(--surface)}
+.e-swatch .chip{height:60px;background:#fff;box-shadow:inset 0 0 0 1.5px var(--petal)}
+</style></head><body>
+<div class="box"><label>A: inset box-shadow on overflow:hidden (BUG)</label>
+<div class="a-shell"><div class="bar">EDITOR</div><div class="body">focused content</div></div></div>
+
+<div class="box"><label>B: ::after ring on overflow:hidden (still clipped)</label>
+<div class="b-shell"><div class="bar">EDITOR</div><div class="body">focused content</div></div></div>
+
+<div class="box"><label>C: ::after ring, overflow on inner wrapper (FIX)</label>
+<div class="c-shell"><div class="c-clip"><div class="bar">EDITOR</div><div class="body">focused content</div></div></div></div>
+
+<div class="box"><label>D: input inset box-shadow (no overflow)</label>
+<div class="d-field"><input value="focused input" /></div></div>
+
+<div class="box"><label>E: swatch.ring reference look</label>
+<div class="e-swatch"><div class="chip"></div></div></div>
+</body></html>
