@@ -23,6 +23,14 @@
   })();
 </script>
 
+<!-- Preload the in-viewport Geist weights so the brand font lands ASAP. The
+     metric-matched 'Geist Fallback' above makes the swap shift-free regardless,
+     but preloading gets Geist painted sooner. crossorigin is required for fonts
+     even same-origin (CORS-mode fetch). -->
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/geist-latin-400-normal.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/geist-latin-500-normal.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/geist-mono-latin-400-normal.woff2">
+
 <style>
 /* ── A11Y UNIT PASS ────────────────────────────────────────────────────
    px → relative units (rem = N/16, em where own-font-relative) so text and
@@ -43,6 +51,21 @@
 @font-face { font-family:'Geist'; font-style:normal; font-weight:600; font-display:swap; src:url('/fonts/geist-latin-600-normal.woff2') format('woff2'); }
 @font-face { font-family:'Geist Mono'; font-style:normal; font-weight:400; font-display:swap; src:url('/fonts/geist-mono-latin-400-normal.woff2') format('woff2'); }
 @font-face { font-family:'Geist Mono'; font-style:normal; font-weight:500; font-display:swap; src:url('/fonts/geist-mono-latin-500-normal.woff2') format('woff2'); }
+
+/* ── Metric-matched fallbacks (the "size-adjust" technique) ───────────────
+   These synthesize a fallback face from a local system font whose box EXACTLY
+   matches real Geist, so the swap (fallback → Geist) reflows NOTHING — zero CLS,
+   while the page still ends up rendered in Geist. Overrides computed from the
+   real woff2 metrics (Geist UPM 1000, ascent 1005, descent −295, lineGap 0) vs
+   the system-font metrics (Arial / Courier New via @capsizecss/metrics), using
+   capsize letter-frequency-weighted avg advance widths:
+     Geist xWidthAvg/em = .54304 ; Arial = .4458  → size-adjust 121.81%
+     Geist Mono = .60000 ; Courier New = .6001    → size-adjust 99.98%
+   ascent/descent overrides are (geist_metric/em) ÷ size-adjust so the adjusted
+   em still maps onto Geist's exact line box. Same family-name ordering as the
+   apps' fontless output: 'Geist', 'Geist Fallback', system-ui. */
+@font-face { font-family:'Geist Fallback'; src:local('Arial'); size-adjust:121.8125%; ascent-override:82.5039%; descent-override:24.2176%; line-gap-override:0%; }
+@font-face { font-family:'Geist Mono Fallback'; src:local('Courier New'),local('Courier'); size-adjust:99.9833%; ascent-override:100.5168%; descent-override:29.5049%; line-gap-override:0%; }
 
 /* ════════════════════════════════════════════════════════════════════
    TOKENS  (canonical — mirrors DESIGN.md §2)
@@ -93,8 +116,8 @@
   --petal-hover:  color-mix(in srgb, var(--petal) 86%, #000);
   --petal-active: color-mix(in srgb, var(--petal) 74%, #000);
 
-  --font-sans: 'Geist', system-ui, -apple-system, sans-serif;
-  --font-mono: 'Geist Mono', ui-monospace, monospace;
+  --font-sans: 'Geist', 'Geist Fallback', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Geist Mono', 'Geist Mono Fallback', ui-monospace, monospace;
 
   /* ── Motion tokens (mirrors DESIGN.md §7) — M3 easing, short durations ── */
   --ease-standard:   cubic-bezier(.2, 0, 0, 1);
@@ -217,7 +240,24 @@ header.top {
   min-height: 2rem; transition: color var(--t), background var(--t);
 }
 .toggle button[aria-pressed='true'] { background: var(--petal); color: var(--on-petal); }
-.toggle svg { width: 0.875rem; height: 0.875rem; }
+.toggle svg, .toggle .i { width: 0.875rem; height: 0.875rem; }
+
+/* ── Icon-box reservation (zero injection reflow) ─────────────────────────
+   Icon glyphs are inlined into the markup at first paint (no post-paint JS
+   injection — see /vendor/icons.js note). As a belt-and-suspenders for any
+   icon that IS built in JS (e.g. the iconography strip), every icon
+   PLACEHOLDER span reserves its glyph's exact box on the span itself — not
+   just on the injected <svg> — so a glyph dropping in cannot grow its parent
+   or shove the page. The header .toggle used to bounce ~124→152px on every
+   reload; reserving the box kills that shift entirely. */
+.i, .ico, .pm-ico, .tick, .compare-tag span:first-child, .rm-note .ico {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+}
+.i > svg, .ico > svg, .pm-ico > svg, .tick > svg {
+  display: block; width: 100%; height: 100%;
+}
+/* compare-tag icon keeps its own explicit 0.8125rem size (rule below) — it has no
+   sized wrapper box, so a 100% svg would balloon to fill the cell (the check/X bug). */
 
 /* (Accent picker removed — round-2. The accent is LOCKED to the theme-aware
    burnt-sienna pair, which swaps automatically by light/dark. No manual switcher.) */
@@ -495,6 +535,16 @@ h2 { font-size: 1.4375rem; font-weight: 500; line-height: 1.22; letter-spacing: 
 .pm-shell .cm-blockquote-line { color: var(--text); }   /* full ink, matches read view (not muted) */
 .pm-shell .cm-rendered-list-mark { color: var(--petal); }   /* petal bullets, matches read view ::marker */
 .pm-shell .cm-gutters { display: none; }
+/* PARKER TWEAK — code-block badge: mirror the READ view's orange + de-cramp on the
+   EDITOR side. The editor's lang label + copy SVG inherit --pm-muted-color (grey), so
+   force var(--petal). The badge is a `float:right` on the open-fence line; positive
+   margins shift a float, so margin-top:4px (down) + margin-right:8px (in from the edge)
+   reproduce the read view's top:4px/right:20px shift PIXEL-FOR-PIXEL (the read pre hangs
+   12px past the editor's fenced line, so read right = 12 + 8 = 20). Keep edit↔read identical. */
+.pm-shell .cm-code-block-info { margin-top: 4px; margin-right: 8px; }
+.pm-shell .cm-code-block-lang-container { color: var(--petal); }
+.pm-shell .cm-code-block-copy-button { color: var(--petal); }
+.pm-shell .cm-code-block-copy-button:hover { color: var(--petal-hover); }
 
 /* Read ⇄ Edit toggle */
 .pm-toggle { margin-left: auto; display: inline-flex; gap: 0.125rem; background: var(--bg); box-shadow: inset 0 0 0 1px var(--rule); border-radius: 999px; padding: 0.125rem; transition: background var(--t); }
@@ -564,8 +614,35 @@ h2 { font-size: 1.4375rem; font-weight: 500; line-height: 1.22; letter-spacing: 
    bg hangs 12px past the text on each side while the code stays at the same x. The
    SAME treatment is mirrored on the editor's .cm-fenced-code-line below, so edit↔read
    stay pixel-identical. Radius bumped to 0.4rem to match the editor's fenced corners. */
-.pm-rendered pre { font: 14px/1.6 var(--font-mono); background: var(--surface); border-radius: 0.4rem; padding: 1.6em 12px; margin: 0 -12px 0 -6px; overflow-x: auto; transition: background var(--t); tab-size: 4; -moz-tab-size: 4; }   /* match the editor's tab-size (4) so TAB-indented code lines up edit↔read */
+.pm-rendered pre { position: relative; font: 14px/1.6 var(--font-mono); background: var(--surface); border-radius: 0.4rem; padding: 1.6em 12px; margin: 0 -12px 0 -6px; overflow-x: auto; transition: background var(--t); tab-size: 4; -moz-tab-size: 4; }   /* position:relative anchors the lang/copy chrome (Bug-1); tab-size 4 matches the editor so TAB-indented code lines up edit↔read */
 .pm-rendered pre code { background: none; border-radius: 0; padding: 0; font-size: 14px; }   /* match editor code-block (14px), override the inline-code 12.5px rule */
+/* BUG-1: code-block chrome (lang badge + copy button) — PIXEL MIRROR of the editor.
+   The editor (ProseMark) renders .cm-code-block-info as a flex pill floated to the
+   top-right of the first fenced line: gap 4.8px, 3.2px padding, Geist Mono. The lang
+   label is --text-mute at 12.8px; the copy button is a 22.4px --surface square with a
+   3.2px radius holding a 16px lucide "copy" SVG (stroke=currentColor, --text-mute).
+   Read reproduces the SAME classes/DOM; here we just pin it to the <pre>'s top-right.
+   The editor floats the badge AT the block's right content edge (= pre's content-right
+   = right:12px past the −12px hang) and vertically on the (read-hidden) open-fence line,
+   whose 22.4px is reserved by the pre's 1.6em padding-top. The editor anchors the
+   badge's TOP at that fence line's top (= the pre's content top), so we do too: top:0
+   (the pre's padding-box top, where the open-fence line begins), right:12px.
+   PARKER TWEAK: badge is on-brand ORANGE (var(--petal)) + de-cramped out of the
+   corner. The READ badge is absolutely positioned, so the inset is top:4px (was 0)
+   + right:20px (was 12 — i.e. the same 12px content-edge alignment PLUS an 8px
+   breathing inset). The EDITOR badge is a `float:right` on the open-fence line, so
+   it gets the IDENTICAL shift via margin-top:4px + margin-right:8px (float honors
+   margins) — see the .pm-shell override below. 4px down keeps it clear of the
+   left-aligned first code line; 8px in floats it off the right edge. */
+.pm-rendered pre .cm-code-block-info { position: absolute; top: 4px; right: 20px; display: flex; align-items: center; gap: 4.8px; padding: 3.2px; margin: 0; font: 14px/22.4px var(--font-mono); color: var(--petal); pointer-events: auto; }
+.pm-rendered pre .cm-code-block-lang-container { font: 400 12.8px/20.48px var(--font-mono); color: var(--petal); text-transform: none; letter-spacing: normal; }
+.pm-rendered pre .cm-code-block-copy-button { display: flex; align-items: center; justify-content: center; width: 22.4px; height: 22.4px; padding: 3.2px; margin: 0; border: 0; border-radius: 3.2px; background: var(--surface); color: var(--petal); cursor: pointer; transition: color var(--t); }
+.pm-rendered pre .cm-code-block-copy-button:hover { color: var(--petal-hover); }
+.pm-rendered pre .cm-code-block-copy-button svg { width: 16px; height: 16px; display: block; }
+/* BUG-2: trailing blank-line spacer. renderMd emits a fixed-height div for the doc's
+   trailing blank lines; zero its inherited block margin so its height is the WHOLE
+   gap (the editor shows each trailing return as exactly one --pm-lh, no extra margin). */
+.pm-rendered .pm-trailing-blank { margin: 0; }
 /* Blockquote: full ink color, same 14px text. Bar position matched to the editor
    (Eli pass 5b): the editor draws a ~2px vertical rule (--pm-blockquote-vertical-
    line-background-color = --rule-strong) ~6px in, with the text at 12px from the
@@ -652,6 +729,46 @@ h2 { font-size: 1.4375rem; font-weight: 500; line-height: 1.22; letter-spacing: 
 .a11y-list .tick { color: var(--petal); flex: none; margin-top: 0.0625rem; width: 1rem; height: 1rem; }
 .a11y-list b { font-weight: 500; } .a11y-list span.d { color: var(--text-mute); }
 
+/* ── Skeleton (loading placeholders) ───────────────────────────────────
+   Paper-and-ink loading state: a calm --surface block with a single, slow
+   accent-free shimmer sweeping across it. Quiet by default — the shimmer is
+   a thin highlight, not a flash. Under prefers-reduced-motion the sweep is
+   removed entirely and the block rests as a static tinted placeholder. */
+.skeleton {
+  position: relative; overflow: hidden;
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  /* the moving highlight: a soft band a hair lighter than the surface (--elev) */
+  background-image: linear-gradient(90deg, transparent 0%, var(--elev) 50%, transparent 100%);
+  background-repeat: no-repeat;
+  background-size: 60% 100%;
+  background-position: -150% 0;
+  animation: skeleton-sweep 1.6s var(--ease-standard) infinite;
+}
+[data-theme='dark'] .skeleton { box-shadow: inset 0 0 0 1px var(--rule); }
+@keyframes skeleton-sweep {
+  from { background-position: -150% 0; }
+  to   { background-position:  250% 0; }
+}
+/* Variants — line / title / box / avatar */
+.skeleton-line  { height: 0.75rem; border-radius: var(--radius-xs); }
+.skeleton-line + .skeleton-line { margin-top: 0.625rem; }
+.skeleton-line.short { width: 55%; }
+.skeleton-line.long  { width: 92%; }
+.skeleton-title { height: 1.125rem; width: 45%; border-radius: var(--radius-xs); }
+.skeleton-box   { width: 100%; height: 6.5rem; border-radius: var(--radius); }
+.skeleton-avatar{ width: 2.5rem; height: 2.5rem; border-radius: 999px; flex: none; }
+/* A skeleton CARD: mirrors .card-filled geometry so the real content drops in
+   with no layout shift once loaded. */
+.skeleton-card  { background: var(--surface); border-radius: var(--radius); padding: var(--s3); }
+.skeleton-card .skeleton { background-color: var(--bg); background-image: linear-gradient(90deg, transparent 0%, var(--surface) 50%, transparent 100%); }
+[data-theme='dark'] .skeleton-card .skeleton { background-color: var(--elev); background-image: linear-gradient(90deg, transparent 0%, var(--surface) 50%, transparent 100%); }
+.skeleton-head  { display: flex; align-items: center; gap: 0.75rem; margin-bottom: var(--s3); }
+.skeleton-head .lines { flex: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; background-image: none; }
+}
+
 /* ── Footer ────────────────────────────────────────────────────────── */
 footer { margin-top: var(--s7); padding: var(--s4) 0 0.5rem; border-top: 1px solid var(--rule); font-size: 0.75rem; color: var(--text-soft); transition: border-color var(--t); }
 footer .mono { color: var(--text-mute); }
@@ -686,8 +803,8 @@ footer .mono { color: var(--text-mute); }
     <div class="spacer"></div>
 
     <div class="toggle" role="group" aria-label="Theme">
-      <button id="t-light" aria-pressed="true"><span class="i" data-icon="sun" aria-hidden="true"></span> Paper</button>
-      <button id="t-dark" aria-pressed="false"><span class="i" data-icon="moon" aria-hidden="true"></span> Ink</button>
+      <button id="t-light" aria-pressed="true"><span class="i" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg></span> Paper</button>
+      <button id="t-dark" aria-pressed="false"><span class="i" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg></span> Ink</button>
     </div>
   </div>
 </header>
@@ -695,7 +812,7 @@ footer .mono { color: var(--text-mute); }
 <main class="wrap">
 
   <section class="hero settle" id="top">
-    <div class="eyebrow"><span class="ico" data-icon="sparkles"></span> The shared system</div>
+    <div class="eyebrow"><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></svg></span> The shared system</div>
     <h1>Paper and ink.<br>One accent.<br>Quiet by default.</h1>
     <p class="ethos">
       The system behind everything PetalCat ships: launchpad, status pages, trackers, and the apps to come.
@@ -706,14 +823,14 @@ footer .mono { color: var(--text-mute); }
   </section>
 
   <section id="color">
-    <div class="eyebrow"><span class="no">01</span><span class="ico" data-icon="palette"></span> Color</div>
+    <div class="eyebrow"><span class="no">01</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg></span> Color</div>
     <h2>Two stories: paper and ink</h2>
     <p class="lede">Not one palette inverted. Ink runs warmer. One accent does the signaling; status colors are functional only. The accent is theme-aware: deeper on paper, brighter on ink. Swatches read live from the active theme.</p>
-    <div class="swatch-grid" id="swatches"></div>
+    <div class="swatch-grid" id="swatches"><div class="swatch ring"><div class="chip" style="background:#ffffff"></div><div class="meta"><div class="name mono">--bg</div><div class="hex">#FFFFFF · paper</div></div></div><div class="swatch"><div class="chip" style="background:#f6f5f3"></div><div class="meta"><div class="name mono">--surface</div><div class="hex">#F6F5F3 · filled cards</div></div></div><div class="swatch ring"><div class="chip" style="background:#fbfaf9"></div><div class="meta"><div class="name mono">--elev</div><div class="hex">#FBFAF9 · hover surface</div></div></div><div class="swatch"><div class="chip" style="background:#ececea"></div><div class="meta"><div class="name mono">--rule</div><div class="hex">#ECECEA · hairline rules</div></div></div><div class="swatch"><div class="chip" style="background:#d9d7d3"></div><div class="meta"><div class="name mono">--rule-strong</div><div class="hex">#D9D7D3 · outlined edge</div></div></div><div class="swatch"><div class="chip" style="background:#161412"></div><div class="meta"><div class="name mono">--text</div><div class="hex">#161412 · ink</div></div></div><div class="swatch"><div class="chip" style="background:#645f59"></div><div class="meta"><div class="name mono">--text-mute</div><div class="hex">#645F59 · secondary</div></div></div><div class="swatch"><div class="chip" style="background:#97928b"></div><div class="meta"><div class="name mono">--text-soft</div><div class="hex">#97928B · tertiary</div></div></div><div class="swatch"><div class="chip" style="background:#bc5638"></div><div class="meta"><div class="name mono">--petal</div><div class="hex">#BC5638 · the accent</div></div></div><div class="swatch"><div class="chip" style="background:color-mix(in srgb, #bc5638 11%, transparent)"></div><div class="meta"><div class="name mono">--petal-soft</div><div class="hex">color-mix(in srgb, #bc5638 11%, transparent) · state layer</div></div></div><div class="swatch"><div class="chip" style="background:#2f8f5b"></div><div class="meta"><div class="name mono">--success</div><div class="hex">#2F8F5B · status only</div></div></div><div class="swatch"><div class="chip" style="background:#c77d11"></div><div class="meta"><div class="name mono">--warning</div><div class="hex">#C77D11 · status only</div></div></div><div class="swatch"><div class="chip" style="background:#c5374b"></div><div class="meta"><div class="name mono">--danger</div><div class="hex">#C5374B · status only</div></div></div></div>
   </section>
 
   <section id="type">
-    <div class="eyebrow"><span class="no">02</span><span class="ico" data-icon="type"></span> Typography</div>
+    <div class="eyebrow"><span class="no">02</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M12 4v16"/><path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"/><path d="M9 20h6"/></svg></span> Typography</div>
     <h2>Geist, used well</h2>
     <p class="lede">One face for UI, one mono for codes and timestamps. No third font. Weight and tracking stay light; only the hero leans into negative tracking. Fonts are self-hosted at build by the <a href="https://npmx.dev/fontless" rel="noopener">fontless</a> Vite plugin, no CDN.</p>
     <div style="margin-top:var(--s3)">
@@ -728,14 +845,14 @@ footer .mono { color: var(--text-mute); }
   </section>
 
   <section id="spacing">
-    <div class="eyebrow"><span class="no">03</span><span class="ico" data-icon="ruler"></span> Spacing</div>
+    <div class="eyebrow"><span class="no">03</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/></svg></span> Spacing</div>
     <h2>An 8-point rhythm</h2>
     <p class="lede">Spacing lands on multiples of 8, with a 4 for tight pairs. The container caps at 880, centered, single-column.</p>
-    <div style="margin-top:14px" id="spaces"></div>
+    <div style="margin-top:14px" id="spaces"><div class="space-row"><span class="space-lbl">4 px</span><span class="space-bar" style="width:16px"></span><span class="space-use">tight pairs</span></div><div class="space-row"><span class="space-lbl">8 px</span><span class="space-bar" style="width:32px"></span><span class="space-use">within a block</span></div><div class="space-row"><span class="space-lbl">16 px</span><span class="space-bar" style="width:64px"></span><span class="space-use">block to block</span></div><div class="space-row"><span class="space-lbl">24 px</span><span class="space-bar" style="width:96px"></span><span class="space-use">page padding · desktop</span></div><div class="space-row"><span class="space-lbl">32 px</span><span class="space-bar" style="width:128px"></span><span class="space-use">major gaps</span></div><div class="space-row"><span class="space-lbl">48 px</span><span class="space-bar" style="width:192px"></span><span class="space-use">between sections</span></div><div class="space-row"><span class="space-lbl">64 px</span><span class="space-bar" style="width:256px"></span><span class="space-use">page top</span></div></div>
   </section>
 
   <section id="components">
-    <div class="eyebrow"><span class="no">04</span><span class="ico" data-icon="component"></span> Components</div>
+    <div class="eyebrow"><span class="no">04</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M15.536 11.293a1 1 0 0 0 0 1.414l2.376 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"/><path d="M2.297 11.293a1 1 0 0 0 0 1.414l2.377 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414L6.088 8.916a1 1 0 0 0-1.414 0z"/><path d="M8.916 17.912a1 1 0 0 0 0 1.415l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.415l-2.377-2.376a1 1 0 0 0-1.414 0z"/><path d="M8.916 4.674a1 1 0 0 0 0 1.414l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"/></svg></span> Components</div>
     <h2>Few, on purpose</h2>
     <p class="lede">Filled cards for content, an outlined variant for tappable tiles. The accent shown in its real states.</p>
 
@@ -754,7 +871,7 @@ footer .mono { color: var(--text-mute); }
     </div>
 
     <div class="sub-h">Tiles</div>
-    <div class="demo-grid" style="margin-top:14px" id="tiles"></div>
+    <div class="demo-grid" style="margin-top:14px" id="tiles"><div class="tile" tabindex="0"><span class="tile-status"></span><div class="tile-icon"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'%23bc5638'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Crect%20width%3D'18'%20height%3D'18'%20x%3D'3'%20y%3D'3'%20rx%3D'2'%20ry%3D'2'%2F%3E%3Ccircle%20cx%3D'9'%20cy%3D'9'%20r%3D'2'%2F%3E%3Cpath%20d%3D'm21%2015-3.086-3.086a2%202%200%200%200-2.828%200L6%2021'%2F%3E%3C%2Fsvg%3E" alt="" width="22" height="22"></div><div class="tile-name">Photos</div><div class="tile-tag">Every photo and video, in one place.</div></div><div class="tile" tabindex="0"><span class="tile-status"></span><div class="tile-icon"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'%23bc5638'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Crect%20width%3D'18'%20height%3D'11'%20x%3D'3'%20y%3D'11'%20rx%3D'2'%20ry%3D'2'%2F%3E%3Cpath%20d%3D'M7%2011V7a5%205%200%200%201%2010%200v4'%2F%3E%3C%2Fsvg%3E" alt="" width="22" height="22"></div><div class="tile-name">Passwords</div><div class="tile-tag">Your logins, kept safe.</div></div><div class="tile" tabindex="0"><span class="tile-status"></span><div class="tile-icon"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'%23bc5638'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Cpath%20d%3D'M20%2013c0%205-3.5%207.5-7.66%208.95a1%201%200%200%201-.67-.01C7.5%2020.5%204%2018%204%2013V6a1%201%200%200%201%201-1c2%200%204.5-1.2%206.24-2.72a1.17%201.17%200%200%201%201.52%200C14.51%203.81%2017%205%2019%205a1%201%200%200%201%201%201z'%2F%3E%3Cpath%20d%3D'm9%2012%202%202%204-4'%2F%3E%3C%2Fsvg%3E" alt="" width="22" height="22"></div><div class="tile-name">VPN access</div><div class="tile-tag">A private door home.</div></div><div class="tile" tabindex="0"><span class="tile-status" style="background:var(--warning)"></span><div class="tile-icon"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'%23bc5638'%20stroke-width%3D'2'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Cpath%20d%3D'M13%205h8'%2F%3E%3Cpath%20d%3D'M13%2012h8'%2F%3E%3Cpath%20d%3D'M13%2019h8'%2F%3E%3Cpath%20d%3D'm3%2017%202%202%204-4'%2F%3E%3Crect%20x%3D'3'%20y%3D'4'%20width%3D'6'%20height%3D'6'%20rx%3D'1'%2F%3E%3C%2Fsvg%3E" alt="" width="22" height="22"></div><div class="tile-name">Tasks</div><div class="tile-tag">What needs doing.</div></div></div>
 
     <div class="sub-h">Buttons</div>
     <div class="btn-row" style="margin-top:14px">
@@ -790,6 +907,31 @@ footer .mono { color: var(--text-mute); }
       <div class="lab-item"><span class="sdot warn"></span> Backups, checking <span class="ago mono">now</span></div>
     </div>
 
+    <div class="sub-h">Skeleton loading</div>
+    <p class="lede" style="margin-top:6px">Placeholders for content that hasn't landed yet. A calm tinted block with one slow shimmer, never a flash. Reserve the real layout so nothing shifts when content arrives. The shimmer holds still under reduced motion.</p>
+    <div class="demo-grid" style="margin-top:14px">
+      <!-- A skeleton card: aria-busy marks the region as loading; the placeholder
+           shapes are decorative (aria-hidden). Swap for real content on load. -->
+      <div class="skeleton-card" role="status" aria-busy="true" aria-label="Loading lab health">
+        <div class="skeleton-head">
+          <div class="skeleton skeleton-avatar" aria-hidden="true"></div>
+          <div class="lines">
+            <div class="skeleton skeleton-title" aria-hidden="true"></div>
+            <div class="skeleton skeleton-line short" style="margin-top:0.5rem" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="skeleton skeleton-line long" aria-hidden="true"></div>
+        <div class="skeleton skeleton-line" aria-hidden="true"></div>
+        <div class="skeleton skeleton-line short" aria-hidden="true"></div>
+      </div>
+      <div class="skeleton-card" role="status" aria-busy="true" aria-label="Loading preview">
+        <div class="skeleton skeleton-box" aria-hidden="true"></div>
+        <div class="skeleton skeleton-title" style="margin-top:var(--s3)" aria-hidden="true"></div>
+        <div class="skeleton skeleton-line long" style="margin-top:0.625rem" aria-hidden="true"></div>
+        <div class="skeleton skeleton-line short" aria-hidden="true"></div>
+      </div>
+    </div>
+
     <div class="sub-h">Dialog and notice</div>
     <div class="btn-row" style="margin-top:14px">
       <button class="btn btn-ghost" id="open-dialog">Open a dialog</button>
@@ -801,7 +943,7 @@ footer .mono { color: var(--text-mute); }
     <p class="lede" style="margin-top:6px">A live <a href="https://prosemark.com/">ProseMark</a> editor, themed to this spec. Opens rendered; flip Read and Edit. Read and edit share identical metrics, so the swap doesn't shift a pixel.</p>
     <div class="pm-shell settle" id="pm-shell" style="margin-top:14px">
       <div class="pm-bar">
-        <span class="pm-ico" data-icon="square-pen" aria-hidden="true"></span>
+        <span class="pm-ico" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg></span>
         <span class="pm-label">Editor</span>
         <div class="pm-toggle" id="pm-toggle" role="group" aria-label="Read or edit">
           <button type="button" id="pm-read-btn" aria-pressed="true">Read</button>
@@ -814,7 +956,7 @@ footer .mono { color: var(--text-mute); }
   </section>
 
   <section id="motion">
-    <div class="eyebrow"><span class="no">05</span><span class="ico" data-icon="spline"></span> Motion</div>
+    <div class="eyebrow"><span class="no">05</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><path d="M5 17A12 12 0 0 1 17 5"/></svg></span> Motion</div>
     <h2>Every change, quietly</h2>
     <p class="lede">Every state change animates, fast and subtle enough to read as "nice," not noticeable. Idle stays silent; nothing reveals on scroll. <code>prefers-reduced-motion</code> is a real branch in the code.</p>
 
@@ -837,48 +979,48 @@ footer .mono { color: var(--text-mute); }
     <div class="motion-block">
       <h3>Motion tokens</h3>
       <div class="hint">The canonical values. Replay to watch each curve.</div>
-      <div class="token-table" id="token-table"></div>
+      <div class="token-table" id="token-table"><div class="token-row"><span class="token-name">--dur-fast</span><span class="token-val">120ms</span><span class="token-use">press, tiny hovers</span><span class="curve" style="--cdur:120ms;--ceas:cubic-bezier(.2,0,0,1)"><span class="dot"></span></span></div><div class="token-row"><span class="token-name">--dur-base</span><span class="token-val">160ms</span><span class="token-use">hover, focus, color</span><span class="curve" style="--cdur:160ms;--ceas:cubic-bezier(.2,0,0,1)"><span class="dot"></span></span></div><div class="token-row"><span class="token-name">--dur-mid</span><span class="token-val">240ms</span><span class="token-use">small entrances, popovers</span><span class="curve" style="--cdur:240ms;--ceas:cubic-bezier(.05,.7,.1,1)"><span class="dot"></span></span></div><div class="token-row"><span class="token-name">--dur-slow</span><span class="token-val">360ms</span><span class="token-use">longest, large transitions</span><span class="curve" style="--cdur:360ms;--ceas:cubic-bezier(.05,.7,.1,1)"><span class="dot"></span></span></div><div class="token-row"><span class="token-name">--ease-standard</span><span class="token-val">cubic-bezier(.2,0,0,1)</span><span class="token-use">ordinary state changes</span><span class="curve" style="--cdur:360ms;--ceas:cubic-bezier(.2,0,0,1)"><span class="dot"></span></span></div><div class="token-row"><span class="token-name">--ease-emph-in</span><span class="token-val">cubic-bezier(.05,.7,.1,1)</span><span class="token-use">enters (decelerate)</span><span class="curve" style="--cdur:360ms;--ceas:cubic-bezier(.05,.7,.1,1)"><span class="dot"></span></span></div><div class="token-row"><span class="token-name">--ease-emph-out</span><span class="token-val">cubic-bezier(.3,0,.8,.15)</span><span class="token-use">exits (accelerate)</span><span class="curve" style="--cdur:360ms;--ceas:cubic-bezier(.3,0,.8,.15)"><span class="dot"></span></span></div></div>
       <div style="margin-top:14px"><button class="replay-all" id="replay-curves">Replay curves</button></div>
     </div>
 
     <div class="rm-note">
-      <span class="ico" data-icon="circle-check" aria-hidden="true"></span>
+      <span class="ico" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span>
       <span><b>Reduced motion.</b> <span class="d">Theme swaps instantly, presses change color only, pulses stop. Honors the live OS setting.</span></span>
     </div>
   </section>
 
   <section id="voice">
-    <div class="eyebrow"><span class="no">06</span><span class="ico" data-icon="message-square-text"></span> Voice</div>
+    <div class="eyebrow"><span class="no">06</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M7 11h10"/><path d="M7 15h6"/><path d="M7 7h8"/></svg></span> Voice</div>
     <h2>Plain language, less of it</h2>
     <p class="lede">Human descriptions over jargon. Minimum viable text. Empty states say something, briefly. Never an em dash in a UI string.</p>
     <div class="compare">
       <div class="compare-cell bad">
-        <span class="compare-tag dont"><span data-icon="x"></span>Don't</span>
+        <span class="compare-tag dont"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>Don't</span>
         <div class="card-body" style="color:var(--text)">"Media stack. OIDC outpost. Secrets store, reverse-proxied."</div>
         <div class="what">Correct words, wrong audience.</div>
       </div>
       <div class="compare-cell good">
-        <span class="compare-tag do"><span data-icon="check-check"></span>Do</span>
+        <span class="compare-tag do"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span>Do</span>
         <div class="card-body" style="color:var(--text)">"Movies and music. Your passwords. VPN access."</div>
         <div class="what">Human descriptions for humans.</div>
       </div>
       <div class="compare-cell bad">
-        <span class="compare-tag dont"><span data-icon="x"></span>Don't</span>
+        <span class="compare-tag dont"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>Don't</span>
         <div class="card-body" style="color:var(--text)">"All caught up, no open questions right now."</div>
         <div class="what">Says it twice.</div>
       </div>
       <div class="compare-cell good">
-        <span class="compare-tag do"><span data-icon="check-check"></span>Do</span>
+        <span class="compare-tag do"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span>Do</span>
         <div class="card-body" style="color:var(--text)">"All caught up."</div>
         <div class="what">Minimum viable.</div>
       </div>
       <div class="compare-cell bad">
-        <span class="compare-tag dont"><span data-icon="x"></span>Don't</span>
+        <span class="compare-tag dont"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>Don't</span>
         <div class="card-body mono" style="color:var(--text);font-size:12px">87 services · containers on host</div>
         <div class="what">Static info posing as health.</div>
       </div>
       <div class="compare-cell good">
-        <span class="compare-tag do"><span data-icon="check-check"></span>Do</span>
+        <span class="compare-tag do"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span>Do</span>
         <div class="card-body" style="color:var(--text)">"Tunnel connected, 14 days steady. No alerts in 48 hours."</div>
         <div class="what">Health in sentences.</div>
       </div>
@@ -886,23 +1028,23 @@ footer .mono { color: var(--text-mute); }
   </section>
 
   <section id="icons">
-    <div class="eyebrow"><span class="no">07</span><span class="ico" data-icon="blocks"></span> Iconography</div>
+    <div class="eyebrow"><span class="no">07</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"/><rect x="14" y="2" width="8" height="8" rx="1"/></svg></span> Iconography</div>
     <h2>Lucide, only</h2>
     <p class="lede">One icon library: lucide. No inline SVG by hand, no emoji. A glyph that lucide lacks is added to one external file and used from there. Off-the-shelf brand marks come from the dashboard-icons set for tiles.</p>
     <div class="icon-row">
       <div class="icon-card">
-        <div class="ibox"><span data-icon="component" aria-hidden="true"></span></div>
+        <div class="ibox"><span aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M15.536 11.293a1 1 0 0 0 0 1.414l2.376 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"/><path d="M2.297 11.293a1 1 0 0 0 0 1.414l2.377 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414L6.088 8.916a1 1 0 0 0-1.414 0z"/><path d="M8.916 17.912a1 1 0 0 0 0 1.415l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.415l-2.377-2.376a1 1 0 0 0-1.414 0z"/><path d="M8.916 4.674a1 1 0 0 0 0 1.414l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"/></svg></span></div>
         <h4>Lucide set</h4>
         <p>The single source. Stroked in the accent, 24-grid, 2px round.</p>
-        <div class="icon-strip" id="icon-strip" aria-hidden="true"></div>
+        <div class="icon-strip" id="icon-strip" aria-hidden="true"><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 5h8"></path><path d="M13 12h8"></path><path d="M13 19h8"></path><path d="m3 17 2 2 4-4"></path><rect x="3" y="4" width="6" height="6" rx="1"></rect></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M7 3v18"></path><path d="M3 7.5h4"></path><path d="M3 12h18"></path><path d="M3 16.5h4"></path><path d="M17 3v18"></path><path d="M17 7.5h4"></path><path d="M17 16.5h4"></path></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5V19A9 3 0 0 0 21 19V5"></path><path d="M3 12A9 3 0 0 0 21 12"></path></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"></path></svg></span><span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></svg></span></div>
       </div>
       <div class="icon-card">
-        <div class="ibox"><span data-icon="panel-top" aria-hidden="true"></span></div>
+        <div class="ibox"><span aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/></svg></span></div>
         <h4>Brand marks</h4>
         <p>Real service logos from dashboard-icons, used on launcher tiles.</p>
       </div>
       <div class="icon-card">
-        <div class="ibox"><span data-icon="pen-tool" aria-hidden="true"></span></div>
+        <div class="ibox"><span aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z"/><path d="m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18"/><path d="m2.3 2.3 7.286 7.286"/><circle cx="11" cy="11" r="2"/></svg></span></div>
         <h4>Native, external</h4>
         <p>Something lucide lacks gets drawn once into the icon file. Never inlined ad hoc.</p>
       </div>
@@ -910,37 +1052,37 @@ footer .mono { color: var(--text-mute); }
   </section>
 
   <section id="anti">
-    <div class="eyebrow"><span class="no">08</span><span class="ico" data-icon="triangle-alert"></span> Anti-patterns</div>
+    <div class="eyebrow"><span class="no">08</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span> Anti-patterns</div>
     <h2>Shipped, regretted, reverted</h2>
     <p class="lede">Learned the hard way. Don't rediscover them.</p>
     <div class="compare">
       <div class="compare-cell bad">
-        <span class="compare-tag dont"><span data-icon="x"></span>Don't</span>
+        <span class="compare-tag dont"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>Don't</span>
         <div class="pal timid"><span></span><span></span><span></span><span></span><span></span></div>
         <div class="what">An even palette. Nothing signals.</div>
       </div>
       <div class="compare-cell good">
-        <span class="compare-tag do"><span data-icon="check-check"></span>Do</span>
+        <span class="compare-tag do"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span>Do</span>
         <div class="pal one"><span></span><span></span><span></span><span></span><span></span></div>
         <div class="what">One accent. A signal, not a wash.</div>
       </div>
       <div class="compare-cell bad">
-        <span class="compare-tag dont"><span data-icon="x"></span>Don't</span>
+        <span class="compare-tag dont"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>Don't</span>
         <div style="display:flex;align-items:center;gap:10px;height:26px"><span class="fake-alive"></span><span class="card-body" style="margin:0">A breathing dot on idle</span></div>
         <div class="what">Fake aliveness on healthy things.</div>
       </div>
       <div class="compare-cell good">
-        <span class="compare-tag do"><span data-icon="check-check"></span>Do</span>
+        <span class="compare-tag do"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span>Do</span>
         <div style="display:flex;align-items:center;gap:10px;height:26px"><span class="calm-alive"></span><span class="card-body" style="margin:0">Healthy, still</span></div>
         <div class="what">Pulse only what's being polled.</div>
       </div>
       <div class="compare-cell bad">
-        <span class="compare-tag dont"><span data-icon="x"></span>Don't</span>
+        <span class="compare-tag dont"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>Don't</span>
         <div class="aurora" aria-hidden="true"></div>
         <div class="what">An aurora gradient. AI-slop forever after.</div>
       </div>
       <div class="compare-cell good">
-        <span class="compare-tag do"><span data-icon="check-check"></span>Do</span>
+        <span class="compare-tag do"><span ><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span>Do</span>
         <div class="solid-mark"><span class="m" aria-hidden="true"></span></div>
         <div class="what">Solid color. No gradients on surfaces.</div>
       </div>
@@ -948,15 +1090,15 @@ footer .mono { color: var(--text-mute); }
   </section>
 
   <section id="a11y">
-    <div class="eyebrow"><span class="no">09</span><span class="ico" data-icon="accessibility"></span> Accessibility</div>
+    <div class="eyebrow"><span class="no">09</span><span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="16" cy="4" r="1"/><path d="m18 19 1-7-6 1"/><path d="m5 8 3-3 5.5 3-2.36 3.5"/><path d="M4.24 14.5a5 5 0 0 0 6.88 6"/><path d="M13.76 17.5a5 5 0 0 0-6.88-6"/></svg></span> Accessibility</div>
     <h2>Built in, not bolted on</h2>
     <ul class="a11y-list">
-      <li><span class="tick" data-icon="circle-check"></span><span><b>Visible focus rings.</b> <span class="d">2px accent, 2px offset on focus-visible. Tab through to see it.</span></span></li>
-      <li><span class="tick" data-icon="circle-check"></span><span><b>Generous tap targets.</b> <span class="d">At least 32px; 40px for primary actions.</span></span></li>
-      <li><span class="tick" data-icon="circle-check"></span><span><b>Keyboard everywhere.</b> <span class="d">Every control is reachable and operable.</span></span></li>
-      <li><span class="tick" data-icon="circle-check"></span><span><b>Reasonable AA contrast.</b> <span class="d">Text and the theme-aware accent measure to AA on both surfaces. Not AAA everywhere.</span></span></li>
-      <li><span class="tick" data-icon="circle-check"></span><span><b>Reduced motion honored.</b> <span class="d">As a real branch in the code, not just a CSS speed-up.</span></span></li>
-      <li><span class="tick" data-icon="circle-check"></span><span><b>System theme respected.</b> <span class="d">First visit follows the OS; your choice persists after.</span></span></li>
+      <li><span class="tick"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span><span><b>Visible focus rings.</b> <span class="d">2px accent, 2px offset on focus-visible. Tab through to see it.</span></span></li>
+      <li><span class="tick"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span><span><b>Generous tap targets.</b> <span class="d">At least 32px; 40px for primary actions.</span></span></li>
+      <li><span class="tick"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span><span><b>Keyboard everywhere.</b> <span class="d">Every control is reachable and operable.</span></span></li>
+      <li><span class="tick"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span><span><b>Reasonable AA contrast.</b> <span class="d">Text and the theme-aware accent measure to AA on both surfaces. Not AAA everywhere.</span></span></li>
+      <li><span class="tick"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span><span><b>Reduced motion honored.</b> <span class="d">As a real branch in the code, not just a CSS speed-up.</span></span></li>
+      <li><span class="tick"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span><span><b>System theme respected.</b> <span class="d">First visit follows the OS; your choice persists after.</span></span></li>
     </ul>
   </section>
 
@@ -969,7 +1111,7 @@ footer .mono { color: var(--text-mute); }
 <!-- Real components: a dialog and a toast host (wires the former dead notice) -->
 <div class="dialog-backdrop" id="dialog-backdrop" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-    <div class="dialog-icon"><span data-icon="bell" aria-hidden="true"></span></div>
+    <div class="dialog-icon"><span aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg></span></div>
     <h3 id="dialog-title">A new question arrived</h3>
     <p>Someone asked the lab something. Open it now, or come back later.</p>
     <div class="dialog-actions">
@@ -981,10 +1123,13 @@ footer .mono { color: var(--text-mute); }
 <div class="toast-host" id="toast-host" aria-live="polite"></div>
 
 <script type="module">
-import { hydrateIcons, icon, iconDataUri, LUCIDE } from '/vendor/icons.js';
+import { icon, iconDataUri } from '/vendor/icons.js';
 
-// Hydrate every [data-icon] placeholder with its lucide glyph (no inline SVG in markup).
-hydrateIcons();
+// Icon glyphs are now INLINED into the markup (present at first paint) — no
+// post-paint [data-icon] hydration, so injecting icons causes ZERO layout shift
+// (the header .toggle no longer bounces on reload). icon()/iconDataUri() below
+// still build the JS-generated iconography strip + launcher tiles from the same
+// lucide map, into spans that already reserve their box in CSS (no shift).
 
 const root = document.documentElement;
 const bLight = document.getElementById('t-light');
@@ -993,12 +1138,17 @@ const meta   = document.querySelector('meta[name="theme-color"]');
 const rmQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 const reducedMotion = () => rmQuery.matches;
 
-function setTheme(theme, persist) {
+function setTheme(theme, persist, skipBuild) {
   root.setAttribute('data-theme', theme);
   bLight.setAttribute('aria-pressed', String(theme === 'light'));
   bDark.setAttribute('aria-pressed', String(theme === 'dark'));
   if (meta) meta.setAttribute('content', theme === 'dark' ? '#0d0c0b' : '#ffffff');
-  renderSwatches(); renderTiles();
+  // Swatches + tiles are SERVER-RENDERED (light theme) into the markup so they're
+  // present at first paint — zero layout shift. We only rebuild them on an actual
+  // theme change; the first light init reuses the static DOM (skipBuild). Swatch/
+  // tile COUNT + geometry are identical across themes, so even a dark rebuild
+  // changes colors only, never height → still no CLS.
+  if (!skipBuild) { renderSwatches(); renderTiles(); }
   if (persist) { try { localStorage.setItem('petalnet-theme', theme); } catch (e) {} }
 }
 // Theme apply: an INSTANT, flash-free, jump-free cut (Eli pass 5 — the cross-fade
@@ -1048,21 +1198,9 @@ function renderSwatches() {
   });
 }
 
-// ── Spacing scale (8pt) ──
-const SPACES = [
-  [4, 'tight pairs'], [8, 'within a block'], [16, 'block to block'],
-  [24, 'page padding · desktop'], [32, 'major gaps'], [48, 'between sections'], [64, 'page top']
-];
-(function () {
-  const host = document.getElementById('spaces'); if (!host) return;
-  SPACES.forEach(s => {
-    const row = document.createElement('div'); row.className = 'space-row';
-    row.innerHTML = '<span class="space-lbl">' + s[0] + ' px</span>' +
-      '<span class="space-bar" style="width:' + (s[0] * 4) + 'px"></span>' +
-      '<span class="space-use">' + s[1] + '</span>';
-    host.appendChild(row);
-  });
-})();
+// The spacing scale, the motion token table, and the iconography strip are now
+// SERVER-RENDERED directly into the markup (they're theme-independent), so they
+// occupy their final box at first paint and need no JS to build — zero shift.
 
 // ── Tiles (brand-ish marks rendered from the lucide set, accent-stroked) ──
 function currentAccent() { return getComputedStyle(root).getPropertyValue('--petal').trim() || '#bc5638'; }
@@ -1086,24 +1224,19 @@ function renderTiles() {
     host.appendChild(el);
   });
 }
-renderTiles();
-
-// init theme: first visit follows the OS; after, localStorage. Done here, after
-// renderTiles/TILES are defined, so the first setTheme() can render the tiles.
+// init theme: first visit follows the OS; after, localStorage. The swatches +
+// tiles are server-rendered for LIGHT, so a light init reuses the static DOM
+// (skipBuild) — no first-paint rebuild. A dark init rebuilds (colors only; same
+// geometry → no CLS).
 let saved = null; try { saved = localStorage.getItem('petalnet-theme'); } catch (e) {}
 const initial = saved || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-setTheme(initial, false);
+setTheme(initial, false, initial === 'light');
 bLight.addEventListener('click', () => apply('light', true));
 bDark.addEventListener('click', () => apply('dark', true));
 const mToggle = document.getElementById('motion-toggle');
 if (mToggle) mToggle.addEventListener('click', () => apply(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark', true));
 
-// ── Icon strip in the iconography card ──
-(function () {
-  const strip = document.getElementById('icon-strip'); if (!strip) return;
-  ['image','lock','shield-check','list-todo','film','database','server','star','book-open']
-    .forEach(n => { const s = document.createElement('span'); s.innerHTML = icon(n); strip.appendChild(s); });
-})();
+// (Icon strip in the iconography card is server-rendered into the markup.)
 
 // ── Role chips ──
 document.querySelectorAll('#rolechips .role-chip').forEach(chip => {
@@ -1127,27 +1260,9 @@ document.addEventListener('pointerdown', e => {
 });
 
 // ── Motion token panel + curve replay ──
-const TOKENS_M = [
-  ['--dur-fast', '120ms', 'press, tiny hovers', 120, 'cubic-bezier(.2,0,0,1)'],
-  ['--dur-base', '160ms', 'hover, focus, color', 160, 'cubic-bezier(.2,0,0,1)'],
-  ['--dur-mid',  '240ms', 'small entrances, popovers', 240, 'cubic-bezier(.05,.7,.1,1)'],
-  ['--dur-slow', '360ms', 'longest, large transitions', 360, 'cubic-bezier(.05,.7,.1,1)'],
-  ['--ease-standard', 'cubic-bezier(.2,0,0,1)', 'ordinary state changes', 360, 'cubic-bezier(.2,0,0,1)'],
-  ['--ease-emph-in',  'cubic-bezier(.05,.7,.1,1)', 'enters (decelerate)', 360, 'cubic-bezier(.05,.7,.1,1)'],
-  ['--ease-emph-out', 'cubic-bezier(.3,0,.8,.15)', 'exits (accelerate)', 360, 'cubic-bezier(.3,0,.8,.15)']
-];
-const curves = [];
-(function () {
-  const host = document.getElementById('token-table'); if (!host) return;
-  TOKENS_M.forEach(t => {
-    const row = document.createElement('div'); row.className = 'token-row';
-    row.innerHTML = '<span class="token-name">' + t[0] + '</span>' +
-      '<span class="token-val">' + t[1] + '</span>' +
-      '<span class="token-use">' + t[2] + '</span>' +
-      '<span class="curve" style="--cdur:' + t[3] + 'ms;--ceas:' + t[4] + '"><span class="dot"></span></span>';
-    host.appendChild(row); curves.push(row.querySelector('.curve'));
-  });
-})();
+// The token table is server-rendered into the markup (theme-independent → present
+// at first paint, no shift). We just grab the static .curve nodes to replay.
+const curves = Array.from(document.querySelectorAll('#token-table .curve'));
 function runCurves() {
   if (reducedMotion()) return;
   curves.forEach(c => { c.classList.remove('run'); void c.offsetWidth; c.classList.add('run'); });
@@ -1227,9 +1342,24 @@ const fireBtn = document.getElementById('fire-toast');
 if (fireBtn) fireBtn.addEventListener('click', () => fireToast('A new question arrived.'));
 </script>
 
-<!-- ProseMark: self-hosted ESM bundle, no CDN -->
+<!-- ProseMark: self-hosted ESM bundle, no CDN. LAZY: the bundle (~860KB) is NOT
+     statically imported, so it never gates first paint. The read view is static
+     HTML and paints instantly; the editor module is dynamically imported on idle
+     (prefetched so it's warm) and resolved on the first Edit click. -->
 <script type="module">
-  import { createProseMark } from '/vendor/prosemark.bundle.js';
+  // Dynamic, idle-prefetched import of the heavy editor bundle. Returns the
+  // createProseMark factory; cached after the first load.
+  let _pmPromise = null;
+  function loadProseMark() {
+    if (!_pmPromise) _pmPromise = import('/vendor/prosemark.bundle.js').then(m => m.createProseMark);
+    return _pmPromise;
+  }
+  // Warm the bundle only AFTER the page has loaded and the browser goes idle, so
+  // the heavy editor fetch never competes with first paint / critical resources.
+  // (Edit also resolves it on demand, so this is purely a latency nicety.)
+  const _warm = () => { const ric = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500)); ric(() => loadProseMark().catch(() => {})); };
+  if (document.readyState === 'complete') _warm();
+  else window.addEventListener('load', _warm, { once: true });
 
   const mount = document.getElementById('pm-mount');
   const readEl = document.getElementById('pm-read');
@@ -1301,7 +1431,21 @@ if (fireBtn) fireBtn.addEventListener('click', () => fireToast('A new question a
       const line = lines[i];
       if (/^\s*$/.test(line)) { blanks++; i++; continue; }
       const fence = line.match(/^```(.*)$/);
-      if (fence) { const buf = []; i++; while (i < lines.length && !/^```\s*$/.test(lines[i])) { buf.push(esc(lines[i])); i++; } i++; html += '<pre' + sep() + '><code>' + buf.join('\n') + '</code></pre>'; continue; }
+      if (fence) {
+        // BUG-1 FIX (edit↔read chrome parity): the editor (ProseMark) draws a
+        // language badge + copy button floated to the top-right of every fenced
+        // block (.cm-code-block-info > .cm-code-block-lang-container + .cm-code-
+        // block-copy-button, with a lucide "copy" SVG). The read view's <pre> had
+        // neither, so toggling popped the badge in/out. We reproduce the SAME DOM
+        // (same classes → same CSS), the SAME "JS" label (uppercased fence lang),
+        // and the SAME lucide copy glyph, positioned to land pixel-on the editor's.
+        const lang = (fence[1] || '').trim().split(/\s+/)[0];
+        const langLabel = lang ? esc(lang.toUpperCase()) : '';
+        const COPY_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-copy-icon lucide-copy"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>';
+        const chrome = '<span class="cm-code-block-info" contenteditable="false" aria-hidden="true"><span class="cm-code-block-lang-container">' + langLabel + '</span><button type="button" class="cm-code-block-copy-button" title="Copy code">' + COPY_SVG + '</button></span>';
+        const buf = []; i++; while (i < lines.length && !/^```\s*$/.test(lines[i])) { buf.push(esc(lines[i])); i++; } i++;
+        html += '<pre' + sep() + '>' + chrome + '<code>' + buf.join('\n') + '</code></pre>'; continue;
+      }
       const h = line.match(/^(#{1,3})\s+(.*)$/);
       if (h) { const n = h[1].length; html += '<h' + n + sep() + '>' + inline(h[2]) + '</h' + n + '>'; i++; continue; }
       if (/^[-*]\s+/.test(line)) { html += '<ul' + sep() + '>'; while (i < lines.length && /^[-*]\s+/.test(lines[i])) { html += '<li>' + inline(lines[i].replace(/^[-*]\s+/, '')) + '</li>'; i++; } html += '</ul>'; continue; }
@@ -1309,12 +1453,26 @@ if (fireBtn) fireBtn.addEventListener('click', () => fireToast('A new question a
       const para = []; while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^(#{1,3}\s|[-*]\s|>\s?|```)/.test(lines[i])) { para.push(lines[i]); i++; }
       html += '<p' + sep() + '>' + inline(para.join(' ')) + '</p>';
     }
+    // BUG-2 FIX (trailing blank-line parity): the per-block top-margin machinery
+    // (sep()) reserves space for blanks that PRECEDE a block, but trailing blanks
+    // at the END of the doc have no following block to carry that margin, so the
+    // read view flattened them while the editor still shows each as a real empty
+    // line (one --pm-lh tall — measured: a single trailing return = 22.4px in CM).
+    // After the loop, `blanks` holds the count of trailing blank source lines; emit
+    // a zero-content spacer that height so read's tail matches the editor's exactly.
+    if (blanks > 0) html += '<div class="pm-trailing-blank" aria-hidden="true" style="height:calc(' + blanks + ' * var(--pm-lh))"></div>';
     return html;
   }
   function renderRead() { if (readEl) readEl.innerHTML = renderMd(doc); }
-  function ensureEditor() {
+  // Bug-1 nice-to-have: wire the read view's copy buttons to actually copy the code.
+  if (readEl) readEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('.cm-code-block-copy-button'); if (!btn) return;
+    const code = btn.closest('pre')?.querySelector('code'); if (!code) return;
+    try { navigator.clipboard?.writeText(code.textContent); } catch (err) {}
+  });
+  async function ensureEditor() {
     if (view || !mount) return;
-    try { view = createProseMark(mount, doc); }
+    try { const createProseMark = await loadProseMark(); if (view) return; view = createProseMark(mount, doc); }
     catch (e) { mount.innerHTML = '<div style="padding:18px 20px;color:var(--text-mute);font-size:13px">Editor failed to load.</div>'; console.error('ProseMark mount failed', e); }
   }
   function showRead() {
@@ -1323,11 +1481,13 @@ if (fireBtn) fireBtn.addEventListener('click', () => fireToast('A new question a
     if (editEl) editEl.hidden = true; if (readEl) readEl.hidden = false;
     readBtn.setAttribute('aria-pressed', 'true'); editBtn.setAttribute('aria-pressed', 'false');
   }
-  function showEdit() {
-    ensureEditor();
-    if (view && view.state.doc.toString() !== doc) { try { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } }); } catch (e) {} }
+  async function showEdit() {
+    // Flip the panes immediately (the edit surface is themed + reserves its box),
+    // then resolve the editor bundle. The swap stays shift-free either way.
     if (readEl) readEl.hidden = true; if (editEl) editEl.hidden = false;
     editBtn.setAttribute('aria-pressed', 'true'); readBtn.setAttribute('aria-pressed', 'false');
+    await ensureEditor();
+    if (view && view.state.doc.toString() !== doc) { try { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } }); } catch (e) {} }
     if (view) { try { view.focus(); } catch (e) {} }
   }
   if (readEl && editEl && readBtn && editBtn) {
