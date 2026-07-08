@@ -1,0 +1,10 @@
+[Unit]
+Description=Run gh-matrix-notify every 2 minutes (task-432)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+RandomizedDelaySec=15
+
+[Install]
+WantedBy=timers.target
