@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { apiToHtmlUrl, listNotifications, enrich } from "../src/github.js";
+import { apiToHtmlUrl, getViewerLogin, listNotifications, enrich } from "../src/github.js";
 
 test("apiToHtmlUrl converts pulls and issues", () => {
   assert.equal(
@@ -36,6 +36,15 @@ test("listNotifications: 304 -> empty, 401 -> throws", async () => {
     () => listNotifications({ token: "t", fetchImpl: async () => new Response("{}", { status: 401 }) }),
     /401/
   );
+});
+
+test("getViewerLogin returns the authenticated user's login", async () => {
+  const login = await getViewerLogin({
+    token: "t",
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 }),
+  });
+  assert.equal(login, "returnsvoidjanet");
 });
 
 test("enrich only fetches api.github.com URLs", async () => {

@@ -1,6 +1,6 @@
 // Orchestration: fetch -> filter -> dedupe -> enrich -> format -> send -> persist.
 // GitHub side is strictly read-only; Matrix side only ever posts m.text.
-import { listNotifications, enrich } from "./github.js";
+import { getViewerLogin, listNotifications, enrich } from "./github.js";
 import { formatNotification } from "./format.js";
 import { SeenStore } from "./dedupe.js";
 
@@ -10,12 +10,25 @@ import { SeenStore } from "./dedupe.js";
  * @param {{sender?: {sendText(t: string): Promise<string>}, fetchImpl?: typeof fetch,
  *          log?: (msg: string) => void, dryRun?: boolean}} deps
  * @returns {Promise<{fetched: number, sent: number, skippedSeen: number,
- *                    skippedReason: number, errors: number}>}
+ *                    skippedReason: number, skippedActor: number, errors: number}>}
  */
 export async function runOnce(config, deps = {}) {
   const { sender, fetchImpl = fetch, log = () => {}, dryRun = false } = deps;
   const store = new SeenStore(config.stateFile);
-  const stats = { fetched: 0, sent: 0, skippedSeen: 0, skippedReason: 0, errors: 0 };
+  const stats = {
+    fetched: 0,
+    sent: 0,
+    skippedSeen: 0,
+    skippedReason: 0,
+    skippedActor: 0,
+    errors: 0,
+  };
+
+  const viewerLogin = await getViewerLogin({
+    token: config.githubToken,
+    fetchImpl,
+  });
+  const normalizedViewerLogin = viewerLogin.toLowerCase();
 
   const notifications = await listNotifications({
     token: config.githubToken,
@@ -30,7 +43,11 @@ export async function runOnce(config, deps = {}) {
 
   let delivered = 0;
   for (const n of notifications) {
-    if (config.reasons.length && !config.reasons.includes(n?.reason)) {
+    if (
+      n?.reason === "ci_activity" ||
+      n?.reason === "state_change" ||
+      (config.reasons.length && !config.reasons.includes(n?.reason))
+    ) {
       stats.skippedReason++;
       continue;
     }
@@ -43,6 +60,15 @@ export async function runOnce(config, deps = {}) {
 
     try {
       const detail = await enrich(n, { token: config.githubToken, fetchImpl });
+      if (
+        !detail.author ||
+        detail.author.toLowerCase() === normalizedViewerLogin
+      ) {
+        stats.skippedActor++;
+        store.add(key);
+        store.save();
+        continue;
+      }
       const text = formatNotification(n, detail);
       if (dryRun) {
         log(`DRY RUN, would send:\n${text}`);
@@ -71,7 +97,8 @@ export async function runLoop(config, deps = {}) {
       const stats = await runOnce(config, deps);
       log(
         `poll: fetched=${stats.fetched} sent=${stats.sent} ` +
-          `seen=${stats.skippedSeen} filtered=${stats.skippedReason} errors=${stats.errors}`
+          `seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
+          `actor_filtered=${stats.skippedActor} errors=${stats.errors}`
       );
     } catch (err) {
       log(`poll cycle failed: ${err?.message ?? err}`);

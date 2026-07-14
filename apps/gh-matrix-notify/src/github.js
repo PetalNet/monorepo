@@ -30,6 +30,17 @@ export async function listNotifications({ token, fetchImpl = fetch }) {
   return body;
 }
 
+/** Resolve the authenticated GitHub user's login. */
+export async function getViewerLogin({ token, fetchImpl = fetch }) {
+  const res = await fetchImpl(`${API}/user`, { headers: ghHeaders(token) });
+  if (!res.ok) throw new Error(`GitHub /user failed: ${res.status}`);
+  const body = await res.json();
+  if (typeof body?.login !== "string" || !body.login.trim()) {
+    throw new Error("GitHub /user: missing login");
+  }
+  return body.login.trim();
+}
+
 /**
  * Convert a GitHub API subject URL to the human web URL.
  * https://api.github.com/repos/o/r/pulls/42  -> https://github.com/o/r/pull/42
@@ -50,7 +61,7 @@ export function apiToHtmlUrl(apiUrl) {
 /**
  * Best-effort enrichment: fetch the latest comment (or the subject itself)
  * to get author login, a body excerpt, and the exact html_url.
- * Failures degrade gracefully to nulls — the notification still goes out.
+ * Failures degrade to nulls; the poller fails closed when the actor is unknown.
  * @param {object} n raw notification thread
  * @param {{token: string, fetchImpl?: typeof fetch}} opts
  * @returns {Promise<{author: string|null, body: string|null, htmlUrl: string|null}>}

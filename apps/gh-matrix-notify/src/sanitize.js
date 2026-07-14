@@ -16,9 +16,9 @@ const INVISIBLE_RE = /[\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066
 // Matrix room-wide ping.
 const AT_ROOM_RE = /@room\b/gi;
 
-// Anything shaped like a Matrix user ID (@localpart:server.tld) — neutralize so
-// GitHub content can never ping a lab member.
-const MXID_RE = /@([a-z0-9._=/+-]+:[a-z0-9][a-z0-9.-]*\.[a-z]{2,})/gi;
+// Anything shaped like a Matrix user ID (@localpart:server), including hostnames,
+// IPv4, and bracketed IPv6 — neutralize so GitHub content cannot ping a member.
+const MXID_RE = /@([a-z0-9._=/+-]+:(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+))/gi;
 
 // Our own framing marker — content must not be able to fake message structure.
 const FRAMING_RE = /\[gh-notify\]/gi;
@@ -70,7 +70,7 @@ export function safeGithubUrl(url) {
     return "";
   }
   if (u.protocol !== "https:") return "";
-  if (u.hostname !== "github.com" && !u.hostname.endsWith(".github.com")) return "";
+  if (u.hostname !== "github.com") return "";
   if (u.username || u.password) return "";
   return u.href;
 }

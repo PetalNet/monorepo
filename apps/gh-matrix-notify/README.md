@@ -6,6 +6,10 @@ room on matrix.example.org. Built for tracker **task-432** (Eli's idea): close t
 loop on the codex/adversarial + human PR-review flow so Janet sees review
 activity without polling.
 
+Notifications are posted only when the latest enriched content author differs
+from the authenticated viewer. Unknown authors fail closed, and `ci_activity`
+and `state_change` are always excluded as non-review noise.
+
 Zero runtime dependencies. Node >= 20 (built-in `fetch` + `node:test`).
 
 ## Architecture
@@ -56,7 +60,7 @@ controlled, same as inbound Matrix messages:
 | `STATE_FILE` | `<repo>/state/seen.json` | Dedupe store. |
 | `POLL_INTERVAL_SEC` | `120` | `--loop` mode interval (min 60). |
 | `MAX_PER_POLL` | `10` | Burst cap per cycle; remainder next cycle. |
-| `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,comment,author`. |
+| `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,team_mention,comment`. `ci_activity` and `state_change` remain excluded. |
 
 No secret is ever committed, hardcoded, or logged.
 

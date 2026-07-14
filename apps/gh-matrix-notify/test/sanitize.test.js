@@ -32,6 +32,16 @@ test("neutralizes Matrix user IDs so content cannot ping lab members", () => {
   assert.ok(out.includes("[at]alice:example.org"));
 });
 
+test("neutralizes Matrix IDs with local, IPv4, and IPv6 server names", () => {
+  for (const mxid of [
+    "@alice:localhost",
+    "@alice:127.0.0.1",
+    "@alice:[2001:db8::1]",
+  ]) {
+    assert.equal(sanitize(mxid).startsWith("@"), false);
+  }
+});
+
 test("keeps plain GitHub handles readable", () => {
   assert.equal(sanitize("thanks @lishaduck!"), "thanks @lishaduck!");
 });
@@ -80,6 +90,7 @@ test("safeGithubUrl accepts only https github.com URLs", () => {
   assert.equal(safeGithubUrl("javascript:alert(1)"), "");
   assert.equal(safeGithubUrl("https://evil.com/github.com/x"), "");
   assert.equal(safeGithubUrl("https://github.com.evil.com/x"), "");
+  assert.equal(safeGithubUrl("https://attacker.github.com/x"), "");
   assert.equal(safeGithubUrl("https://user:pw@github.com/x"), "");
   assert.equal(safeGithubUrl(null), "");
 });

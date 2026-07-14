@@ -38,7 +38,8 @@ if (loop) {
     .then((stats) => {
       log(
         `done: fetched=${stats.fetched} sent=${stats.sent} ` +
-          `seen=${stats.skippedSeen} filtered=${stats.skippedReason} errors=${stats.errors}`
+          `seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
+          `actor_filtered=${stats.skippedActor} errors=${stats.errors}`
       );
       process.exit(stats.errors > 0 ? 1 : 0);
     })

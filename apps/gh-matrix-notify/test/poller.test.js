@@ -22,6 +22,9 @@ const NOTIF = (id, updatedAt, extra = {}) => ({
 
 function makeGithubFetch(notifications) {
   return async (url) => {
+    if (String(url).endsWith("/user")) {
+      return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    }
     if (String(url).includes("/notifications")) {
       return new Response(JSON.stringify(notifications), { status: 200 });
     }
@@ -115,6 +118,55 @@ test("reason filter skips non-matching notifications", async () => {
   });
   assert.equal(stats.skippedReason, 1);
   assert.equal(sender.sent.length, 0);
+});
+
+test("self-authored notification is skipped", async () => {
+  const sender = makeSender();
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/user")) {
+      return new Response(JSON.stringify({ login: "ReturnsVoidJanet" }), { status: 200 });
+    }
+    if (String(url).includes("/notifications")) {
+      return new Response(JSON.stringify([NOTIF("1", "2026-07-07T01:00:00Z")]), { status: 200 });
+    }
+    return new Response(JSON.stringify({ user: { login: "returnsvoidjanet" } }), { status: 200 });
+  };
+
+  const stats = await runOnce(makeConfig(tmpState()), { sender, fetchImpl });
+  assert.equal(stats.skippedActor, 1);
+  assert.equal(stats.sent, 0);
+  assert.equal(sender.sent.length, 0);
+});
+
+test("other-authored notification is sent", async () => {
+  const sender = makeSender();
+  const stats = await runOnce(makeConfig(tmpState()), {
+    sender,
+    fetchImpl: makeGithubFetch([NOTIF("1", "2026-07-07T01:00:00Z")]),
+  });
+
+  assert.equal(stats.skippedActor, 0);
+  assert.equal(stats.sent, 1);
+  assert.equal(sender.sent.length, 1);
+});
+
+test("unknown actor and pure noise reasons are skipped", async () => {
+  const sender = makeSender();
+  const notifications = [
+    NOTIF("1", "2026-07-07T01:00:00Z", {
+      subject: { title: "unknown", type: "PullRequest", url: null },
+    }),
+    NOTIF("2", "2026-07-07T02:00:00Z", { reason: "ci_activity" }),
+    NOTIF("3", "2026-07-07T03:00:00Z", { reason: "state_change" }),
+  ];
+  const stats = await runOnce(makeConfig(tmpState()), {
+    sender,
+    fetchImpl: makeGithubFetch(notifications),
+  });
+
+  assert.equal(stats.skippedActor, 1);
+  assert.equal(stats.skippedReason, 2);
+  assert.equal(stats.sent, 0);
 });
 
 test("maxPerPoll caps a burst; remainder not marked seen", async () => {

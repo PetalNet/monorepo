@@ -12,6 +12,7 @@ function readSecretFile(path) {
 /**
  * Build runtime config from an env object (process.env in production).
  * GitHub token:  GH_TOKEN or GH_TOKEN_FILE (default: lab shared PAT path).
+ * Viewer login:  resolved authoritatively through GET /user once per run.
  * Matrix:        MATRIX_TOKEN or MATRIX_TOKEN_FILE, MATRIX_ROOM_ID,
  *                MATRIX_HOMESERVER (default https://matrix.example.org).
  * @param {Record<string, string|undefined>} env
