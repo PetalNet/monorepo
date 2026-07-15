@@ -10,8 +10,8 @@ WorkingDirectory=/opt/gh-matrix-notify
 ExecStart=/usr/bin/env node bin/gh-matrix-notify.js --once
 Environment=GH_TOKEN_FILE=/etc/gh-matrix-notify/github-pat
 # WIRING STEP (see README): create the secret file + set the room, then uncomment.
-#Environment=MATRIX_TOKEN_FILE=/opt/gh-matrix-notify/secrets/matrix-token
-#Environment=MATRIX_ROOM_ID=!changeme:matrix.example.org
+Environment=MATRIX_TOKEN_FILE=/opt/gh-matrix-notify/secrets/matrix-token
+Environment=MATRIX_ROOM_ID=!roomid:matrix.example.org
 Environment=NOTIFY_REASONS=review_requested,mention,comment,author,assign,team_mention
 
 # Hardening
@@ -19,7 +19,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/opt/gh-matrix-notify/state
+# state/ for the seen-dedupe store; system-outbox so shawn-send can enqueue the
+# secondary System-room delivery (ProtectHome=read-only otherwise blocks it).
+ReadWritePaths=/opt/gh-matrix-notify/state /var/lib/shawn-send/outbox
 MemoryMax=200M
 
 [Install]

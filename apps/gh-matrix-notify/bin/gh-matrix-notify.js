@@ -5,6 +5,7 @@
 //   --dry-run         format + print instead of sending (no Matrix config needed)
 import { loadConfig } from "../src/config.js";
 import { MatrixSender } from "../src/matrix.js";
+import { ShawnSender } from "../src/shawn.js";
 import { runOnce, runLoop } from "../src/poller.js";
 
 const args = new Set(process.argv.slice(2));
@@ -29,7 +30,18 @@ const sender = dryRun
       roomId: config.matrixRoomId,
     });
 
-const deps = { sender, log, dryRun };
+// Secondary delivery to the System room via shawn-send (reaches Janet, who does
+// not read !hms). Off in --dry-run; disable with SHAWN_SEND=0; override bin path
+// with SHAWN_SEND_BIN (used by tests).
+const shawnEnabled = !dryRun && process.env.SHAWN_SEND !== "0";
+const shawnSender = shawnEnabled
+  ? new ShawnSender({
+      log,
+      ...(process.env.SHAWN_SEND_BIN ? { bin: process.env.SHAWN_SEND_BIN } : {}),
+    })
+  : null;
+
+const deps = { sender, shawnSender, log, dryRun };
 
 if (loop) {
   runLoop(config, deps); // never resolves

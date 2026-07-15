@@ -7,13 +7,21 @@ import { SeenStore } from "./dedupe.js";
 /**
  * One poll cycle.
  * @param {object} config from loadConfig()
- * @param {{sender?: {sendText(t: string): Promise<string>}, fetchImpl?: typeof fetch,
+ * @param {{sender?: {sendText(t: string): Promise<string>},
+ *          shawnSender?: {sendText(t: string): Promise<void>},
+ *          fetchImpl?: typeof fetch,
  *          log?: (msg: string) => void, dryRun?: boolean}} deps
  * @returns {Promise<{fetched: number, sent: number, skippedSeen: number,
  *                    skippedReason: number, skippedActor: number, errors: number}>}
  */
 export async function runOnce(config, deps = {}) {
-  const { sender, fetchImpl = fetch, log = () => {}, dryRun = false } = deps;
+  const {
+    sender,
+    shawnSender = null,
+    fetchImpl = fetch,
+    log = () => {},
+    dryRun = false,
+  } = deps;
   const store = new SeenStore(config.stateFile);
   const stats = {
     fetched: 0,
@@ -74,6 +82,10 @@ export async function runOnce(config, deps = {}) {
         log(`DRY RUN, would send:\n${text}`);
       } else {
         await sender.sendText(text);
+        // Also fan the SAME text out to the System room via @shawn so Janet
+        // (who does not read !hms, and would not be pinged by her own post)
+        // actually gets notified. Fail-soft: shawnSender.sendText never rejects.
+        if (shawnSender) await shawnSender.sendText(text);
       }
       store.add(key);
       delivered++;
