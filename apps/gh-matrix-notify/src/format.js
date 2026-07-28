@@ -57,7 +57,7 @@ export function formatNotification(n, detail = {}) {
   const lines = [head];
   if (url) lines.push(url);
 
-  const excerpt = detail.body ? sanitize(detail.body, { maxLen: 350 }) : "";
+  const excerpt = detail.body ? sanitize(detail.body, { maxLen: 4000 }) : "";
   if (excerpt) {
     lines.push(UNTRUSTED_BANNER);
     for (const l of excerpt.split("\n")) lines.push(`> ${l}`);
