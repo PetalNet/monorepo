@@ -87,14 +87,15 @@ test("delivers new notifications once, dedupes on second run", async () => {
   assert.equal(sender.sent.length, 2);
 });
 
-test("same thread with newer updated_at notifies again", async () => {
+test("same thread + newer updated_at but same comment does not re-notify", async () => {
   const state = tmpState();
   const sender = makeSender();
   const config = makeConfig(state);
 
   await runOnce(config, { sender, fetchImpl: makeGithubFetch([NOTIF("1", "2026-07-07T01:00:00Z")]) });
   await runOnce(config, { sender, fetchImpl: makeGithubFetch([NOTIF("1", "2026-07-07T03:00:00Z")]) });
-  assert.equal(sender.sent.length, 2);
+  // dedupe now keys on the latest comment url, so an updated_at bump with no new comment is skipped
+  assert.equal(sender.sent.length, 1);
 });
 
 test("delivered message is sanitized and tagged untrusted", async () => {

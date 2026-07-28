@@ -67,7 +67,7 @@ export function apiToHtmlUrl(apiUrl) {
  * @returns {Promise<{author: string|null, body: string|null, htmlUrl: string|null}>}
  */
 export async function enrich(n, { token, fetchImpl = fetch }) {
-  const detailUrl = n?.subject?.latest_comment_url || n?.subject?.url;
+  const detailUrl = n?.subject?.latest_comment_url;
   if (!detailUrl || !detailUrl.startsWith("https://api.github.com/")) {
     return { author: null, body: null, htmlUrl: null };
   }

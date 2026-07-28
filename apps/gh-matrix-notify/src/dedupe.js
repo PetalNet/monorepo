@@ -30,7 +30,7 @@ export class SeenStore {
 
   /** Stable dedupe key for a notification thread. */
   static key(n) {
-    return `${n?.id ?? "?"}:${n?.updated_at ?? "?"}`;
+    return `${n?.id ?? "?"}:${n?.subject?.latest_comment_url ?? "nc"}`;
   }
 
   has(key) {

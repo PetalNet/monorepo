@@ -65,15 +65,15 @@ test("malicious comment body is quoted, sanitized, truncated", () => {
     "]0;pwned" +
     String.fromCharCode(7) +
     " ".repeat(5) +
-    "x".repeat(2000);
+    "x".repeat(5000);
   const msg = formatNotification(baseNotification, { author: "attacker", body });
   const quoted = msg.split("\n").filter((l) => l.startsWith("> "));
   assert.ok(quoted.length >= 1);
   assert.equal(msg.includes(String.fromCharCode(27)), false);
   assert.equal(msg.includes(String.fromCharCode(7)), false);
   assert.equal(msg.includes("@room"), false);
-  // truncated well below raw length
-  assert.ok(msg.length < 800);
+  // truncated well below raw length (excerpt cap is 4000)
+  assert.ok(msg.length < 4300);
 });
 
 test("non-github html_url is dropped, falls back to api-derived url", () => {

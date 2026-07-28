@@ -21,12 +21,14 @@ test("has/add roundtrip and persistence across instances", () => {
   assert.equal(b.has("1:t2"), false); // same thread, new updated_at -> notify again
 });
 
-test("key combines id and updated_at", () => {
+test("key combines id and latest comment url", () => {
   assert.equal(
-    SeenStore.key({ id: "9", updated_at: "2026-07-07T00:00:00Z" }),
-    "9:2026-07-07T00:00:00Z"
+    SeenStore.key({ id: "9", subject: { latest_comment_url: "https://api.github.com/x/comments/5" } }),
+    "9:https://api.github.com/x/comments/5"
   );
-  assert.equal(SeenStore.key({}), "?:?");
+  // no comment -> stable "nc" so updated_at bumps (pushes/labels) do not re-notify
+  assert.equal(SeenStore.key({ id: "9" }), "9:nc");
+  assert.equal(SeenStore.key({}), "?:nc");
 });
 
 test("corrupt state file starts empty instead of crashing", () => {
