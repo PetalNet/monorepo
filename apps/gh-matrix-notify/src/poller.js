@@ -1,8 +1,21 @@
-// Orchestration: fetch -> filter -> dedupe -> enrich -> format -> send -> persist.
+// Orchestration: fetch -> filter -> dedupe -> enrich -> classify -> send -> persist.
 // GitHub side is strictly read-only; Matrix side only ever posts m.text.
 import { getViewerLogin, listNotifications, enrich } from "./github.js";
 import { formatNotification } from "./format.js";
 import { SeenStore } from "./dedupe.js";
+
+// Reasons that are actionable on their own and carry no comment: they surface
+// by their own framing (review requested / mentioned / assigned / team
+// mentioned) with NO author and NO body — never as a fake "comment by X".
+// A genuine comment/review by another person (enrich found a commenter) is
+// always posted as a comment regardless of reason; these only govern the
+// no-comment case.
+const SURFACE_WITHOUT_COMMENT = new Set([
+  "review_requested",
+  "mention",
+  "team_mention",
+  "assign",
+]);
 
 /**
  * One poll cycle.
@@ -12,7 +25,8 @@ import { SeenStore } from "./dedupe.js";
  *          fetchImpl?: typeof fetch,
  *          log?: (msg: string) => void, dryRun?: boolean}} deps
  * @returns {Promise<{fetched: number, sent: number, skippedSeen: number,
- *                    skippedReason: number, skippedActor: number, errors: number}>}
+ *                    skippedReason: number, skippedActor: number,
+ *                    skippedNoContent: number, errors: number}>}
  */
 export async function runOnce(config, deps = {}) {
   const {
@@ -29,6 +43,7 @@ export async function runOnce(config, deps = {}) {
     skippedSeen: 0,
     skippedReason: 0,
     skippedActor: 0,
+    skippedNoContent: 0,
     errors: 0,
   };
 
@@ -67,16 +82,33 @@ export async function runOnce(config, deps = {}) {
     if (delivered >= config.maxPerPoll) break; // stay light; catch up next cycle
 
     try {
+      // enrich() resolves a commenter ONLY from a genuine comment/review
+      // endpoint; a comment-less thread (latest_comment_url == the PR/issue
+      // URL) yields a null author here — never the PR author + body.
       const detail = await enrich(n, { token: config.githubToken, fetchImpl });
-      if (
-        !detail.author ||
-        detail.author.toLowerCase() === normalizedViewerLogin
-      ) {
+      const commenter = detail.author ? detail.author.toLowerCase() : null;
+
+      // Actor filter: never notify about the viewer's OWN comment/review.
+      if (commenter && commenter === normalizedViewerLogin) {
         stats.skippedActor++;
         store.add(key);
         store.save();
         continue;
       }
+
+      // Fail closed on the fake-comment case: no genuine comment by another
+      // person AND the reason is not actionable-on-its-own. This is what stops
+      // a comment-less "comment"/"author" notification (GitHub set
+      // latest_comment_url to the PR/issue URL) from being posted as a false
+      // "new comment by <author>" carrying the PR body. review_requested /
+      // mention / team_mention / assign fall through and surface by reason.
+      if (!commenter && !SURFACE_WITHOUT_COMMENT.has(n?.reason)) {
+        stats.skippedNoContent++;
+        store.add(key);
+        store.save();
+        continue;
+      }
+
       const text = formatNotification(n, detail);
       if (dryRun) {
         log(`DRY RUN, would send:\n${text}`);
@@ -110,7 +142,8 @@ export async function runLoop(config, deps = {}) {
       log(
         `poll: fetched=${stats.fetched} sent=${stats.sent} ` +
           `seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
-          `actor_filtered=${stats.skippedActor} errors=${stats.errors}`
+          `actor_filtered=${stats.skippedActor} no_content=${stats.skippedNoContent} ` +
+          `errors=${stats.errors}`
       );
     } catch (err) {
       log(`poll cycle failed: ${err?.message ?? err}`);

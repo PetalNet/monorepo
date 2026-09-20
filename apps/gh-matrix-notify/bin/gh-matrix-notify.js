@@ -51,7 +51,7 @@ if (loop) {
       log(
         `done: fetched=${stats.fetched} sent=${stats.sent} ` +
           `seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
-          `actor_filtered=${stats.skippedActor} errors=${stats.errors}`
+          `actor_filtered=${stats.skippedActor} no_content=${stats.skippedNoContent} errors=${stats.errors}`
       );
       process.exit(stats.errors > 0 ? 1 : 0);
     })

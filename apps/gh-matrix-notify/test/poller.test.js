@@ -151,10 +151,12 @@ test("other-authored notification is sent", async () => {
   assert.equal(sender.sent.length, 1);
 });
 
-test("unknown actor and pure noise reasons are skipped", async () => {
+test("no-content author/comment notification and pure noise reasons are skipped", async () => {
   const sender = makeSender();
   const notifications = [
+    // reason "author" with no genuine comment (subject URL only) -> fail closed.
     NOTIF("1", "2026-07-07T01:00:00Z", {
+      reason: "author",
       subject: { title: "unknown", type: "PullRequest", url: null },
     }),
     NOTIF("2", "2026-07-07T02:00:00Z", { reason: "ci_activity" }),
@@ -165,7 +167,7 @@ test("unknown actor and pure noise reasons are skipped", async () => {
     fetchImpl: makeGithubFetch(notifications),
   });
 
-  assert.equal(stats.skippedActor, 1);
+  assert.equal(stats.skippedNoContent, 1);
   assert.equal(stats.skippedReason, 2);
   assert.equal(stats.sent, 0);
 });
@@ -217,11 +219,41 @@ test("GitHub API failure raises instead of silently succeeding", async () => {
   await assert.rejects(() => runOnce(makeConfig(tmpState()), { sender: makeSender(), fetchImpl }));
 });
 
-test("PR notification with no real comment (latest_comment_url is the PR URL) is never posted", async () => {
-  // Reproduces the PetalNet/monorepo#350 false post: a non-comment "author"
-  // event on a PR authored a month ago. GitHub set latest_comment_url to the
-  // PR's own API URL; the old code fetched the PR and posted its body attributed
-  // to the PR author. Must now fail closed: no author -> actor filter drops it.
+// --- by-reason surfacing (Eli review, task-432) --------------------------------
+
+// A review request carries no comment: GitHub sets latest_comment_url to the PR
+// URL. It must SURFACE by its reason (not be dropped, not be framed as a comment
+// by the PR author, and carry no PR body).
+test("review_requested with no comment is surfaced by reason (not dropped, no author/body)", async () => {
+  const sender = makeSender();
+  const prUrl = "https://api.github.com/repos/PetalNet/monorepo/pulls/500";
+  const notif = {
+    id: "rr-1",
+    reason: "review_requested",
+    updated_at: "2026-09-20T01:00:00Z",
+    repository: { full_name: "PetalNet/monorepo" },
+    subject: { title: "Add widget", type: "PullRequest", url: prUrl, latest_comment_url: prUrl },
+  };
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    if (String(url).includes("/notifications")) return new Response(JSON.stringify([notif]), { status: 200 });
+    // If enrichment ever fetched the PR it would find author lishaduck + a body;
+    // neither must appear on a review request.
+    return new Response(JSON.stringify({ user: { login: "lishaduck" }, body: "PR body here", html_url: "https://github.com/PetalNet/monorepo/pull/500" }), { status: 200 });
+  };
+  const stats = await runOnce(makeConfig(tmpState(), { reasons: [] }), { sender, fetchImpl });
+  assert.equal(stats.sent, 1);
+  assert.equal(stats.skippedNoContent, 0);
+  const msg = sender.sent[0];
+  assert.ok(msg.startsWith("[gh-notify] PetalNet/monorepo PR #500 — review requested"), msg);
+  assert.equal(msg.includes("— by "), false, "no author frame on a review request");
+  assert.equal(msg.includes("untrusted"), false, "no body excerpt on a review request");
+  assert.ok(msg.includes("https://github.com/PetalNet/monorepo/pull/500"));
+});
+
+// The #350 false-post case: reason "author"/"comment" but latest_comment_url IS
+// the PR URL (no real comment). Must be dropped, never posted with the PR body.
+test("fake-comment PR-body case (latest_comment_url is the PR URL) is never posted", async () => {
   const sender = makeSender();
   const prUrl = "https://api.github.com/repos/PetalNet/monorepo/pulls/350";
   const notif = {
@@ -232,24 +264,43 @@ test("PR notification with no real comment (latest_comment_url is the PR URL) is
     subject: { title: "an old PR", type: "PullRequest", url: prUrl, latest_comment_url: prUrl },
   };
   const fetchImpl = async (url) => {
-    if (String(url).endsWith("/user")) {
-      return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
-    }
-    if (String(url).includes("/notifications")) {
-      return new Response(JSON.stringify([notif]), { status: 200 });
-    }
-    // If enrichment ever fetched the PR, it would find a real author + body.
-    return new Response(
-      JSON.stringify({
-        user: { login: "lishaduck" },
-        body: "the PR body — must never be posted as a comment",
-        html_url: "https://github.com/PetalNet/monorepo/pull/350",
-      }),
-      { status: 200 }
-    );
+    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    if (String(url).includes("/notifications")) return new Response(JSON.stringify([notif]), { status: 200 });
+    return new Response(JSON.stringify({ user: { login: "lishaduck" }, body: "the PR body — must never be posted as a comment", html_url: "https://github.com/PetalNet/monorepo/pull/350" }), { status: 200 });
   };
   const stats = await runOnce(makeConfig(tmpState(), { reasons: [] }), { sender, fetchImpl });
   assert.equal(stats.sent, 0, "must not post");
-  assert.equal(stats.skippedActor, 1, "fails closed via the actor filter (no author)");
+  assert.equal(stats.skippedNoContent, 1, "fails closed: no genuine comment on a non-actionable reason");
   assert.equal(sender.sent.length, 0);
+});
+
+// A genuine comment by another person: posts as a comment with author + excerpt.
+test("real comment by another person is surfaced as a comment with author and excerpt", async () => {
+  const sender = makeSender();
+  const notif = {
+    id: "c-1",
+    reason: "comment",
+    updated_at: "2026-09-20T02:00:00Z",
+    repository: { full_name: "PetalNet/monorepo" },
+    subject: {
+      title: "Fix parser",
+      type: "PullRequest",
+      url: "https://api.github.com/repos/PetalNet/monorepo/pulls/360",
+      latest_comment_url: "https://api.github.com/repos/PetalNet/monorepo/issues/comments/999",
+    },
+  };
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    if (String(url).includes("/notifications")) return new Response(JSON.stringify([notif]), { status: 200 });
+    if (String(url).includes("/issues/comments/")) {
+      return new Response(JSON.stringify({ user: { login: "lishaduck" }, body: "please rename this fn", html_url: "https://github.com/PetalNet/monorepo/pull/360#issuecomment-999" }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  const stats = await runOnce(makeConfig(tmpState(), { reasons: [] }), { sender, fetchImpl });
+  assert.equal(stats.sent, 1);
+  const msg = sender.sent[0];
+  assert.ok(msg.startsWith("[gh-notify] PetalNet/monorepo PR #360 — new comment — by lishaduck"), msg);
+  assert.ok(msg.includes("untrusted"));
+  assert.ok(msg.includes("> please rename this fn"));
 });
