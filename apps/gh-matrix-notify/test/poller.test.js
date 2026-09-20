@@ -216,3 +216,40 @@ test("GitHub API failure raises instead of silently succeeding", async () => {
   const fetchImpl = async () => new Response("{}", { status: 500 });
   await assert.rejects(() => runOnce(makeConfig(tmpState()), { sender: makeSender(), fetchImpl }));
 });
+
+test("PR notification with no real comment (latest_comment_url is the PR URL) is never posted", async () => {
+  // Reproduces the PetalNet/monorepo#350 false post: a non-comment "author"
+  // event on a PR authored a month ago. GitHub set latest_comment_url to the
+  // PR's own API URL; the old code fetched the PR and posted its body attributed
+  // to the PR author. Must now fail closed: no author -> actor filter drops it.
+  const sender = makeSender();
+  const prUrl = "https://api.github.com/repos/PetalNet/monorepo/pulls/350";
+  const notif = {
+    id: "24821533343",
+    reason: "author",
+    updated_at: "2026-09-18T01:00:00Z",
+    repository: { full_name: "PetalNet/monorepo" },
+    subject: { title: "an old PR", type: "PullRequest", url: prUrl, latest_comment_url: prUrl },
+  };
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/user")) {
+      return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    }
+    if (String(url).includes("/notifications")) {
+      return new Response(JSON.stringify([notif]), { status: 200 });
+    }
+    // If enrichment ever fetched the PR, it would find a real author + body.
+    return new Response(
+      JSON.stringify({
+        user: { login: "lishaduck" },
+        body: "the PR body — must never be posted as a comment",
+        html_url: "https://github.com/PetalNet/monorepo/pull/350",
+      }),
+      { status: 200 }
+    );
+  };
+  const stats = await runOnce(makeConfig(tmpState(), { reasons: [] }), { sender, fetchImpl });
+  assert.equal(stats.sent, 0, "must not post");
+  assert.equal(stats.skippedActor, 1, "fails closed via the actor filter (no author)");
+  assert.equal(sender.sent.length, 0);
+});

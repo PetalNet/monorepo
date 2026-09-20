@@ -68,3 +68,70 @@ test("enrich degrades to nulls on error", async () => {
   );
   assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
 });
+
+test("enrich fails closed when latest_comment_url is the subject PR/issue URL (no real comment)", async () => {
+  // Regression: PetalNet/monorepo#350. A non-comment event on an old PR; GitHub
+  // set subject.latest_comment_url to the PR's own API URL. Old code fetched the
+  // PR and surfaced its body+author as a fake "new comment by <author>".
+  let fetched = false;
+  const fetchImpl = async () => {
+    fetched = true;
+    return new Response(
+      JSON.stringify({
+        user: { login: "lishaduck" },
+        body: "the PR body text",
+        html_url: "https://github.com/PetalNet/monorepo/pull/350",
+      }),
+      { status: 200 }
+    );
+  };
+  const prUrl = "https://api.github.com/repos/PetalNet/monorepo/pulls/350";
+  const out = await enrich(
+    { subject: { url: prUrl, latest_comment_url: prUrl } },
+    { token: "t", fetchImpl }
+  );
+  assert.equal(fetched, false, "must not fetch the PR itself as if it were a comment");
+  assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
+});
+
+test("enrich fails closed when latest_comment_url is a bare PR/issue URL != subject.url", async () => {
+  // Defense in depth: even if latest_comment_url differs from subject.url, a
+  // bare issues/pulls URL is not a comment endpoint and must not be followed.
+  let fetched = false;
+  const out = await enrich(
+    {
+      subject: {
+        url: "https://api.github.com/repos/o/r/pulls/12",
+        latest_comment_url: "https://api.github.com/repos/o/r/issues/9",
+      },
+    },
+    { token: "t", fetchImpl: async () => { fetched = true; return new Response("{}", { status: 200 }); } }
+  );
+  assert.equal(fetched, false);
+  assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
+});
+
+test("enrich follows a genuine comment/review endpoint", async () => {
+  const fetchImpl = async (url) => {
+    assert.ok(String(url).includes("/comments/"));
+    return new Response(
+      JSON.stringify({
+        user: { login: "codexbot" },
+        body: "a real review comment",
+        html_url: "https://github.com/o/r/pull/1#issuecomment-1",
+      }),
+      { status: 200 }
+    );
+  };
+  const out = await enrich(
+    {
+      subject: {
+        url: "https://api.github.com/repos/o/r/pulls/1",
+        latest_comment_url: "https://api.github.com/repos/o/r/issues/comments/12345",
+      },
+    },
+    { token: "t", fetchImpl }
+  );
+  assert.equal(out.author, "codexbot");
+  assert.equal(out.body, "a real review comment");
+});

@@ -59,21 +59,53 @@ export function apiToHtmlUrl(apiUrl) {
 }
 
 /**
- * Best-effort enrichment: fetch the latest comment (or the subject itself)
- * to get author login, a body excerpt, and the exact html_url.
- * Failures degrade to nulls; the poller fails closed when the actor is unknown.
+ * A genuine comment/review endpoint. GitHub comment API URLs always carry a
+ * numeric id under /comments/ or /reviews/ — e.g.
+ *   .../repos/o/r/issues/comments/12345    (issue + PR conversation comments)
+ *   .../repos/o/r/pulls/comments/12345     (PR review/diff comments)
+ *   .../repos/o/r/commits/<sha>/comments/… (commit comments)
+ *   .../repos/o/r/pulls/12/reviews/12345   (PR reviews)
+ * A bare subject URL (.../pulls/350, .../issues/7) does NOT — and that is
+ * precisely what GitHub puts in subject.latest_comment_url when a thread has
+ * no comment, so it must never be mistaken for one.
+ */
+const COMMENT_URL_RE = /\/(?:comments|reviews)\/\d+(?:$|[?#])/;
+
+/**
+ * Best-effort enrichment: fetch the latest *comment/review* to get its author
+ * login, a body excerpt, and the exact html_url.
+ *
+ * Fail-closed contract: we only follow subject.latest_comment_url when it is a
+ * genuine comment/review endpoint. When a notification has no new comment,
+ * GitHub sets latest_comment_url equal to the subject's own PR/issue URL (or
+ * leaves it null). Fetching that would surface the PR/issue *body* and its
+ * *author* as though someone had just commented — which is exactly the false
+ * "new comment by <author>" post this guard exists to prevent. In that case we
+ * return nulls so the poller's actor filter drops the notification.
+ * Failures also degrade to nulls; the poller fails closed when the actor is
+ * unknown.
  * @param {object} n raw notification thread
  * @param {{token: string, fetchImpl?: typeof fetch}} opts
  * @returns {Promise<{author: string|null, body: string|null, htmlUrl: string|null}>}
  */
 export async function enrich(n, { token, fetchImpl = fetch }) {
+  const NONE = { author: null, body: null, htmlUrl: null };
   const detailUrl = n?.subject?.latest_comment_url;
-  if (!detailUrl || !detailUrl.startsWith("https://api.github.com/")) {
-    return { author: null, body: null, htmlUrl: null };
+  const subjectUrl = n?.subject?.url;
+  if (
+    !detailUrl ||
+    typeof detailUrl !== "string" ||
+    !detailUrl.startsWith("https://api.github.com/") ||
+    // No new comment: latest_comment_url points at the subject itself.
+    detailUrl === subjectUrl ||
+    // Not a comment/review endpoint (e.g. a PR/issue URL) -> not a comment.
+    !COMMENT_URL_RE.test(detailUrl)
+  ) {
+    return NONE;
   }
   try {
     const res = await fetchImpl(detailUrl, { headers: ghHeaders(token) });
-    if (!res.ok) return { author: null, body: null, htmlUrl: null };
+    if (!res.ok) return NONE;
     const d = await res.json();
     return {
       author: d?.user?.login ?? d?.author?.login ?? null,
@@ -81,6 +113,6 @@ export async function enrich(n, { token, fetchImpl = fetch }) {
       htmlUrl: typeof d?.html_url === "string" ? d.html_url : null,
     };
   } catch {
-    return { author: null, body: null, htmlUrl: null };
+    return NONE;
   }
 }
