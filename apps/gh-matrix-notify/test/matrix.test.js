@@ -22,10 +22,10 @@ test("sends m.text PUT with bearer token to the configured room", async () => {
   const sender = new MatrixSender({
     homeserver: "https://matrix.example.org",
     token: "test-token-not-real",
-    roomId: "!room123:matrix.example.org",
+    roomIds: ["!room123:matrix.example.org"],
     fetchImpl: impl,
   });
-  const eventId = await sender.sendText("hello");
+  const eventId = await sender.sendText("hello", "!room123:matrix.example.org");
   assert.equal(eventId, "$evt123");
   assert.equal(calls.length, 1);
   const { url, init } = calls[0];
@@ -43,11 +43,11 @@ test("txn ids are unique across sends", async () => {
   const sender = new MatrixSender({
     homeserver: "https://matrix.example.org",
     token: "t",
-    roomId: "!r:matrix.example.org",
+    roomIds: ["!r:matrix.example.org"],
     fetchImpl: impl,
   });
-  await sender.sendText("a");
-  await sender.sendText("b");
+  await sender.sendText("a", "!r:matrix.example.org");
+  await sender.sendText("b", "!r:matrix.example.org");
   const txn = (u) => u.split("/").pop();
   assert.notEqual(txn(calls[0].url), txn(calls[1].url));
 });
@@ -57,11 +57,11 @@ test("HTTP error surfaces status but never the token", async () => {
   const sender = new MatrixSender({
     homeserver: "https://matrix.example.org",
     token: "supersecret",
-    roomId: "!r:matrix.example.org",
+    roomIds: ["!r:matrix.example.org"],
     fetchImpl: impl,
   });
   await assert.rejects(
-    () => sender.sendText("x"),
+    () => sender.sendText("x", "!r:matrix.example.org"),
     (err) => {
       assert.ok(err.message.includes("403"));
       assert.equal(err.message.includes("supersecret"), false);
@@ -71,7 +71,16 @@ test("HTTP error surfaces status but never the token", async () => {
 });
 
 test("constructor rejects bad config early", () => {
-  assert.throws(() => new MatrixSender({ homeserver: "http://insecure", token: "t", roomId: "!r:s" }));
-  assert.throws(() => new MatrixSender({ homeserver: "https://hs", token: "", roomId: "!r:s" }));
-  assert.throws(() => new MatrixSender({ homeserver: "https://hs", token: "t", roomId: "room-without-bang" }));
+  assert.throws(() => new MatrixSender({ homeserver: "http://insecure", token: "t", roomIds: ["!r:s"] }));
+  assert.throws(() => new MatrixSender({ homeserver: "https://hs", token: "", roomIds: ["!r:s"] }));
+  assert.throws(() => new MatrixSender({ homeserver: "https://hs", token: "t", roomIds: ["room-without-bang"] }));
+  assert.throws(() => new MatrixSender({ homeserver: "https://hs", token: "t", roomIds: [] }));
+  assert.throws(() => new MatrixSender({ homeserver: "https://hs", token: "t" }));
+});
+
+test("refuses to send to a room that is not a configured target", async () => {
+  const { impl, calls } = mockFetch(okResponse);
+  const sender = new MatrixSender({ homeserver: "https://hs.example.org", token: "t", roomIds: ["!a:hs"], fetchImpl: impl });
+  await assert.rejects(() => sender.sendText("x", "!other:hs"));
+  assert.equal(calls.length, 0);
 });

@@ -23,7 +23,7 @@ const NOTIF = (id, updatedAt, extra = {}) => ({
 function makeGithubFetch(notifications) {
   return async (url) => {
     if (String(url).endsWith("/user")) {
-      return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+      return new Response(JSON.stringify({ login: "octo-viewer" }), { status: 200 });
     }
     if (String(url).includes("/notifications")) {
       return new Response(JSON.stringify(notifications), { status: 200 });
@@ -47,7 +47,7 @@ function makeConfig(stateFile, overrides = {}) {
     githubToken: "gh-test-token",
     matrixHomeserver: "https://matrix.example.org",
     matrixToken: "mx-test-token",
-    matrixRoomId: "!room:matrix.example.org",
+    matrixRoomIds: ["!room:matrix.example.org"],
     stateFile,
     pollIntervalSec: 120,
     maxPerPoll: 10,
@@ -60,6 +60,7 @@ function makeSender() {
   const sent = [];
   return {
     sent,
+    roomIds: ["!room:matrix.example.org"],
     sendText: async (text) => {
       sent.push(text);
       return `$evt${sent.length}`;
@@ -125,12 +126,12 @@ test("self-authored notification is skipped", async () => {
   const sender = makeSender();
   const fetchImpl = async (url) => {
     if (String(url).endsWith("/user")) {
-      return new Response(JSON.stringify({ login: "ReturnsVoidJanet" }), { status: 200 });
+      return new Response(JSON.stringify({ login: "Octo-Viewer" }), { status: 200 });
     }
     if (String(url).includes("/notifications")) {
       return new Response(JSON.stringify([NOTIF("1", "2026-07-07T01:00:00Z")]), { status: 200 });
     }
-    return new Response(JSON.stringify({ user: { login: "returnsvoidjanet" } }), { status: 200 });
+    return new Response(JSON.stringify({ user: { login: "octo-viewer" } }), { status: 200 });
   };
 
   const stats = await runOnce(makeConfig(tmpState()), { sender, fetchImpl });
@@ -191,7 +192,7 @@ test("send failure does not mark notification as seen (retries next cycle)", asy
   const config = makeConfig(state);
   const fetchImpl = makeGithubFetch([NOTIF("1", "2026-07-07T01:00:00Z")]);
 
-  const failing = { sendText: async () => { throw new Error("boom"); } };
+  const failing = { roomIds: ["!room:example.org"], sendText: async () => { throw new Error("boom"); } };
   const r1 = await runOnce(config, { sender: failing, fetchImpl });
   assert.equal(r1.errors, 1);
   assert.equal(r1.sent, 0);
@@ -219,7 +220,7 @@ test("GitHub API failure raises instead of silently succeeding", async () => {
   await assert.rejects(() => runOnce(makeConfig(tmpState()), { sender: makeSender(), fetchImpl }));
 });
 
-// --- by-reason surfacing (Eli review, task-432) --------------------------------
+// --- by-reason surfacing --------------------------------
 
 // A review request carries no comment: GitHub sets latest_comment_url to the PR
 // URL. It must SURFACE by its reason (not be dropped, not be framed as a comment
@@ -235,8 +236,10 @@ test("review_requested with no comment is surfaced by reason (not dropped, no au
     subject: { title: "Add widget", type: "PullRequest", url: prUrl, latest_comment_url: prUrl },
   };
   const fetchImpl = async (url) => {
-    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "octo-viewer" }), { status: 200 });
     if (String(url).includes("/notifications")) return new Response(JSON.stringify([notif]), { status: 200 });
+    // The PR's review activity is read (no comment URL), but there is none.
+    if (/\/(reviews|comments)\?/.test(String(url))) return new Response("[]", { status: 200 });
     // If enrichment ever fetched the PR it would find author lishaduck + a body;
     // neither must appear on a review request.
     return new Response(JSON.stringify({ user: { login: "lishaduck" }, body: "PR body here", html_url: "https://github.com/PetalNet/monorepo/pull/500" }), { status: 200 });
@@ -264,8 +267,14 @@ test("fake-comment PR-body case (latest_comment_url is the PR URL) is never post
     subject: { title: "an old PR", type: "PullRequest", url: prUrl, latest_comment_url: prUrl },
   };
   const fetchImpl = async (url) => {
-    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "octo-viewer" }), { status: 200 });
     if (String(url).includes("/notifications")) return new Response(JSON.stringify([notif]), { status: 200 });
+    // The PR's only review activity is days older than this notification, so
+    // it is not what triggered it and must not be replayed.
+    if (String(url).includes("/pulls/350/reviews?")) {
+      return new Response(JSON.stringify([{ id: 1, state: "APPROVED", body: "old review", user: { login: "lishaduck" }, submitted_at: "2026-09-01T00:00:00Z", html_url: "https://github.com/PetalNet/monorepo/pull/350#pullrequestreview-1" }]), { status: 200 });
+    }
+    if (/\/comments\?/.test(String(url))) return new Response("[]", { status: 200 });
     return new Response(JSON.stringify({ user: { login: "lishaduck" }, body: "the PR body — must never be posted as a comment", html_url: "https://github.com/PetalNet/monorepo/pull/350" }), { status: 200 });
   };
   const stats = await runOnce(makeConfig(tmpState(), { reasons: [] }), { sender, fetchImpl });
@@ -290,7 +299,7 @@ test("real comment by another person is surfaced as a comment with author and ex
     },
   };
   const fetchImpl = async (url) => {
-    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 });
+    if (String(url).endsWith("/user")) return new Response(JSON.stringify({ login: "octo-viewer" }), { status: 200 });
     if (String(url).includes("/notifications")) return new Response(JSON.stringify([notif]), { status: 200 });
     if (String(url).includes("/issues/comments/")) {
       return new Response(JSON.stringify({ user: { login: "lishaduck" }, body: "please rename this fn", html_url: "https://github.com/PetalNet/monorepo/pull/360#issuecomment-999" }), { status: 200 });

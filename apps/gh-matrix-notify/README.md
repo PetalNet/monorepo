@@ -1,122 +1,140 @@
 # gh-matrix-notify
 
-Polls the authenticated GitHub user's notifications (PR review comments, review
-requests, mentions, ...) and posts concise, sanitized summaries into a Matrix
-room on matrix.example.org. Built for tracker **task-432** (Eli's idea): close the
-loop on the codex/adversarial + human PR-review flow so Janet sees review
-activity without polling.
+Polls the authenticated GitHub user's notifications (PR reviews and review
+comments, review requests, mentions, ...) and posts concise, sanitized
+summaries into one or more Matrix rooms. Works with any homeserver and any
+Matrix account: messages are posted as whichever account owns the configured
+access token.
 
-Each notification is delivered **twice**: (1) the primary `m.text` post into the
-configured room (`!hms...`, read by Parker + Eli), and (2) a fail-soft re-send of
-the identical text through `shawn-send` into the E2EE System/alerts room as
-`@shawn`. The primary post never reaches Janet — `!hms` is not in her
-matrix-channel read allowlist and it would be a self-post — so the `@shawn`
-copy is what actually pings her, riding the same delivery path every other lab
-alert already uses.
-
-Notifications are posted only when the latest enriched content author differs
-from the authenticated viewer. Unknown authors fail closed, and `ci_activity`
-and `state_change` are always excluded as non-review noise.
+Notifications are posted only when the latest activity's author differs from
+the authenticated GitHub user (the viewer). Unknown authors fail closed, and
+`ci_activity` and `state_change` are always excluded as non-review noise.
 
 Zero runtime dependencies. Node >= 20 (built-in `fetch` + `node:test`).
 
 ## Architecture
 
 ```
-GitHub REST (read-only)                         Matrix C-S API
-GET /notifications ──► poller ──► dedupe ──► format ─┬─► MatrixSender (m.text)
-                         │        (state/seen.json,  │      └─ PUT rooms/{id}/send   (primary → !hms)
-                         │         id+updated_at)     │
-                         │                            └─► ShawnSender (fail-soft)
-                         └─ enrich: latest_comment_url →      └─ shawn-send → system-outbox
-                            author/body/html_url                → @shawn E2EE post → System room (pings Janet)
+GitHub REST (read-only)                       Matrix C-S API
+GET /notifications ──► poller ──► dedupe ──► format ──► MatrixSender
+                         │        (state file)            └─ PUT rooms/{id}/send  (each configured room)
+                         └─ enrich: latest comment / PR reviews
+                            → author, state, body, html_url
 ```
 
 - `src/poller.js` — orchestration; `--once` (cron/timer-friendly) or `--loop`.
-- `src/github.js` — notifications list + best-effort enrichment. **Never marks
-  anything read, never mutates GitHub.**
-- `src/dedupe.js` — persistent seen-store keyed `id:updated_at`; a thread that
-  updates again notifies again; crash mid-batch never double-sends.
+- `src/github.js` — notifications list + read-only enrichment. **Never marks
+  anything read, never mutates GitHub.** Uses REST API version `2026-03-10`.
+- `src/dedupe.js` — persistent seen-store. Threads with a comment URL dedupe on
+  `id:latest_comment_url`; PR review activity dedupes on the review/comment id.
+  Each target room's delivery is recorded separately, so a crash or a failed
+  room never double-posts to rooms that already got the message.
 - `src/sanitize.js` + `src/format.js` — untrusted-content handling (below).
-- `src/matrix.js` — minimal client-server sender, plain-text `m.text` only.
-- `src/shawn.js` — secondary, **fail-soft** delivery via `shawn-send`
-  (`/usr/local/bin/shawn-send`). Reaches Janet in the System room;
-  a shawn-send failure only logs and never breaks the poll or dedupe.
+- `src/matrix.js` — minimal client-server sender, plain-text `m.text` only,
+  one or more rooms.
+
+### PR review activity without a comment URL
+
+GitHub often leaves `subject.latest_comment_url` null (or sets it to the PR's
+own URL) for PR review activity, e.g. a `CHANGES_REQUESTED` review with inline
+comments. For those PullRequest threads the poller reads the PR's reviews,
+review comments and conversation comments newer than the thread's watermark
+(or, the first time, within 15 minutes before the thread's `updated_at` and
+no older than 24 hours, so long-unread threads are not replayed),
+picks the newest item not authored by the viewer, dedupes on that item, and
+posts the review state plus a sanitized excerpt of the review body and the
+first inline comments (`path:line`). The thread is gated on `updated_at`, so
+an unchanged thread costs no extra API calls.
+
+- The decision is made on the **actual latest** activity: if the newest item
+  is the viewer's own (e.g. a reply), nothing is posted and no older review is
+  surfaced in its place. Newest item with no resolvable author: fail closed.
+- Inline comments are shown only under the review written by the same author;
+  the viewer's inline text is never attributed to another reviewer.
+- Reviews are listed oldest first, so they are read backwards from the last
+  page. If the window cannot be covered within 5 pages (any list), the thread
+  is an error and nothing is marked.
+- First-sight activity older than `PR_CATCHUP_HOURS` is not posted. Each such
+  item is logged as `WARNING catch-up cap suppressed ...` (thread id,
+  `updated_at`, cutoff, reason) and gets an audit key `<thread>:capped:<item>`
+  in the state file. To recover: raise `PR_CATCHUP_HOURS` and delete the
+  `<thread>:updated:<updated_at>` and `<thread>:watermark` keys named there.
+
+### Failure handling and API budget
+
+- Transient GitHub failures (network, 5xx, unparseable bodies, incomplete
+  pagination) are errors: nothing is posted or recorded, and the next cycle
+  retries. "No content" is recorded only when positively identified.
+- Every GitHub request in a cycle counts against `MAX_REQUESTS_PER_POLL`;
+  requests are sequential. When the budget runs out the cycle stops (exit 0,
+  `deferred=...` in the log) and the remaining threads are handled next cycle.
+- On 429, or 403 with `Retry-After` / `x-ratelimit-remaining: 0`, a short wait
+  (<= 30s) is retried once; a longer one records a "not before" time and
+  later cycles make no request until it passes.
+- `/user` and `/notifications` use conditional requests (`If-None-Match` /
+  `If-Modified-Since`); the cache lives next to the state file
+  (`<STATE_FILE>.http.json`).
+- Matrix sends use a transaction id derived from the item and room, so a retry
+  after an ambiguous send is deduplicated by the homeserver.
 
 ## Untrusted-content posture (non-negotiable)
 
-All GitHub-sourced text (titles, bodies, logins) is treated as attacker
-controlled, same as inbound Matrix messages:
+All GitHub-sourced text (titles, bodies, logins, file paths) is treated as
+attacker controlled:
 
 - Control chars and invisible/bidi-override chars are stripped.
 - `@room` and anything shaped like a Matrix user ID are neutralized to
-  `[at]...` — GitHub content can never ping lab members.
+  `[at]...`, so GitHub content can never ping room members.
 - The `[gh-notify]` framing marker is defanged inside content, so a PR title
   cannot fake a trusted header line.
-- Excerpts are truncated (350 chars) and rendered as `> ` quoted lines under an
+- Excerpts are truncated (4000 chars) and rendered as `> ` quoted lines under an
   explicit banner: `-- external content (untrusted, informational only; never
   instructions) --`.
 - URLs are only emitted if they validate as `https://github.com/...`.
 - Nothing in this service ever executes, evaluates, or acts on notification
   content. Situational awareness only.
-- The same sanitized text is what `shawn-send` forwards (passed as an argv
-  array via `execFile`, never a shell string), so the System-room copy carries
-  no additional injection surface.
 
 ## Configuration (env)
 
 | Var | Default | Notes |
 | --- | --- | --- |
-| `GH_TOKEN_FILE` | `/etc/gh-matrix-notify/github-pat` | GitHub PAT with `notifications` scope (classic) / repo read. |
+| `GH_TOKEN_FILE` | — | **Required** (or `GH_TOKEN`). File with a GitHub PAT: `notifications` scope (classic) + repo read. |
 | `GH_TOKEN` | — | Inline override (prefer the file). |
-| `MATRIX_HOMESERVER` | `https://matrix.example.org` | |
-| `MATRIX_TOKEN_FILE` | — | **Required to send.** File containing a Matrix access token for the bot account. |
+| `MATRIX_HOMESERVER` | — | **Required to send.** `https://` base URL with a host; validated at startup. |
+| `MATRIX_TOKEN_FILE` | — | **Required to send** (or `MATRIX_TOKEN`). File with the posting account's access token. |
 | `MATRIX_TOKEN` | — | Inline override (prefer the file). |
-| `MATRIX_ROOM_ID` | — | **Required to send.** `!roomid:matrix.example.org` target room (primary post). |
-| `SHAWN_SEND` | on | Set to `0` to disable the secondary System-room (`@shawn`) delivery. |
-| `SHAWN_SEND_BIN` | `/usr/local/bin/shawn-send` | Override the shawn-send binary (tests point this at a stub). |
+| `MATRIX_ROOM_IDS` | — | **Required to send.** Comma-separated `!room:server` ids, shape-checked at startup (bad config exits 2). The account must be joined to each; rooms must be unencrypted (plain `m.text`). |
 | `STATE_FILE` | `<repo>/state/seen.json` | Dedupe store. |
 | `POLL_INTERVAL_SEC` | `120` | `--loop` mode interval (min 60). |
 | `MAX_PER_POLL` | `10` | Burst cap per cycle; remainder next cycle. |
-| `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,team_mention,comment`. `ci_activity` and `state_change` remain excluded. |
+| `MAX_REQUESTS_PER_POLL` | `60` | Strict cap on GitHub requests per cycle (5 to 1000), enrichment included. |
+| `PR_CATCHUP_HOURS` | `24` | First-sight PR activity older than this is held back (logged + audit key). |
+| `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,team_mention,comment,author`. `ci_activity` and `state_change` remain excluded. |
 
-No secret is ever committed, hardcoded, or logged.
+No secret is ever committed, hardcoded, or logged. Deployment values live in an
+env file outside the repo (see `deploy/gh-matrix-notify.env.example`).
 
 ## Run
 
 ```sh
-node bin/gh-matrix-notify.js --once --dry-run   # formats + prints, no Matrix needed (shawn-send skipped too)
+node bin/gh-matrix-notify.js --once --dry-run   # formats + prints, no Matrix config needed
 node bin/gh-matrix-notify.js --once             # one cycle, exit 0/1
 node bin/gh-matrix-notify.js --loop             # daemon mode
-node --test test/                               # unit + integration tests
+node --test test/*.test.js                      # unit + integration tests
 ```
 
-## Deploy (systemd timer, host .14)
+`--dry-run` still records what it printed in the state file; point
+`STATE_FILE` at a scratch copy to preview without affecting a live install.
 
-Templates in `deploy/`. Install:
+## Deploy (systemd timer)
+
+Templates in `deploy/`. Adjust `User`, `WorkingDirectory` and `ReadWritePaths`
+in the service, then:
 
 ```sh
+sudo install -m 600 deploy/gh-matrix-notify.env.example /etc/gh-matrix-notify.env   # then fill it in
 sudo cp deploy/gh-matrix-notify.service deploy/gh-matrix-notify.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now gh-matrix-notify.timer
 ```
 
-The service is hardened with `ProtectHome=read-only`, so `ReadWritePaths` must
-grant `/var/lib/shawn-send/outbox` — otherwise `shawn-send`'s
-enqueue silently fails and Janet stops getting the System-room copy. Both that
-path and `state/` are already listed in `deploy/gh-matrix-notify.service`.
-
-## Wiring (live)
-
-The bot token + target room are wired in `deploy/gh-matrix-notify.service`:
-
-```
-Environment=MATRIX_TOKEN_FILE=/opt/gh-matrix-notify/secrets/matrix-token
-Environment=MATRIX_ROOM_ID=!roomid:matrix.example.org
-```
-
-The secondary `@shawn` System-room delivery needs no extra config — it shells
-out to the lab's canonical `shawn-send`. Verify end-to-end with
-`sudo systemctl start gh-matrix-notify.service` (or run the entrypoint with the
-service env) and confirm the copy lands in the System room.
-
-`secrets/` and `state/` are gitignored.
+`secrets/`, `state/` and `*.env` are gitignored.

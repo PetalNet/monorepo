@@ -5,7 +5,6 @@
 //   --dry-run         format + print instead of sending (no Matrix config needed)
 import { loadConfig } from "../src/config.js";
 import { MatrixSender } from "../src/matrix.js";
-import { ShawnSender } from "../src/shawn.js";
 import { runOnce, runLoop } from "../src/poller.js";
 
 const args = new Set(process.argv.slice(2));
@@ -27,21 +26,10 @@ const sender = dryRun
   : new MatrixSender({
       homeserver: config.matrixHomeserver,
       token: config.matrixToken,
-      roomId: config.matrixRoomId,
+      roomIds: config.matrixRoomIds,
     });
 
-// Secondary delivery to the System room via shawn-send (reaches Janet, who does
-// not read !hms). Off in --dry-run; disable with SHAWN_SEND=0; override bin path
-// with SHAWN_SEND_BIN (used by tests).
-const shawnEnabled = !dryRun && process.env.SHAWN_SEND !== "0";
-const shawnSender = shawnEnabled
-  ? new ShawnSender({
-      log,
-      ...(process.env.SHAWN_SEND_BIN ? { bin: process.env.SHAWN_SEND_BIN } : {}),
-    })
-  : null;
-
-const deps = { sender, shawnSender, log, dryRun };
+const deps = { sender, log, dryRun };
 
 if (loop) {
   runLoop(config, deps); // never resolves
@@ -51,7 +39,9 @@ if (loop) {
       log(
         `done: fetched=${stats.fetched} sent=${stats.sent} ` +
           `seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
-          `actor_filtered=${stats.skippedActor} no_content=${stats.skippedNoContent} errors=${stats.errors}`
+          `actor_filtered=${stats.skippedActor} no_content=${stats.skippedNoContent} ` +
+          `capped=${stats.skippedCapped} errors=${stats.errors} requests=${stats.requests}` +
+          (stats.deferred ? ` deferred="${stats.deferred}"` : "")
       );
       process.exit(stats.errors > 0 ? 1 : 0);
     })

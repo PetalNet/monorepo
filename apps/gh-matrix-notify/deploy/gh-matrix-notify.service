@@ -1,28 +1,25 @@
+# Template. Adjust User, WorkingDirectory and ReadWritePaths to your install;
+# put all deployment values (tokens, homeserver, rooms) in the EnvironmentFile,
+# never in this repo. See deploy/gh-matrix-notify.env.example.
 [Unit]
-Description=GitHub notifications -> Matrix (task-432), one poll cycle
+Description=GitHub notifications -> Matrix, one poll cycle
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=docker
+User=gh-matrix-notify
 WorkingDirectory=/opt/gh-matrix-notify
 ExecStart=/usr/bin/env node bin/gh-matrix-notify.js --once
-Environment=GH_TOKEN_FILE=/etc/gh-matrix-notify/github-pat
-# WIRING STEP (see README): create the secret file + set the room, then uncomment.
-Environment=MATRIX_TOKEN_FILE=/opt/gh-matrix-notify/secrets/shawn-matrix-token
-Environment=MATRIX_ROOM_ID=!roomid:matrix.example.org
-Environment=NOTIFY_REASONS=review_requested,mention,comment,author,assign,team_mention
-Environment=SHAWN_SEND=0
+EnvironmentFile=/etc/gh-matrix-notify.env
 
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-# state/ for the seen-dedupe store; system-outbox so shawn-send can enqueue the
-# secondary System-room delivery (ProtectHome=read-only otherwise blocks it).
-ReadWritePaths=/opt/gh-matrix-notify/state /var/lib/shawn-send/outbox
+# The dedupe store is the only thing this service writes.
+ReadWritePaths=/opt/gh-matrix-notify/state
 MemoryMax=200M
 
 [Install]

@@ -41,6 +41,44 @@ export class SeenStore {
     this.entries[key] = now;
   }
 
+  /** Raw numeric value for a key (e.g. a per-thread watermark), or null. */
+  get(key) {
+    return this.has(key) ? this.entries[key] : null;
+  }
+
+  /**
+   * Per-thread activity watermark for PR threads whose latest_comment_url does
+   * not identify a comment: epoch ms of the newest review/comment already
+   * processed. Stored as a normal entry, so it is pruned like any other (the
+   * poller then falls back to a short lookback window).
+   */
+  static watermarkKey(n) {
+    return `${n?.id ?? "?"}:watermark`;
+  }
+
+  /** Gate key: this thread at this updated_at was already processed. */
+  static updatedKey(n) {
+    return `${n?.id ?? "?"}:updated:${n?.updated_at ?? "?"}`;
+  }
+
+  /**
+   * Audit marker: this PR activity item was held back by the catch-up cap.
+   * Distinct from every seen/no-content key so it can be found and recovered.
+   */
+  static cappedKey(n, itemKey) {
+    return `${n?.id ?? "?"}:capped:${itemKey}`;
+  }
+
+  /** Per-room delivery record for a message deduped under `key`. */
+  static roomKey(key, roomId) {
+    return `${key}>${roomId}`;
+  }
+
+  /** Dedupe key for one concrete PR activity item (review / comment). */
+  static itemKey(n, itemKey) {
+    return `${n?.id ?? "?"}:${itemKey}`;
+  }
+
   prune(now = Date.now()) {
     for (const [k, v] of Object.entries(this.entries)) {
       if (now - v > MAX_AGE_MS) delete this.entries[k];

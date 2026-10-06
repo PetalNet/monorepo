@@ -25,12 +25,29 @@ test("listNotifications sends auth header and parses array", async () => {
   assert.equal(out.length, 1);
   assert.ok(calls[0].url.startsWith("https://api.github.com/notifications"));
   assert.equal(calls[0].init.headers.Authorization, "Bearer tok");
+  assert.equal(calls[0].init.headers["X-GitHub-Api-Version"], "2026-03-10");
+  assert.equal(calls[0].init.headers["User-Agent"], "PetalNet/gh-matrix-notify");
 });
 
-test("listNotifications: 304 -> empty, 401 -> throws", async () => {
-  assert.deepEqual(
-    await listNotifications({ token: "t", fetchImpl: async () => new Response(null, { status: 304 }) }),
-    []
+test("no outward-facing header leaks an internal task id", async () => {
+  let headers;
+  await getViewerLogin({
+    token: "t",
+    fetchImpl: async (_u, init) => {
+      headers = init.headers;
+      return new Response(JSON.stringify({ login: "x" }), { status: 200 });
+    },
+  });
+  for (const [k, v] of Object.entries(headers)) {
+    if (k === "Authorization") continue;
+    assert.equal(/task-\d+/i.test(String(v)), false, `${k}: ${v}`);
+  }
+});
+
+test("listNotifications: bare 304 and 401 both throw (never a silent empty list)", async () => {
+  await assert.rejects(
+    () => listNotifications({ token: "t", fetchImpl: async () => new Response(null, { status: 304 }) }),
+    /304/
   );
   await assert.rejects(
     () => listNotifications({ token: "t", fetchImpl: async () => new Response("{}", { status: 401 }) }),
@@ -42,9 +59,9 @@ test("getViewerLogin returns the authenticated user's login", async () => {
   const login = await getViewerLogin({
     token: "t",
     fetchImpl: async () =>
-      new Response(JSON.stringify({ login: "returnsvoidjanet" }), { status: 200 }),
+      new Response(JSON.stringify({ login: "octo-viewer" }), { status: 200 }),
   });
-  assert.equal(login, "returnsvoidjanet");
+  assert.equal(login, "octo-viewer");
 });
 
 test("enrich only fetches api.github.com URLs", async () => {
@@ -61,7 +78,7 @@ test("enrich only fetches api.github.com URLs", async () => {
   assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
 });
 
-test("enrich degrades to nulls on error", async () => {
+test("enrich returns nulls without fetching when there is no comment URL", async () => {
   const out = await enrich(
     { subject: { url: "https://api.github.com/repos/o/r/pulls/1" } },
     { token: "t", fetchImpl: async () => { throw new Error("net down"); } }

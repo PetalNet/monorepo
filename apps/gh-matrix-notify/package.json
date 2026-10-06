@@ -1,7 +1,7 @@
 {
   "name": "gh-matrix-notify",
   "version": "0.1.0",
-  "description": "Polls GitHub notifications for the authenticated user and posts sanitized, clearly-tagged summaries into a Matrix room. task-432.",
+  "description": "Polls GitHub notifications for the authenticated user and posts sanitized, clearly-tagged summaries into a Matrix room.",
   "type": "module",
   "private": true,
   "bin": {

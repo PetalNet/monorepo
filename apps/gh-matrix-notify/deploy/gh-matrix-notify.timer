@@ -1,5 +1,5 @@
 [Unit]
-Description=Run gh-matrix-notify every 2 minutes (task-432)
+Description=Run gh-matrix-notify every 2 minutes
 
 [Timer]
 OnBootSec=2min
