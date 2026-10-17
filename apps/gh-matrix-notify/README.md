@@ -6,9 +6,21 @@ summaries into one or more Matrix rooms. Works with any homeserver and any
 Matrix account: messages are posted as whichever account owns the configured
 access token.
 
-Notifications are posted only when the latest activity's author differs from
-the authenticated GitHub user (the viewer). Unknown authors fail closed, and
-`ci_activity` and `state_change` are always excluded as non-review noise.
+Comments and reviews are posted only when the latest activity's author differs
+from the authenticated GitHub user (the viewer). Unknown authors fail closed.
+PR merges and PR/issue closes are posted as `merged by <login>` or
+`closed by <login>`, including the viewer's own actions. These events take
+precedence over the thread's notification reason and `NOTIFY_REASONS` filter.
+Other `ci_activity` and `state_change` notifications remain excluded.
+
+Subject state is checked once per notification update, before comment dedupe.
+Events must be newer than both `last_read_at` and the previous processed thread
+update, when available. With neither available, the initial window is 15 minutes
+before `updated_at`, bounded by `PR_CATCHUP_HOURS`. Delivery is deduplicated by
+subject URL, action, timestamp, and room. Later comments and reviews retain
+their existing handling. State checks use the same request budget and retry
+handling as comment enrichment; closing a PR requires an additional issue fetch
+to resolve `closed_by`.
 
 Zero runtime dependencies. Node >= 20 (built-in `fetch` + `node:test`).
 
@@ -109,7 +121,7 @@ attacker controlled:
 | `MAX_PER_POLL` | `10` | Burst cap per cycle; remainder next cycle. |
 | `MAX_REQUESTS_PER_POLL` | `60` | Strict cap on GitHub requests per cycle (5 to 1000), enrichment included. |
 | `PR_CATCHUP_HOURS` | `24` | First-sight PR activity older than this is held back (logged + audit key). |
-| `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,team_mention,comment,author`. `ci_activity` and `state_change` remain excluded. |
+| `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,team_mention,comment,author`. Merge/close events bypass this filter; other `ci_activity` and `state_change` notifications remain excluded. |
 
 No secret is ever committed, hardcoded, or logged. Deployment values live in an
 env file outside the repo (see `deploy/gh-matrix-notify.env.example`).

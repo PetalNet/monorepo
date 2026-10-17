@@ -4,6 +4,7 @@ import {
   getViewerLogin,
   listNotifications,
   enrich,
+  fetchSubjectTransition,
   needsPullActivity,
   fetchPullActivity,
   selectActivity,
@@ -140,12 +141,76 @@ export async function runOnce(config, deps = {}) {
 
   let delivered = 0;
   for (const n of notifications) {
+    let finishState = () => {};
+    // State events precede reason filters and comment dedupe: GitHub can keep
+    // both "mention" and the same latest_comment_url when a PR is merged.
+    if (n?.subject?.type === "PullRequest" || n?.subject?.type === "Issue") {
+      const stateGate = `${SeenStore.updatedKey(n)}:state`;
+      const stateWatermark = `${n?.id ?? "?"}:state-watermark`;
+      if (!store.has(stateGate)) {
+        if (delivered >= config.maxPerPoll) break;
+        try {
+          const updatedAt = Date.parse(n?.updated_at ?? "");
+          const lastRead = Date.parse(n?.last_read_at ?? "");
+          const previous = store.get(stateWatermark);
+          const fallback = Math.max(
+            (Number.isFinite(updatedAt) ? updatedAt : now()) - PR_LOOKBACK_MS,
+            now() - catchupMs,
+          );
+          const since = Math.max(
+            Number.isFinite(lastRead) ? lastRead : -Infinity,
+            previous ?? (Number.isFinite(lastRead) ? lastRead : fallback),
+          );
+          const transition = await fetchSubjectTransition(n, {
+            token: config.githubToken, fetchImpl: gh, since,
+          });
+          if (transition) {
+            const key = `subject:${n.subject.url}:${transition.action}:${transition.at}`;
+            if (!store.has(key)) {
+              await deliver(formatNotification(n, transition), key);
+              store.add(key);
+              stats.sent++;
+              delivered++;
+            } else {
+              stats.skippedSeen++;
+            }
+            // Consume this update so a restart cannot turn the same merge
+            // back into a mention. Future comment updates keep their old path.
+            store.add(SeenStore.updatedKey(n));
+            store.add(SeenStore.key(n));
+            store.add(`${stateGate}:delivered`);
+            store.add(SeenStore.watermarkKey(n), transition.at);
+          }
+          finishState = () => {
+            store.add(stateGate);
+            if (Number.isFinite(updatedAt)) store.add(stateWatermark, Math.max(previous ?? -Infinity, updatedAt));
+            store.save();
+          };
+          if (transition) {
+            finishState();
+            continue;
+          }
+        } catch (err) {
+          if (isDeferral(err)) {
+            defer(err);
+            break;
+          }
+          stats.errors++;
+          log(`error reading subject state for thread ${n?.id ?? "?"}: ${err?.message ?? err}`);
+          continue;
+        }
+      } else if (store.has(`${stateGate}:delivered`)) {
+        stats.skippedSeen++;
+        continue;
+      }
+    }
     if (
       n?.reason === "ci_activity" ||
       n?.reason === "state_change" ||
       (config.reasons.length && !config.reasons.includes(n?.reason))
     ) {
       stats.skippedReason++;
+      finishState();
       continue;
     }
     if (needsPullActivity(n)) {
@@ -155,6 +220,7 @@ export async function runOnce(config, deps = {}) {
       const gate = SeenStore.updatedKey(n);
       if (store.has(gate)) {
         stats.skippedSeen++;
+        finishState();
         continue;
       }
       if (delivered >= config.maxPerPoll) break;
@@ -164,6 +230,7 @@ export async function runOnce(config, deps = {}) {
           now: now(), catchupMs, log,
         });
         if (sent) delivered++;
+        finishState();
       } catch (err) {
         if (isDeferral(err)) {
           defer(err);
@@ -179,6 +246,7 @@ export async function runOnce(config, deps = {}) {
     const key = SeenStore.key(n);
     if (store.has(key)) {
       stats.skippedSeen++;
+      finishState();
       continue;
     }
     if (delivered >= config.maxPerPoll) break; // stay light; catch up next cycle
@@ -195,6 +263,7 @@ export async function runOnce(config, deps = {}) {
         stats.skippedActor++;
         store.add(key);
         store.save();
+        finishState();
         continue;
       }
 
@@ -205,6 +274,7 @@ export async function runOnce(config, deps = {}) {
         stats.skippedNoContent++;
         store.add(key);
         store.save();
+        finishState();
         continue;
       }
 
@@ -214,6 +284,7 @@ export async function runOnce(config, deps = {}) {
       stats.sent++;
       // Persist after each successful send: a crash mid-batch never re-sends.
       store.save();
+      finishState();
     } catch (err) {
       if (isDeferral(err)) {
         defer(err);

@@ -247,7 +247,7 @@ test("6: strict per-poll request budget; deferred threads are not marked and fin
   assert.ok(r1.requests <= 8, `used ${r1.requests}`);
   assert.ok(r1.deferred, "cycle reports deferral");
   assert.equal(r1.errors, 0);
-  assert.equal(r1.sent, 2); // 2 (user+notifications) + 2 threads x 3 calls
+  assert.equal(r1.sent, 1); // 2 (user+notifications) + 4 calls per thread, including subject state
   for (let i = 0; i < 5 && s.sent.length < 5; i++) {
     await runOnce(cfg(state, { maxRequestsPerPoll: 8 }), { sender: s, fetchImpl: g.fetchImpl });
   }
@@ -357,7 +357,7 @@ test("6: conditional requests on /user and /notifications replay the cached body
   await runOnce(cfg(state), { sender: s, fetchImpl }); // comment fetch fails -> retry next cycle
   commentOk = true;
   const r2 = await runOnce(cfg(state), { sender: s, fetchImpl });
-  const second = seen.slice(-3);
+  const second = seen.slice(-4); // user, notifications, subject state, comment
   assert.equal(second[0].inm, '"u1"');
   assert.equal(second[1].inm, '"n1"');
   assert.equal(r2.sent, 1, "304 replayed the cached notifications, so the retry still happens");

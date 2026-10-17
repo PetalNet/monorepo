@@ -142,6 +142,40 @@ export async function enrich(n, { token, fetchImpl = fetch }) {
   };
 }
 
+/** Read a merge/close independently of the notification's sticky reason. */
+export async function fetchSubjectTransition(n, { token, fetchImpl = fetch, since }) {
+  const type = n?.subject?.type;
+  const url = n?.subject?.url;
+  const kind = type === "PullRequest" ? "pulls" : type === "Issue" ? "issues" : null;
+  if (!kind || typeof url !== "string" ||
+      !new RegExp(`^https://api\\.github\\.com/repos/[^/]+/[^/]+/${kind}/\\d+$`).test(url)) return null;
+
+  const read = async (endpoint) => {
+    const res = await fetchImpl(endpoint, { headers: ghHeaders(token) });
+    if (res.status === 404 || res.status === 410) return null;
+    if (!res.ok) throw new TransientGithubError(`GitHub subject fetch failed: ${res.status}`);
+    const body = await res.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new TransientGithubError("GitHub subject fetch: non-object body");
+    }
+    return body;
+  };
+  const subject = await read(url);
+  if (!subject || subject.state !== "closed") return null;
+  const merged = type === "PullRequest" && subject.merged_at != null;
+  const at = ms(merged ? subject.merged_at : subject.closed_at);
+  if (at == null || at <= since) return null;
+  const action = merged ? "merged" : "closed";
+  // The pulls endpoint has merged_by; the issues endpoint has closed_by.
+  const actorSource = !merged && type === "PullRequest"
+    ? await read(url.replace("/pulls/", "/issues/")) : subject;
+  const actor = merged ? actorSource?.merged_by?.login : actorSource?.closed_by?.login;
+  if (typeof actor !== "string" || !actor.trim()) {
+    throw new TransientGithubError(`GitHub ${action} subject: missing actor`);
+  }
+  return { action, actor: actor.trim(), at };
+}
+
 // ---------------------------------------------------------------------------
 // PR review activity fallback.
 //

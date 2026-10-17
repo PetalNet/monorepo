@@ -38,7 +38,7 @@ const TYPE_LABELS = {
 /**
  * @param {object} n raw GitHub notification thread
  * @param {{author?: string|null, body?: string|null, htmlUrl?: string|null,
- *          reviewState?: string|null,
+ *          reviewState?: string|null, action?: "merged"|"closed", actor?: string,
  *          inline?: Array<{path: string, line: number|null, body: string}>,
  *          inlineTotal?: number}} detail
  * @returns {string} plain-text Matrix message body
@@ -48,7 +48,9 @@ export function formatNotification(n, detail = {}) {
   const type = TYPE_LABELS[n?.subject?.type] ?? sanitizeLine(n?.subject?.type ?? "item", 30);
   const numMatch = String(n?.subject?.url ?? "").match(/\/(\d+)$/);
   const num = numMatch ? `#${numMatch[1]}` : "";
-  const reason = REASON_LABELS[n?.reason] ?? sanitizeLine(n?.reason ?? "update", 40);
+  const reason = detail.action === "merged" || detail.action === "closed"
+    ? `${detail.action} by ${sanitizeLine(detail.actor, 60)}`
+    : REASON_LABELS[n?.reason] ?? sanitizeLine(n?.reason ?? "update", 40);
   const title = sanitizeLine(n?.subject?.title ?? "", 120);
   const author = detail.author ? sanitizeLine(detail.author, 60) : null;
   const reviewState = detail.reviewState
