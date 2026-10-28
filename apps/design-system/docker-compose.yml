@@ -1,5 +1,7 @@
 services:
   design-site:
+    mem_limit: 256m
+    memswap_limit: 256m
     image: caddy:2-alpine
     container_name: design-site
     restart: unless-stopped
