@@ -2,7 +2,13 @@ import { error } from "@sveltejs/kit";
 
 import { prisma } from "#lib/server/prisma.ts";
 import { clientIp, SPOTIFY_SEARCH_LIMIT, take } from "#lib/server/rateLimit.ts";
-import { getClientCredentialsToken, searchTracks } from "#lib/server/spotify.ts";
+import {
+	getClientCredentialsToken,
+	invalidateClientCredentialsToken,
+	searchTracks,
+	SpotifySearchUnauthorizedError,
+	type SpotifySearchResult,
+} from "#lib/server/spotify.ts";
 
 import type { RequestHandler } from "./$types";
 
@@ -40,7 +46,18 @@ export const GET: RequestHandler = async ({ url, locals, request, getClientAddre
 	}
 
 	try {
-		const results = await searchTracks(query, await getClientCredentialsToken());
+		let results: SpotifySearchResult;
+
+		try {
+			results = await searchTracks(query, await getClientCredentialsToken());
+		} catch (err) {
+			if (!(err instanceof SpotifySearchUnauthorizedError)) {
+				throw err;
+			}
+
+			invalidateClientCredentialsToken();
+			results = await searchTracks(query, await getClientCredentialsToken());
+		}
 
 		return Response.json(results);
 	} catch (err) {
