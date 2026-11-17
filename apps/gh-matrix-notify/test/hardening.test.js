@@ -208,7 +208,7 @@ test("4: txn id is stable per logical key and differs per room", () => {
 
 // --- 5. viewer suppression ---------------------------------------------------
 
-test("5: newest activity by the viewer suppresses; an older review is NOT surfaced", async () => {
+test("5: newest activity by the viewer is never relayed, but another person's earlier review still is", async () => {
   const g = gh([prNotif(1, 1, "2026-10-06T01:25:00Z")], (u) => {
     if (u.pathname.endsWith("/pulls/1/reviews")) {
       return json([review(1, "eli", "2026-10-06T01:20:21Z"), review(2, VIEWER, "2026-10-06T01:24:00Z", { state: "COMMENTED", body: "on it" })]);
@@ -216,8 +216,9 @@ test("5: newest activity by the viewer suppresses; an older review is NOT surfac
   });
   const s = sender();
   const r = await runOnce(cfg(tmpState()), { sender: s, fetchImpl: g.fetchImpl });
-  assert.equal(r.sent, 0);
-  assert.equal(r.skippedActor, 1);
+  assert.equal(r.sent, 1);
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0].includes("on it"), false);
 });
 
 test("5: viewer-authored inline text is never attributed to another reviewer", async () => {

@@ -188,6 +188,16 @@ export async function fetchSubjectTransition(n, { token, fetchImpl = fetch, sinc
 // ---------------------------------------------------------------------------
 
 const PULL_API_RE = /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/;
+const THREAD_API_RE = /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/(pulls|issues)\/(\d+)$/;
+
+/** True when the subject is a PR or issue whose activity can be listed. */
+export function hasListableActivity(n) {
+  return (
+    (n?.subject?.type === "PullRequest" || n?.subject?.type === "Issue") &&
+    typeof n?.subject?.url === "string" &&
+    THREAD_API_RE.test(n.subject.url)
+  );
+}
 
 /** True when subject.latest_comment_url is a genuine comment/review endpoint. */
 export function hasGenuineCommentUrl(n) {
@@ -325,13 +335,19 @@ function inlineOf(c) {
  *            inlineTotal: number}>>}
  */
 export async function fetchPullActivity(n, { token, fetchImpl = fetch, since, maxPages = MAX_PAGES }) {
-  const [, owner, repo, num] = n.subject.url.match(PULL_API_RE);
+  const [, owner, repo, segment, num] = n.subject.url.match(THREAD_API_RE);
   const base = `${API}/repos/${owner}/${repo}`;
   const sinceIso = encodeURIComponent(new Date(since).toISOString());
   const opts = { token, fetchImpl };
 
-  const reviews = await getRecentReviews(`${base}/pulls/${num}/reviews?per_page=100`, opts, since, maxPages);
-  const reviewComments = await getSinceList(`${base}/pulls/${num}/comments?per_page=100&since=${sinceIso}`, opts, maxPages);
+  // Plain issues have only conversation comments; no reviews to read.
+  const isPull = segment === "pulls";
+  const reviews = isPull
+    ? await getRecentReviews(`${base}/pulls/${num}/reviews?per_page=100`, opts, since, maxPages)
+    : [];
+  const reviewComments = isPull
+    ? await getSinceList(`${base}/pulls/${num}/comments?per_page=100&since=${sinceIso}`, opts, maxPages)
+    : [];
   const issueComments = await getSinceList(`${base}/issues/${num}/comments?per_page=100&since=${sinceIso}`, opts, maxPages);
 
   const byReview = new Map();
@@ -355,6 +371,9 @@ export async function fetchPullActivity(n, { token, fetchImpl = fetch, since, ma
       .sort((a, b) => (ms(a.created_at) ?? 0) - (ms(b.created_at) ?? 0));
     items.push({
       key: `review:${r.id}`,
+      apiUrl: `${base}/pulls/${num}/reviews/${r.id}`,
+      // Pre-fix state may know this review only by one of its inline comments.
+      legacyUrls: [`${base}/pulls/${num}/reviews/${r.id}`, ...own.map((c) => `${base}/pulls/comments/${c.id}`)],
       at,
       author,
       body: typeof r.body === "string" ? r.body : null,
@@ -374,6 +393,8 @@ export async function fetchPullActivity(n, { token, fetchImpl = fetch, since, ma
     if (at == null || at <= since || c?.id == null) continue;
     items.push({
       key: `review-comment:${c.id}`,
+      apiUrl: `${base}/pulls/comments/${c.id}`,
+      legacyUrls: [`${base}/pulls/comments/${c.id}`],
       at,
       author: login(c),
       body: null,
@@ -388,6 +409,8 @@ export async function fetchPullActivity(n, { token, fetchImpl = fetch, since, ma
     if (at == null || at <= since || c?.id == null) continue;
     items.push({
       key: `issue-comment:${c.id}`,
+      apiUrl: `${base}/issues/comments/${c.id}`,
+      legacyUrls: [`${base}/issues/comments/${c.id}`],
       at,
       author: login(c),
       body: typeof c.body === "string" ? c.body : null,
@@ -403,8 +426,10 @@ export async function fetchPullActivity(n, { token, fetchImpl = fetch, since, ma
 /**
  * Decide what (if anything) to relay, based on the ACTUAL latest activity.
  * Items at or before `cutoff` are not relayed (catch-up cap) but reported.
- *   - newest item by the viewer         -> {kind: "viewer"}   (suppress; never
- *                                          surface an older review instead)
+ *   - newest item by the viewer         -> {kind: "viewer", others}  (the viewer's
+ *                                          own item is never relayed; `others` are
+ *                                          the live items by other people, oldest
+ *                                          first, which still are)
  *   - newest item with no known author  -> {kind: "unknown"}  (fail closed)
  *   - newest item by someone else       -> {kind: "pick", item}
  *   - nothing after cutoff              -> {kind: "none"}
@@ -418,6 +443,11 @@ export function selectActivity(items, { viewerLogin, cutoff }) {
   if (!live.length) return { kind: "none", capped, newestAt };
   const newest = live.reduce((a, b) => (b.at > a.at ? b : a));
   if (!newest.author) return { kind: "unknown", capped, newestAt };
-  if (sameLogin(newest.author, viewerLogin)) return { kind: "viewer", capped, newestAt };
+  if (sameLogin(newest.author, viewerLogin)) {
+    const others = live
+      .filter((it) => it.author && !sameLogin(it.author, viewerLogin))
+      .sort((a, b) => a.at - b.at);
+    return { kind: "viewer", others, capped, newestAt };
+  }
   return { kind: "pick", item: newest, capped, newestAt };
 }

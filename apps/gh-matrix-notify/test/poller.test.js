@@ -131,6 +131,8 @@ test("self-authored notification is skipped", async () => {
     if (String(url).includes("/notifications")) {
       return new Response(JSON.stringify([NOTIF("1", "2026-07-07T01:00:00Z")]), { status: 200 });
     }
+    // Activity listings (since-filtered) are empty; the single comment is the viewer's.
+    if (/\/(comments|reviews)$/.test(new URL(String(url)).pathname)) return new Response("[]", { status: 200 });
     return new Response(JSON.stringify({ user: { login: "octo-viewer" } }), { status: 200 });
   };
 

@@ -6,6 +6,7 @@ import {
   enrich,
   fetchSubjectTransition,
   needsPullActivity,
+  hasListableActivity,
   fetchPullActivity,
   selectActivity,
 } from "./github.js";
@@ -229,7 +230,7 @@ export async function runOnce(config, deps = {}) {
           config, store, stats, fetchImpl: gh, viewerLogin, deliver, gate,
           now: now(), catchupMs, log,
         });
-        if (sent) delivered++;
+        delivered += sent;
         finishState();
       } catch (err) {
         if (isDeferral(err)) {
@@ -260,8 +261,23 @@ export async function runOnce(config, deps = {}) {
 
       // Actor filter: never notify about the viewer's OWN comment/review.
       if (commenter && commenter === normalizedViewerLogin) {
-        stats.skippedActor++;
-        store.add(key);
+        // The thread's latest comment is the viewer's, but someone else may
+        // have commented between the last delivery and it. Relay those.
+        let sent = 0;
+        const actorBefore = stats.skippedActor;
+        if (hasListableActivity(n)) {
+          sent = await handlePullActivity(n, {
+            config, store, stats, fetchImpl: gh, viewerLogin, deliver,
+            gate: SeenStore.updatedKey(n), now: now(), catchupMs, log,
+            floor: Date.parse(n?.last_read_at ?? ""), viewerLatest: true,
+            budget: config.maxPerPoll - delivered,
+          });
+        }
+        if (!sent && stats.skippedActor === actorBefore) stats.skippedActor++;
+        delivered += sent;
+        // Mark the thread done only when every item was handled (the gate is
+        // set by finish()); a per-poll-cap stop retries next cycle.
+        if (!hasListableActivity(n) || store.has(SeenStore.updatedKey(n))) store.add(key);
         store.save();
         finishState();
         continue;
@@ -300,20 +316,24 @@ export async function runOnce(config, deps = {}) {
 }
 
 /**
- * PR thread with no usable latest_comment_url: read the PR's activity since the
- * thread's watermark, decide on the ACTUAL latest activity (viewer -> suppress),
+ * PR/issue thread whose latest_comment_url is unusable or the viewer's: read the
+ * thread's activity since its watermark, relay other people's, never the viewer's,
  * dedupe on the chosen item and notify with the review state + excerpt.
+ * viewerLatest: the caller already knows the newest comment is the viewer's, so
+ * an empty listing means "suppress", never "surface by reason".
  * Returns true when sent. Throws on GitHub failure or incomplete pagination
  * (caller fails closed: nothing marked, retried next cycle).
  */
-async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLogin, deliver, gate, now, catchupMs, log }) {
+async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLogin, deliver, gate, now, catchupMs, log, floor, viewerLatest = false, budget = Infinity }) {
   const id = n?.id ?? "?";
   const wmKey = SeenStore.watermarkKey(n);
   const updatedAt = Date.parse(n?.updated_at ?? "");
   const watermark = store.get(wmKey);
   // since: what we fetch. cutoff: what we may relay. They differ only on first
   // sight of a thread, where the catch-up cap applies.
-  const since = watermark ?? (Number.isFinite(updatedAt) ? updatedAt : now) - PR_LOOKBACK_MS;
+  // floor: the thread's last_read_at when known; nothing before it is news.
+  const since = watermark ??
+    Math.max((Number.isFinite(updatedAt) ? updatedAt : now) - PR_LOOKBACK_MS, Number.isFinite(floor) ? floor - 1000 : -Infinity);
   const cutoff = watermark ?? Math.max(since, now - catchupMs);
 
   const items = await fetchPullActivity(n, { token: config.githubToken, fetchImpl, since });
@@ -345,42 +365,63 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
     if (store.has(itemKey)) {
       stats.skippedSeen++;
       finish();
-      return false;
+      return 0;
     }
     await deliver(formatNotification(n, sel.item), itemKey);
     store.add(itemKey);
     stats.sent++;
     // Persist right after the send: a crash never re-sends this item.
     finish();
-    return true;
+    return 1;
   }
   if (sel.kind === "viewer") {
-    // The latest activity is the viewer's own: suppress, and do NOT surface an
-    // older review in its place.
-    stats.skippedActor++;
+    // The newest activity is the viewer's own and is never relayed, but it must
+    // not hide other people's activity that landed just before it. Relay those,
+    // skipping anything already delivered (by item key, or by the legacy
+    // latest_comment_url key the normal path used for it).
+    let sent = 0;
+    for (const item of sel.others) {
+      const itemKey = SeenStore.itemKey(n, item.key);
+      if (store.has(itemKey) || item.legacyUrls.some((u) => store.has(`${id}:${u}`))) {
+        stats.skippedSeen++;
+        continue;
+      }
+      if (sent >= budget) {
+        // Over the per-poll cap: leave the gate and watermark alone so the
+        // rest go out next cycle (sent ones are deduped by item key).
+        store.save();
+        return sent;
+      }
+      await deliver(formatNotification(n, item), itemKey);
+      store.add(itemKey);
+      store.save();
+      stats.sent++;
+      sent++;
+    }
+    if (!sent) stats.skippedActor++;
     finish();
-    return false;
+    return sent;
   }
-  if (sel.kind === "none" && SURFACE_WITHOUT_COMMENT.has(n?.reason)) {
+  if (sel.kind === "none" && !viewerLatest && SURFACE_WITHOUT_COMMENT.has(n?.reason)) {
     // review_requested / mention / ... with no comment: surface by reason, as
     // before, deduped on the legacy thread key.
     const key = SeenStore.key(n);
     if (store.has(key)) {
       stats.skippedSeen++;
       finish();
-      return false;
+      return 0;
     }
     await deliver(formatNotification(n, {}), key);
     store.add(key);
     stats.sent++;
     finish();
-    return true;
+    return 1;
   }
   // "none" (positively no activity in the window) or "unknown" (newest item has
   // no resolvable author: fail closed).
   if (!(sel.kind === "none" && sel.capped.length)) stats.skippedNoContent++;
   finish();
-  return false;
+  return 0;
 }
 
 /** Continuous loop with a fixed interval. */

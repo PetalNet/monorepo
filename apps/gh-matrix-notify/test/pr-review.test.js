@@ -201,7 +201,7 @@ test("viewer-authored review stays suppressed (latest_comment_url == PR URL)", a
   assert.equal(sender.sent.length, 0);
 });
 
-test("a newer viewer reply suppresses; the older review is not surfaced instead", async () => {
+test("a newer viewer reply is never relayed, but the other person's earlier review still is", async () => {
   const sender = makeSender();
   const gh = mockGithub({
     notifications: () => [eliNotification({ updated_at: "2026-10-06T01:25:00Z" })],
@@ -209,8 +209,9 @@ test("a newer viewer reply suppresses; the older review is not surfaced instead"
     reviewComments: eliInline,
   });
   const r = await runOnce(config(tmpState()), { sender, fetchImpl: gh.fetchImpl });
-  assert.equal(r.sent, 0);
-  assert.equal(r.skippedActor, 1);
+  assert.equal(r.sent, 1);
+  assert.equal(sender.sent.length, 1);
+  assert.equal(sender.sent[0].includes("on it"), false);
 });
 
 test("unknown-author activity fails closed (not posted)", async () => {
