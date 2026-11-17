@@ -80,9 +80,10 @@ export function apiToHtmlUrl(apiUrl) {
 const COMMENT_URL_RE = /\/(?:comments|reviews)\/\d+(?:$|[?#])/;
 
 export class TransientGithubError extends Error {
-  constructor(msg) {
+  constructor(msg, status) {
     super(msg);
     this.name = "TransientGithubError";
+    this.status = status;
   }
 }
 
@@ -252,7 +253,7 @@ const MAX_INLINE = 5;
 async function getPage(url, { token, fetchImpl }) {
   const res = await fetchImpl(url, { headers: ghHeaders(token) });
   const path = new URL(url).pathname;
-  if (!res.ok) throw new TransientGithubError(`GitHub GET ${path} failed: ${res.status}`);
+  if (!res.ok) throw new TransientGithubError(`GitHub GET ${path} failed: ${res.status}`, res.status);
   let body;
   try {
     body = await res.json();
@@ -448,13 +449,13 @@ export async function fetchPullActivity(n, { token, fetchImpl = fetch, since, ma
 /**
  * Decide what (if anything) to relay, based on the ACTUAL latest activity.
  * Items at or before `cutoff` are not relayed (catch-up cap) but reported.
- *   - newest item by the viewer         -> {kind: "viewer", others}  (the viewer's
- *                                          own item is never relayed; `others` are
- *                                          the live items by other people, oldest
- *                                          first, which still are)
+ *   - newest item by the viewer         -> {kind: "viewer", others}
+ *   - newest item by someone else       -> {kind: "pick", others}
  *   - newest item with no known author  -> {kind: "unknown"}  (fail closed)
- *   - newest item by someone else       -> {kind: "pick", item}
  *   - nothing after cutoff              -> {kind: "none"}
+ * `others` is every live item by other people, oldest first. All of them are
+ * relayed: several can land within one poll tick, and the viewer's own items
+ * are never relayed.
  * @returns {{kind: string, item?: object, capped: object[], newestAt: number|null}}
  */
 export function selectActivity(items, { viewerLogin, cutoff }) {
@@ -465,11 +466,8 @@ export function selectActivity(items, { viewerLogin, cutoff }) {
   if (!live.length) return { kind: "none", capped, newestAt };
   const newest = live.reduce((a, b) => (b.at > a.at ? b : a));
   if (!newest.author) return { kind: "unknown", capped, newestAt };
-  if (sameLogin(newest.author, viewerLogin)) {
-    const others = live
-      .filter((it) => it.author && !sameLogin(it.author, viewerLogin))
-      .sort((a, b) => a.at - b.at);
-    return { kind: "viewer", others, capped, newestAt };
-  }
-  return { kind: "pick", item: newest, capped, newestAt };
+  const others = live
+    .filter((it) => it.author && !sameLogin(it.author, viewerLogin))
+    .sort((a, b) => a.at - b.at);
+  return { kind: sameLogin(newest.author, viewerLogin) ? "viewer" : "pick", others, capped, newestAt };
 }

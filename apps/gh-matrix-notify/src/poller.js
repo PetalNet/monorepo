@@ -301,6 +301,22 @@ export async function runOnce(config, deps = {}) {
         continue;
       }
 
+      // latest_comment_url names only the newest comment, but several can land
+      // in one poll tick. Relay the earlier ones first so none is lost.
+      if (commenter && hasListableActivity(n)) {
+        const limit = config.maxPerPoll - delivered - 1;
+        const sentBefore = stats.sent;
+        let more;
+        try {
+          ({ more } = await deliverEarlierSiblings(n, {
+            config, store, stats, fetchImpl: gh, viewerLogin, deliver, now: now(), catchupMs, limit, log,
+          }));
+        } finally {
+          delivered += stats.sent - sentBefore; // counts sends made before a throw too
+        }
+        if (more) continue; // over the per-poll cap: the latest goes out next cycle too
+      }
+
       // Fail closed on the fake-comment case: no genuine comment by another
       // person AND the reason is not actionable-on-its-own. review_requested /
       // mention / team_mention / assign fall through and surface by reason.
@@ -383,25 +399,11 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
     store.save();
   };
 
-  if (sel.kind === "pick") {
-    const itemKey = SeenStore.itemKey(n, sel.item.key);
-    if (store.has(itemKey)) {
-      stats.skippedSeen++;
-      finish();
-      return { sent: 0, done: false };
-    }
-    await deliver(formatNotification(n, sel.item), itemKey);
-    store.add(itemKey);
-    stats.sent++;
-    // Persist right after the send: a crash never re-sends this item.
-    finish();
-    return { sent: 1, done: !sel.capped.length };
-  }
-  if (sel.kind === "viewer") {
-    // The newest activity is the viewer's own and is never relayed, but it must
-    // not hide other people's activity that landed just before it. Relay those,
-    // skipping anything already delivered (by item key, or by the legacy
-    // latest_comment_url key the normal path used for it).
+  if (sel.kind === "pick" || sel.kind === "viewer") {
+    // Relay every other person's item, oldest first, skipping anything already
+    // delivered (by item key, or by the legacy latest_comment_url key the
+    // normal path used for it). The newest item being the viewer's own never
+    // hides the others.
     let sent = 0;
     for (const item of sel.others) {
       const itemKey = SeenStore.itemKey(n, item.key);
@@ -421,7 +423,7 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
       stats.sent++;
       sent++;
     }
-    if (!sent) stats.skippedActor++;
+    if (!sent && sel.kind === "viewer") stats.skippedActor++;
     finish();
     // done: every other person's item is delivered or already seen, so the
     // thread may be marked read. Capped items are not delivered: leave unread.
@@ -447,6 +449,52 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
   if (!(sel.kind === "none" && sel.capped.length)) stats.skippedNoContent++;
   finish();
   return { sent: 0, done: false };
+}
+
+/**
+ * Other people's comments/reviews on this thread that are older than the one
+ * latest_comment_url names, not yet delivered: relayed oldest first, ahead of
+ * the latest. A 404 from the listing means there is nothing to list; any other
+ * failure throws (fail closed, retried next cycle).
+ * Returns how many were sent and whether the per-poll `limit` cut the rest off.
+ */
+async function deliverEarlierSiblings(n, { config, store, stats, fetchImpl, viewerLogin, deliver, now, catchupMs, limit, log }) {
+  const id = n?.id ?? "?";
+  const updatedAt = Date.parse(n?.updated_at ?? "");
+  const floor = Date.parse(n?.last_read_at ?? "");
+  const since = Math.max(
+    store.get(SeenStore.watermarkKey(n)) ?? (Number.isFinite(updatedAt) ? updatedAt : now) - PR_LOOKBACK_MS,
+    Number.isFinite(floor) ? floor - 1000 : -Infinity,
+    now - catchupMs,
+  );
+  let items;
+  try {
+    items = await fetchPullActivity(n, { token: config.githubToken, fetchImpl, since });
+  } catch (err) {
+    if (err?.status === 404) {
+      log(`WARNING activity listing 404 for thread ${id}; earlier comments in this tick cannot be checked: ${err.message}`);
+      return { sent: 0, more: false };
+    }
+    throw err;
+  }
+  const latestUrl = n.subject.latest_comment_url;
+  const latest = items.find((it) => it.legacyUrls.includes(latestUrl));
+  const pending = items
+    .filter((it) => it !== latest && (!latest || it.at <= latest.at))
+    .filter((it) => it.author && it.author.toLowerCase() !== viewerLogin.toLowerCase())
+    .filter((it) => !store.has(SeenStore.itemKey(n, it.key)) && !it.legacyUrls.some((u) => store.has(`${id}:${u}`)))
+    .sort((a, b) => a.at - b.at);
+  let sent = 0;
+  for (const item of pending) {
+    if (sent >= limit) return { sent, more: true };
+    const itemKey = SeenStore.itemKey(n, item.key);
+    await deliver(formatNotification(n, item), itemKey);
+    store.add(itemKey);
+    store.save();
+    stats.sent++;
+    sent++;
+  }
+  return { sent, more: false };
 }
 
 /** Continuous loop with a fixed interval. */

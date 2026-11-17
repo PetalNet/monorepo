@@ -358,7 +358,7 @@ test("6: conditional requests on /user and /notifications replay the cached body
   await runOnce(cfg(state), { sender: s, fetchImpl }); // comment fetch fails -> retry next cycle
   commentOk = true;
   const r2 = await runOnce(cfg(state), { sender: s, fetchImpl });
-  const second = seen.slice(-4); // user, notifications, subject state, comment
+  const second = seen.slice(-5); // user, notifications, subject state, comment, activity listing (404 here)
   assert.equal(second[0].inm, '"u1"');
   assert.equal(second[1].inm, '"n1"');
   assert.equal(r2.sent, 1, "304 replayed the cached notifications, so the retry still happens");
