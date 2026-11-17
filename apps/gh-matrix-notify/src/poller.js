@@ -1,5 +1,5 @@
 // Orchestration: fetch -> filter -> dedupe -> enrich -> classify -> send -> persist.
-// GitHub side is strictly read-only; Matrix side only ever posts m.text.
+// GitHub side is read-only except marking delivered threads read; Matrix side only ever posts m.text.
 import {
   getViewerLogin,
   listNotifications,
@@ -7,6 +7,7 @@ import {
   fetchSubjectTransition,
   needsPullActivity,
   hasListableActivity,
+  markThreadRead,
   fetchPullActivity,
   selectActivity,
 } from "./github.js";
@@ -140,6 +141,18 @@ export async function runOnce(config, deps = {}) {
     if (failure) throw failure;
   };
 
+  // Best effort and never fatal: the delivery is already recorded. Marking read
+  // is what makes last_read_at a watermark for later cycles.
+  const markRead = async (n) => {
+    if (dryRun) return;
+    try {
+      const outcome = await markThreadRead(n, { token: config.githubToken, fetchImpl: gh });
+      if (outcome === "changed") log(`thread ${n?.id ?? "?"} changed since listing; left unread`);
+    } catch (err) {
+      log(`mark-read failed for thread ${n?.id ?? "?"}: ${err?.message ?? err}`);
+    }
+  };
+
   let delivered = 0;
   for (const n of notifications) {
     let finishState = () => {};
@@ -189,6 +202,7 @@ export async function runOnce(config, deps = {}) {
           };
           if (transition) {
             finishState();
+            await markRead(n);
             continue;
           }
         } catch (err) {
@@ -226,12 +240,13 @@ export async function runOnce(config, deps = {}) {
       }
       if (delivered >= config.maxPerPoll) break;
       try {
-        const sent = await handlePullActivity(n, {
+        const { sent, done } = await handlePullActivity(n, {
           config, store, stats, fetchImpl: gh, viewerLogin, deliver, gate,
-          now: now(), catchupMs, log,
+          now: now(), catchupMs, log, floor: Date.parse(n?.last_read_at ?? ""),
         });
         delivered += sent;
         finishState();
+        if (done) await markRead(n);
       } catch (err) {
         if (isDeferral(err)) {
           defer(err);
@@ -264,22 +279,25 @@ export async function runOnce(config, deps = {}) {
         // The thread's latest comment is the viewer's, but someone else may
         // have commented between the last delivery and it. Relay those.
         let sent = 0;
+        let done = false;
         const actorBefore = stats.skippedActor;
         if (hasListableActivity(n)) {
-          sent = await handlePullActivity(n, {
+          ({ sent, done } = await handlePullActivity(n, {
             config, store, stats, fetchImpl: gh, viewerLogin, deliver,
             gate: SeenStore.updatedKey(n), now: now(), catchupMs, log,
             floor: Date.parse(n?.last_read_at ?? ""), viewerLatest: true,
             budget: config.maxPerPoll - delivered,
-          });
+          }));
         }
         if (!sent && stats.skippedActor === actorBefore) stats.skippedActor++;
         delivered += sent;
         // Mark the thread done only when every item was handled (the gate is
         // set by finish()); a per-poll-cap stop retries next cycle.
-        if (!hasListableActivity(n) || store.has(SeenStore.updatedKey(n))) store.add(key);
+        const complete = !hasListableActivity(n) || store.has(SeenStore.updatedKey(n));
+        if (complete) store.add(key);
         store.save();
         finishState();
+        if (done) await markRead(n);
         continue;
       }
 
@@ -301,6 +319,7 @@ export async function runOnce(config, deps = {}) {
       // Persist after each successful send: a crash mid-batch never re-sends.
       store.save();
       finishState();
+      await markRead(n);
     } catch (err) {
       if (isDeferral(err)) {
         defer(err);
@@ -331,9 +350,13 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
   const watermark = store.get(wmKey);
   // since: what we fetch. cutoff: what we may relay. They differ only on first
   // sight of a thread, where the catch-up cap applies.
-  // floor: the thread's last_read_at when known; nothing before it is news.
-  const since = watermark ??
-    Math.max((Number.isFinite(updatedAt) ? updatedAt : now) - PR_LOOKBACK_MS, Number.isFinite(floor) ? floor - 1000 : -Infinity);
+  // floor: the thread's last_read_at (a real watermark now that delivered threads
+  // are marked read); nothing before it is news. One second of slack: it has
+  // second resolution.
+  const since = Math.max(
+    watermark ?? (Number.isFinite(updatedAt) ? updatedAt : now) - PR_LOOKBACK_MS,
+    Number.isFinite(floor) ? floor - 1000 : -Infinity,
+  );
   const cutoff = watermark ?? Math.max(since, now - catchupMs);
 
   const items = await fetchPullActivity(n, { token: config.githubToken, fetchImpl, since });
@@ -365,14 +388,14 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
     if (store.has(itemKey)) {
       stats.skippedSeen++;
       finish();
-      return 0;
+      return { sent: 0, done: false };
     }
     await deliver(formatNotification(n, sel.item), itemKey);
     store.add(itemKey);
     stats.sent++;
     // Persist right after the send: a crash never re-sends this item.
     finish();
-    return 1;
+    return { sent: 1, done: !sel.capped.length };
   }
   if (sel.kind === "viewer") {
     // The newest activity is the viewer's own and is never relayed, but it must
@@ -390,7 +413,7 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
         // Over the per-poll cap: leave the gate and watermark alone so the
         // rest go out next cycle (sent ones are deduped by item key).
         store.save();
-        return sent;
+        return { sent, done: false };
       }
       await deliver(formatNotification(n, item), itemKey);
       store.add(itemKey);
@@ -400,7 +423,9 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
     }
     if (!sent) stats.skippedActor++;
     finish();
-    return sent;
+    // done: every other person's item is delivered or already seen, so the
+    // thread may be marked read. Capped items are not delivered: leave unread.
+    return { sent, done: !sel.capped.length };
   }
   if (sel.kind === "none" && !viewerLatest && SURFACE_WITHOUT_COMMENT.has(n?.reason)) {
     // review_requested / mention / ... with no comment: surface by reason, as
@@ -409,19 +434,19 @@ async function handlePullActivity(n, { config, store, stats, fetchImpl, viewerLo
     if (store.has(key)) {
       stats.skippedSeen++;
       finish();
-      return 0;
+      return { sent: 0, done: false };
     }
     await deliver(formatNotification(n, {}), key);
     store.add(key);
     stats.sent++;
     finish();
-    return 1;
+    return { sent: 1, done: false };
   }
   // "none" (positively no activity in the window) or "unknown" (newest item has
   // no resolvable author: fail closed).
   if (!(sel.kind === "none" && sel.capped.length)) stats.skippedNoContent++;
   finish();
-  return 0;
+  return { sent: 0, done: false };
 }
 
 /** Continuous loop with a fixed interval. */

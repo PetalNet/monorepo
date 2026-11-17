@@ -1,5 +1,6 @@
 // GitHub REST client: notifications list + best-effort enrichment.
-// Read-only: we never mark notifications read or mutate anything on GitHub.
+// Read-only except markThreadRead: after a thread is delivered we mark it read
+// (PATCH /notifications/threads/{id}), which makes last_read_at a real watermark.
 
 const API = "https://api.github.com";
 
@@ -140,6 +141,27 @@ export async function enrich(n, { token, fetchImpl = fetch }) {
     body: typeof d?.body === "string" ? d.body : null,
     htmlUrl: typeof d?.html_url === "string" ? d.html_url : null,
   };
+}
+
+const THREAD_URL_RE = /^https:\/\/api\.github\.com\/notifications\/threads\/\d+$/;
+
+/**
+ * Mark a delivered notification thread read. PATCH sets last_read_at to "now",
+ * so anything posted after we listed the thread would be hidden by it. Re-read
+ * the thread first and skip when its updated_at moved: it stays unread and is
+ * handled next cycle. Returns "read", "changed" (skipped) or "no-url".
+ * Throws on a failed GET/PATCH; the caller treats that as non-fatal.
+ */
+export async function markThreadRead(n, { token, fetchImpl = fetch }) {
+  const url = n?.url;
+  if (typeof url !== "string" || !THREAD_URL_RE.test(url)) return "no-url";
+  const get = await fetchImpl(url, { headers: ghHeaders(token) });
+  if (!get.ok) throw new TransientGithubError(`GitHub thread re-read failed: ${get.status}`);
+  const fresh = await get.json();
+  if (fresh?.updated_at !== n.updated_at) return "changed";
+  const res = await fetchImpl(url, { method: "PATCH", headers: ghHeaders(token) });
+  if (!res.ok) throw new TransientGithubError(`GitHub mark-read failed: ${res.status}`);
+  return "read";
 }
 
 /** Read a merge/close independently of the notification's sticky reason. */

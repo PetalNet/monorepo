@@ -27,7 +27,7 @@ Zero runtime dependencies. Node >= 20 (built-in `fetch` + `node:test`).
 ## Architecture
 
 ```
-GitHub REST (read-only)                       Matrix C-S API
+GitHub REST (read-only, + mark-read)  Matrix C-S API
 GET /notifications ──► poller ──► dedupe ──► format ──► MatrixSender
                          │        (state file)            └─ PUT rooms/{id}/send  (each configured room)
                          └─ enrich: latest comment / PR reviews
@@ -35,8 +35,12 @@ GET /notifications ──► poller ──► dedupe ──► format ──► 
 ```
 
 - `src/poller.js` — orchestration; `--once` (cron/timer-friendly) or `--loop`.
-- `src/github.js` — notifications list + read-only enrichment. **Never marks
-  anything read, never mutates GitHub.** Uses REST API version `2026-03-10`.
+- `src/github.js` — notifications list + read-only enrichment. The one write is
+  `PATCH /notifications/threads/{id}` (needs the `notifications` scope), sent
+  after a thread is delivered or suppressed as the viewer's own, and skipped if
+  the thread's `updated_at` moved since it was listed. Marking read makes the
+  thread's `last_read_at` a real watermark: only activity after it is relayed.
+  Never in `--dry-run`. Nothing else mutates GitHub. Uses REST API version `2026-03-10`.
 - `src/dedupe.js` — persistent seen-store. Threads with a comment URL dedupe on
   `id:latest_comment_url`; PR review activity dedupes on the review/comment id.
   Each target room's delivery is recorded separately, so a crash or a failed
