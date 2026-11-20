@@ -1,6 +1,6 @@
 services:
   design-site:
-    image: caddy@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: design-site
     restart: unless-stopped
     command: caddy file-server --root /srv --listen :80
