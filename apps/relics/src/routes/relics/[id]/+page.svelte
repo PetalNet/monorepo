@@ -147,6 +147,7 @@
 			<RelicCreature
 				modelId={relic.modelId}
 				color={relic.color}
+				finish={relic.finish}
 				src={relic.imageUrl}
 				alt={`${relic.varietyName} ${relic.typeName}`}
 			/>{#if !relic.friendName && !relic.modelId}<span class="art-note">hello, you.</span>{/if}

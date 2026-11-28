@@ -2,17 +2,19 @@
 	import { untrack } from "svelte";
 
 	import type { CreatureViewer } from "../creature-viewer.ts";
-	import { creatureModels, type CreatureModelId } from "../creatures.ts";
+	import { creatureModels, type CreatureFinish, type CreatureModelId } from "../creatures.ts";
 	import RelicPhoto from "./RelicPhoto.svelte";
 
 	let {
 		modelId,
 		color,
+		finish = null,
 		src: imageUrl,
 		alt,
 	}: {
 		modelId: CreatureModelId | null;
 		color: string | null;
+		finish?: CreatureFinish | null;
 		src: string | null;
 		alt: string;
 	} = $props();
@@ -35,6 +37,7 @@
 		}
 
 		const initialColor = untrack(() => color);
+		const initialFinish = untrack(() => finish);
 		const abort = new AbortController();
 		const cancelled = () => abort.signal.aborted;
 		let current: CreatureViewer | null = null;
@@ -77,6 +80,7 @@
 					canvas: target,
 					model,
 					color: initialColor,
+					finish: initialFinish,
 					signal: abort.signal,
 					onReady: () => {
 						if (abort.signal.aborted) {
@@ -123,6 +127,9 @@
 	});
 	$effect(() => {
 		viewer?.setColor(color);
+	});
+	$effect(() => {
+		viewer?.setFinish(finish);
 	});
 	$effect(() => {
 		viewer?.setActive(showingScene);

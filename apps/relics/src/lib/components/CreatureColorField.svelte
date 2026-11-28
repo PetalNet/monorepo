@@ -1,6 +1,12 @@
 <script lang="ts">
-	let { value = $bindable("") }: { value?: string } = $props();
+	import { creatureFinishes, creatureFinishLabels, type CreatureFinish } from "../creatures";
+
+	let {
+		value = $bindable(""),
+		finish = $bindable<CreatureFinish | null>(null),
+	}: { value?: string; finish?: CreatureFinish | null } = $props();
 	const id = $props.id();
+	const finishId = `${id}-finish`;
 </script>
 
 <div class="field">
@@ -24,6 +30,19 @@
 		/>
 	</div>
 	<small class="muted">Leave blank for the model’s original color. Photos stay as printed.</small>
+</div>
+<div class="field">
+	<label for={finishId}>3D finish</label><select
+		id={finishId}
+		class="select"
+		value={finish ?? ""}
+		onchange={(event) => {
+			finish = creatureFinishes.find((item) => item === event.currentTarget.value) ?? null;
+		}}
+		><option value="">Standard filament</option>{#each creatureFinishes as item (item)}<option
+				value={item}>{creatureFinishLabels[item]}</option
+			>{/each}</select
+	>
 </div>
 
 <style>

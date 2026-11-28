@@ -1,5 +1,10 @@
 export const creatureModelIds = ["shroomling", "snail"] as const;
 export type CreatureModelId = (typeof creatureModelIds)[number];
+export const creatureFinishes = ["sparkle"] as const;
+export type CreatureFinish = (typeof creatureFinishes)[number];
+export const creatureFinishLabels = {
+	sparkle: "Sparkle filament",
+} satisfies Record<CreatureFinish, string>;
 export const creatureModels = {
 	shroomling: {
 		label: "Shroomling",

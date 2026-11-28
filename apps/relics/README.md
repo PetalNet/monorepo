@@ -50,7 +50,7 @@ After collectors begin using the new service, its database is authoritative. A r
 
 ### Creature presentation
 
-Makers choose Photo only, Shroomling or Snail on each type, and an optional hex color on each variety, in both the workshop and Edit catalog. Models are a fixed asset registry; names never select a model or tint. New types default to Photo only. The photo renders first and remains the fallback; only relic pages load the viewer. The local decoder and its license ship under `/creatures/draco/`.
+Makers choose Photo only, Shroomling or Snail on each type, and an optional hex color and finish (Standard or Sparkle filament) on each variety, in both the workshop and Edit catalog. Models are a fixed asset registry; names never select a model, tint or finish. New types default to Photo only. The photo renders first and remains the fallback; only relic pages load the viewer. The local decoder and its license ship under `/creatures/draco/`.
 
 For the imported production catalogue only, apply the initial settings after startup has migrated the **final authoritative database**, after any final data copy. Apply the same step to the separate staging copy before checking it. The runtime image includes the SQL at `/app/migrations/creature-catalog.sql`:
 
@@ -58,7 +58,7 @@ For the imported production catalogue only, apply the initial settings after sta
 docker exec relics-monorepo node --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; import { readFileSync } from "node:fs"; const db = new DatabaseSync(process.env.RELICS_DB); db.exec(readFileSync("/app/migrations/creature-catalog.sql", "utf8")); db.close();'
 ```
 
-The transaction records `creatures-20261122` in `RelicPresentationMigration`, so a repeated deployment preserves later maker choices, including cleared settings. It configures the six imported variety IDs with approximate display colors, without changing names, photos, IDs or ownership. Do not apply this seed to an unrelated catalogue. Check the type/variety settings, `/health`, all original tag URLs and `scripts/continuity.ts` before completing cutover. Roll back to the previous image with the current data directory; the added columns and marker are ignored by the older image.
+The transaction records `creatures-20261122` and `snail-variants-20261128` in `RelicPresentationMigration`, so repeated deployments preserve later maker choices, including cleared settings. `creatures-20261122` sets initial model and color defaults for the six imported variety IDs; `snail-variants-20261128` adds the four new Snail varieties (Red, Orange, Gold Sparkle with `finish='sparkle'`, Teal), re-samples Light Pink and Hot Pink, and sets `/uploads/varietys/snail-*.png` render URLs for all seven Snail varieties while keeping Dark Green and all existing relic IDs and ownership untouched. Do not apply this seed to an unrelated catalogue. Check the type/variety settings, `/health`, all original tag URLs and `scripts/continuity.ts` before completing cutover. Roll back to the previous image with the current data directory; the added columns and markers are ignored by the older image.
 
 ## License
 
