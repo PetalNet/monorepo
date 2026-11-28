@@ -3,9 +3,155 @@ import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
-import type { creatureModels } from "./creatures.ts";
+import type { CreatureFinish, creatureModels } from "./creatures.ts";
 
 type Model = (typeof creatureModels)[keyof typeof creatureModels];
+
+interface TintMaterialState {
+	color: THREE.Color;
+	roughness: number;
+	metalness: number;
+	sparkleStrength: { value: number };
+}
+
+const SPARKLE_VERTEX_HEADER = /* glsl */ `
+uniform float uSparkleScale;
+uniform vec3 uSparkleLightDir;
+uniform vec3 uSparkleFillDir;
+uniform vec3 uSparkleViewDir;
+varying vec3 vSparklePos;
+varying vec3 vSparkleNormalObj;
+varying vec3 vSparkleViewObj;
+varying vec3 vSparkleKeyObj;
+varying vec3 vSparkleFillObj;
+`;
+
+const SPARKLE_VERTEX_BODY = /* glsl */ `
+#include <begin_vertex>
+mat3 sparkleBasis = mat3(modelMatrix);
+vSparklePos = position * uSparkleScale;
+vSparkleNormalObj = normalize(normal);
+vSparkleViewObj = normalize(uSparkleViewDir * sparkleBasis);
+vSparkleKeyObj = normalize(uSparkleLightDir * sparkleBasis);
+vSparkleFillObj = normalize(uSparkleFillDir * sparkleBasis);
+`;
+
+const SPARKLE_FRAGMENT_HEADER = /* glsl */ `
+uniform float uSparkleStrength;
+varying vec3 vSparklePos;
+varying vec3 vSparkleNormalObj;
+varying vec3 vSparkleViewObj;
+varying vec3 vSparkleKeyObj;
+varying vec3 vSparkleFillObj;
+
+vec3 sparkleHash33(vec3 p) {
+	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+	p += dot(p, p.yxz + 33.33);
+	return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+float sparkleCell(vec3 p, vec3 nObj, vec3 halfLight, vec3 viewDir, float dotRadius, float spread, float specExp) {
+	vec3 cell = floor(p);
+	vec3 f = fract(p);
+	vec3 h1 = sparkleHash33(cell);
+	vec3 h2 = sparkleHash33(cell + 17.31);
+	vec3 center = 0.18 + 0.64 * h1;
+	float dist = length(f - center);
+	float mask = 1.0 - smoothstep(dotRadius * 0.25, dotRadius, dist);
+	vec3 flakeN = normalize(nObj + (h2 - 0.5) * spread);
+	float gLight = pow(max(dot(flakeN, halfLight), 0.0), specExp);
+	float gView = pow(max(dot(flakeN, viewDir), 0.0), specExp * 0.85);
+	return mask * max(gLight, gView * 0.72);
+}
+`;
+
+const SPARKLE_FRAGMENT_BODY = /* glsl */ `
+#include <lights_fragment_end>
+if (uSparkleStrength > 0.001) {
+	vec3 nObj = normalize(vSparkleNormalObj);
+	vec3 viewObj = normalize(vSparkleViewObj);
+	vec3 keyObj = normalize(vSparkleKeyObj);
+	vec3 fillObj = normalize(vSparkleFillObj);
+	vec3 halfKey = normalize(keyObj + viewObj);
+	vec3 halfFill = normalize(fillObj + viewObj);
+	float ndl = max(dot(nObj, keyObj), 0.0);
+	float ndv = max(dot(nObj, viewObj), 0.0);
+	float lit = 0.32 + 0.68 * smoothstep(-0.25, 0.45, dot(nObj, keyObj));
+	float facing = 0.25 + 0.75 * pow(ndv, 0.45);
+
+	float micaA = sparkleCell(vSparklePos * 1.15, nObj, halfKey, viewObj, 0.48, 2.1, 7.0);
+	float micaB = sparkleCell(vSparklePos * 1.38 + vec3(19.3, 7.1, 13.7), nObj, halfFill, viewObj, 0.46, 2.2, 9.0);
+	float glintA = sparkleCell(vSparklePos * 0.9 + vec3(41.2, 23.8, 5.4), nObj, halfKey, viewObj, 0.38, 2.35, 20.0);
+	float glintB = sparkleCell(vSparklePos * 0.68 + vec3(11.6, 53.1, 29.9), nObj, halfFill, viewObj, 0.34, 2.5, 30.0);
+
+	vec3 warmGold = mix(diffuseColor.rgb * 2.1, vec3(1.0, 0.88, 0.42), 0.55);
+	vec3 champagne = mix(diffuseColor.rgb * 2.4, vec3(1.0, 0.96, 0.76), 0.72);
+	vec3 sparkle = (warmGold * (micaA + micaB) * 0.85 + champagne * (glintA * 1.75 + glintB * 2.6)) * lit * facing;
+	float edgeBronze = (1.0 - smoothstep(0.08, 0.58, ndv)) * (0.4 + 0.6 * ndl);
+	reflectedLight.directDiffuse *= 1.0 - edgeBronze * 0.28 * uSparkleStrength;
+	reflectedLight.indirectDiffuse *= 1.0 - edgeBronze * 0.16 * uSparkleStrength;
+	reflectedLight.directSpecular += sparkle * uSparkleStrength;
+}
+`;
+
+function createSparkleEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+	const envScene = new THREE.Scene();
+	const dome = new THREE.Mesh(
+		new THREE.SphereGeometry(10, 16, 12),
+		new THREE.MeshBasicMaterial({ color: "#f4e6be", side: THREE.BackSide }),
+	);
+	const keyPanel = new THREE.Mesh(
+		new THREE.PlaneGeometry(8, 8),
+		new THREE.MeshBasicMaterial({ color: "#fff8db", side: THREE.DoubleSide }),
+	);
+
+	keyPanel.position.set(-3, 7, 5);
+	keyPanel.lookAt(0, 0, 0);
+
+	const fillPanel = new THREE.Mesh(
+		new THREE.PlaneGeometry(8, 6),
+		new THREE.MeshBasicMaterial({ color: "#f6d57a", side: THREE.DoubleSide }),
+	);
+
+	fillPanel.position.set(5, 3, 6);
+	fillPanel.lookAt(0, 0, 0);
+
+	const floor = new THREE.Mesh(
+		new THREE.PlaneGeometry(14, 14),
+		new THREE.MeshBasicMaterial({ color: "#8a6d28", side: THREE.DoubleSide }),
+	);
+
+	floor.rotation.x = -Math.PI / 2;
+	floor.position.y = -4;
+	envScene.add(dome, keyPanel, fillPanel, floor);
+
+	const pmrem = new THREE.PMREMGenerator(renderer);
+	const target = pmrem.fromScene(envScene, 0.04);
+
+	pmrem.dispose();
+	disposeObject(envScene);
+	envScene.clear();
+
+	return target;
+}
+
+function installSparkleShader(
+	material: THREE.MeshStandardMaterial,
+	scale: number,
+	sparkleStrength: { value: number },
+) {
+	material.customProgramCacheKey = () => "relics-sparkle-v1";
+
+	material.onBeforeCompile = (shader) => {
+		shader.uniforms.uSparkleStrength = sparkleStrength;
+		shader.uniforms.uSparkleScale = { value: scale };
+		shader.uniforms.uSparkleLightDir = { value: new THREE.Vector3(-3, 7, 5).normalize() };
+		shader.uniforms.uSparkleFillDir = { value: new THREE.Vector3(4.1, 3.2, 7).normalize() };
+		shader.uniforms.uSparkleViewDir = { value: new THREE.Vector3(4.1, 2.2, 7).normalize() };
+		shader.vertexShader = `${SPARKLE_VERTEX_HEADER}\n${shader.vertexShader.replace("#include <begin_vertex>", SPARKLE_VERTEX_BODY)}`;
+		shader.fragmentShader = `${SPARKLE_FRAGMENT_HEADER}\n${shader.fragmentShader.replace("#include <lights_fragment_end>", SPARKLE_FRAGMENT_BODY)}`;
+	};
+}
 
 function isMesh(object: THREE.Object3D): object is THREE.Mesh {
 	return object instanceof THREE.Mesh;
@@ -15,6 +161,7 @@ export interface CreatureViewer {
 	setActive: (active: boolean) => void;
 	setPaused: (paused: boolean) => void;
 	setColor: (color: string | null) => void;
+	setFinish: (finish: CreatureFinish | null) => void;
 	dispose: () => void;
 }
 
@@ -194,6 +341,7 @@ export function createCreatureViewer({
 	canvas,
 	model,
 	color,
+	finish = null,
 	signal,
 	onReady,
 	onError,
@@ -201,6 +349,7 @@ export function createCreatureViewer({
 	canvas: HTMLCanvasElement;
 	model: Model;
 	color: string | null;
+	finish?: CreatureFinish | null;
 	signal: AbortSignal;
 	onReady: () => void;
 	onError: () => void;
@@ -228,7 +377,8 @@ export function createCreatureViewer({
 	let pointer: number | null = null;
 	let previousX = 0;
 	let friend: THREE.Group | undefined;
-	const tintMaterials = new Map<THREE.MeshStandardMaterial, THREE.Color>();
+	let sparkleEnv: THREE.WebGLRenderTarget | undefined;
+	const tintMaterials = new Map<THREE.MeshStandardMaterial, TintMaterialState>();
 	const key = new THREE.DirectionalLight("#fff2d5", 2.6);
 
 	function visible() {
@@ -330,6 +480,13 @@ export function createCreatureViewer({
 		resizeObserver?.disconnect();
 		intersectionObserver?.disconnect();
 		decoder.dispose();
+
+		for (const material of tintMaterials.keys()) {
+			material.envMap = null;
+		}
+
+		sparkleEnv?.dispose();
+		sparkleEnv = undefined;
 		disposeObject(scene);
 		key.shadow.dispose();
 		tintMaterials.clear();
@@ -351,10 +508,43 @@ export function createCreatureViewer({
 		color = next;
 
 		for (const [material, original] of tintMaterials) {
-			material.color.copy(original);
+			material.color.copy(original.color);
 
 			if (next && /^#[0-9a-f]{6}$/i.test(next)) {
 				material.color.set(next);
+			}
+		}
+
+		sync();
+	}
+
+	function setFinish(next: CreatureFinish | null) {
+		finish = next;
+
+		if (next === "sparkle" && renderer && !sparkleEnv) {
+			sparkleEnv = createSparkleEnvironment(renderer);
+		}
+
+		for (const [material, original] of tintMaterials) {
+			const nextEnvMap = next === "sparkle" ? (sparkleEnv?.texture ?? null) : null;
+			const envChanged = material.envMap !== nextEnvMap;
+
+			if (next === "sparkle") {
+				material.roughness = 0.45;
+				material.metalness = 0.58;
+				material.envMap = nextEnvMap;
+				material.envMapIntensity = 1.05;
+				original.sparkleStrength.value = 1;
+			} else {
+				material.roughness = original.roughness;
+				material.metalness = original.metalness;
+				material.envMap = null;
+				material.envMapIntensity = 1;
+				original.sparkleStrength.value = 0;
+			}
+
+			if (envChanged) {
+				material.needsUpdate = true;
 			}
 		}
 
@@ -376,6 +566,7 @@ export function createCreatureViewer({
 			sync();
 		},
 		setColor,
+		setFinish,
 		dispose,
 	};
 
@@ -559,13 +750,30 @@ export function createCreatureViewer({
 				part.receiveShadow = true;
 
 				for (const material of Array.isArray(part.material) ? part.material : [part.material]) {
-					if (material instanceof THREE.MeshStandardMaterial && material.name === model.material) {
-						tintMaterials.set(material, material.color.clone());
+					if (
+						material instanceof THREE.MeshStandardMaterial &&
+						material.name === model.material &&
+						!tintMaterials.has(material)
+					) {
+						part.geometry.computeBoundingBox();
+						const partSize = part.geometry.boundingBox?.getSize(new THREE.Vector3());
+						const maxSpan = partSize ? Math.max(partSize.x, partSize.y, partSize.z) : 1;
+						const sparkleStrength = { value: 0 };
+
+						installSparkleShader(material, 130 / Math.max(maxSpan, 0.001), sparkleStrength);
+
+						tintMaterials.set(material, {
+							color: material.color.clone(),
+							roughness: material.roughness,
+							metalness: material.metalness,
+							sparkleStrength,
+						});
 					}
 				}
 			});
 
 			setColor(color);
+			setFinish(finish);
 			loaded = true;
 			resize();
 			render(0, true);

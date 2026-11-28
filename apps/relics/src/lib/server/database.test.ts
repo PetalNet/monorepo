@@ -49,8 +49,63 @@ describe("creature catalogue", () => {
 		expect(db.card("tag-a")).toMatchObject({ modelId: null, color: null });
 	});
 
+	it("seeds the snail variants and sparkle finish once without touching dark green or later edits", () => {
+		db.sql.exec(
+			`INSERT INTO RelicType(id,name) VALUES (2,'Snail');
+			INSERT INTO RelicVariety(id,typeId,name) VALUES (4,2,'Dark Green'),(5,2,'Light Pink'),(6,2,'Hot Pink');
+			INSERT INTO Relic(id,name,typeId,varietyId,indexNumber) VALUES ('snail-dg','Snail - Dark Green #0',2,4,0);`,
+		);
+
+		db.sql.exec(creatureCatalog);
+
+		const snails = db.collection().varieties.filter((v) => v.typeId === 2);
+
+		expect(snails.map((v) => [v.name, v.color, v.finish, v.imageUrl])).toEqual([
+			["Dark Green", "#526b47", null, "/uploads/varietys/snail-dark-green.png"],
+			["Light Pink", "#e6b4c0", null, "/uploads/varietys/snail-light-pink.png"],
+			["Hot Pink", "#e64e9a", null, "/uploads/varietys/snail-hot-pink.png"],
+			["Red", "#e4363c", null, "/uploads/varietys/snail-red.png"],
+			["Orange", "#fa7d0a", null, "/uploads/varietys/snail-orange.png"],
+			["Gold Sparkle", "#cc9b26", "sparkle", "/uploads/varietys/snail-gold-sparkle.png"],
+			["Teal", "#15776a", null, "/uploads/varietys/snail-teal.png"],
+		]);
+
+		expect(db.card("snail-dg")).toMatchObject({
+			modelId: "snail",
+			color: "#526b47",
+			finish: null,
+			imageUrl: "/uploads/varietys/snail-dark-green.png",
+		});
+
+		const gold = snails.find((v) => v.name === "Gold Sparkle");
+
+		expect(gold).toBeDefined();
+
+		if (gold) {
+			db.administer(
+				{
+					kind: "variety",
+					id: gold.id,
+					typeId: 2,
+					name: gold.name,
+					description: "",
+					imageUrl: gold.imageUrl ?? "",
+					color: gold.color,
+					finish: null,
+				},
+				"maker",
+			);
+		}
+
+		db.sql.exec(creatureCatalog);
+
+		expect(
+			db.collection().varieties.find((v) => v.typeId === 2 && v.name === "Gold Sparkle")?.finish,
+		).toBeNull();
+	});
+
 	it("keeps new types photo-only and maps models and colors independently of names", () => {
-		expect(db.card("tag-a")).toMatchObject({ modelId: null, color: null });
+		expect(db.card("tag-a")).toMatchObject({ modelId: null, color: null, finish: null });
 
 		db.administer(
 			{
@@ -73,6 +128,7 @@ describe("creature catalogue", () => {
 				description: "",
 				imageUrl: "https://example.com/print.jpg",
 				color: "#1234ab",
+				finish: "sparkle",
 			},
 			"maker",
 		);
@@ -80,6 +136,7 @@ describe("creature catalogue", () => {
 		expect(db.card("tag-a")).toMatchObject({
 			modelId: "snail",
 			color: "#1234ab",
+			finish: "sparkle",
 			imageUrl: "https://example.com/print.jpg",
 			typeName: "A different name",
 			varietyName: "Any variety",
@@ -87,6 +144,7 @@ describe("creature catalogue", () => {
 
 		expect(db.adminData().types[0]?.modelId).toBe("snail");
 		expect(db.collection().varieties[0]?.color).toBe("#1234ab");
+		expect(db.collection().varieties[0]?.finish).toBe("sparkle");
 	});
 
 	it("preserves settings on older commands and allows makers to clear them", () => {
@@ -107,16 +165,22 @@ describe("creature catalogue", () => {
 		} as const;
 
 		db.administer({ ...type, modelId: "shroomling" }, "maker");
-		db.administer({ ...variety, color: "#abcdef" }, "maker");
+		db.administer({ ...variety, color: "#abcdef", finish: "sparkle" }, "maker");
 		db.administer(type, "older-client");
 		db.administer(variety, "older-client");
-		expect(db.card("tag-a")).toMatchObject({ modelId: "shroomling", color: "#abcdef" });
+
+		expect(db.card("tag-a")).toMatchObject({
+			modelId: "shroomling",
+			color: "#abcdef",
+			finish: "sparkle",
+		});
+
 		db.administer({ ...type, modelId: null }, "maker");
-		db.administer({ ...variety, color: null }, "maker");
-		expect(db.card("tag-a")).toMatchObject({ modelId: null, color: null });
+		db.administer({ ...variety, color: null, finish: null }, "maker");
+		expect(db.card("tag-a")).toMatchObject({ modelId: null, color: null, finish: null });
 	});
 
-	it("rejects unknown model paths and malformed color input at the API schema", () => {
+	it("rejects unknown model paths, malformed color and unknown finish input at the API schema", () => {
 		const decode = Schema.decodeUnknownSync(AdminCommand);
 
 		for (const modelId of ["../../file", "https://example.com/model.glb", "Shroomling"]) {
@@ -128,6 +192,19 @@ describe("creature catalogue", () => {
 		for (const color of ["red", "#fff", "#1234567", "url(example.com)"]) {
 			expect(() =>
 				decode({ kind: "variety", typeId: 1, name: "Color", description: "", imageUrl: "", color }),
+			).toThrow();
+		}
+
+		for (const finish of ["bamboo", "glitter", "SPARKLE"]) {
+			expect(() =>
+				decode({
+					kind: "variety",
+					typeId: 1,
+					name: "Finish",
+					description: "",
+					imageUrl: "",
+					finish,
+				}),
 			).toThrow();
 		}
 	});

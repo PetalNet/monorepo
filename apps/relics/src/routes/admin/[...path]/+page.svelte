@@ -9,7 +9,7 @@
 	import TagWriter from "#lib/components/TagWriter.svelte";
 	import UploadField from "#lib/components/UploadField.svelte";
 	import Workshop from "#lib/components/Workshop.svelte";
-	import type { CreatureModelId } from "#lib/creatures.ts";
+	import type { CreatureFinish, CreatureModelId } from "#lib/creatures.ts";
 	import type { AdminCommand } from "#lib/schema.ts";
 	let { data }: import("./$types").PageProps = $props();
 	let catalog = $derived(data.catalog);
@@ -35,6 +35,7 @@
 	let errorNotice = $state<HTMLParagraphElement>();
 	let typeModel = $state<CreatureModelId | null>(null);
 	let varietyColor = $state("");
+	let varietyFinish = $state<CreatureFinish | null>(null);
 	let editType = $state(0),
 		typeName = $state(""),
 		typeDescription = $state(""),
@@ -115,6 +116,7 @@
 		const value = catalog.varieties.find((v) => v.id === editVariety);
 
 		varietyColor = value?.color ?? "";
+		varietyFinish = value?.finish ?? null;
 		varietyName = value?.name ?? "";
 		varietyDescription = value?.description ?? "";
 		varietyImage = value?.imageUrl ?? "";
@@ -213,6 +215,7 @@
 					description: varietyDescription,
 					imageUrl: varietyImage,
 					color: varietyColor || null,
+					finish: varietyFinish,
 				});
 			}}
 		>
@@ -244,7 +247,7 @@
 					class="textarea"
 					maxlength="4000"
 					bind:value={varietyDescription}></textarea></label
-			><CreatureColorField bind:value={varietyColor} /><UploadField
+			><CreatureColorField bind:value={varietyColor} bind:finish={varietyFinish} /><UploadField
 				bind:busy={uploading}
 				bind:url={varietyImage}
 			/><button class="btn btn-primary" disabled={busy || uploading}

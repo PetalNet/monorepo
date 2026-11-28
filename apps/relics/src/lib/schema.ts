@@ -1,8 +1,9 @@
 import { Schema } from "effect";
 
-import { creatureModelIds } from "./creatures";
+import { creatureFinishes, creatureModelIds } from "./creatures";
 
 export const CreatureModelId = Schema.Literals(creatureModelIds);
+export const CreatureFinish = Schema.Literals(creatureFinishes);
 export const CreatureColor = Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/));
 
 const text = Schema.String.check(Schema.isMaxLength(4000));
@@ -38,6 +39,7 @@ export const RelicCard = Schema.Struct({
 	imageUrl: Schema.NullOr(Schema.String),
 	modelId: Schema.NullOr(CreatureModelId),
 	color: Schema.NullOr(CreatureColor),
+	finish: Schema.NullOr(CreatureFinish),
 	friendName: Schema.NullOr(Schema.String),
 	firstName: Schema.NullOr(Schema.String),
 	birthday: Schema.NullOr(Schema.Finite),
@@ -51,6 +53,7 @@ export const Variety = Schema.Struct({
 	name: Schema.String,
 	typeName: Schema.String,
 	color: Schema.NullOr(CreatureColor),
+	finish: Schema.NullOr(CreatureFinish),
 	description: Schema.NullOr(Schema.String),
 	imageUrl: Schema.NullOr(Schema.String),
 });
@@ -89,6 +92,7 @@ export const AdminCommand = Schema.Union([
 	Schema.Struct({
 		kind: Schema.Literal("variety"),
 		color: Schema.optional(Schema.NullOr(CreatureColor)),
+		finish: Schema.optional(Schema.NullOr(CreatureFinish)),
 		id: Schema.optional(Integer),
 		typeId: Integer,
 		name: Name,

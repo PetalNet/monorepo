@@ -59,3 +59,5 @@ wrk = "wrk"
 # Regex fragments in the hook classifiers: "schedul" matches schedule/scheduler, [oOT] is curl's short flags.
 schedul = "schedul"
 OT = "OT"
+# three.js MeshStandardMaterial property name.
+metalness = "metalness"

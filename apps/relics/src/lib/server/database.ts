@@ -7,7 +7,13 @@ import { compare } from "bcryptjs";
 import { Data, Schema } from "effect";
 
 import type { Claim, Collection, RelicCard } from "../schema";
-import { Variety, CreatureColor, CreatureModelId, type AdminCommand } from "../schema";
+import {
+	Variety,
+	CreatureColor,
+	CreatureFinish,
+	CreatureModelId,
+	type AdminCommand,
+} from "../schema";
 import legacySchema from "./legacy-schema.sql?raw";
 import { encodeRelicId } from "./relic-id";
 
@@ -39,6 +45,7 @@ const rawCard = Schema.Struct({
 	imageUrl: nullableText,
 	modelId: Schema.NullOr(CreatureModelId),
 	color: Schema.NullOr(CreatureColor),
+	finish: Schema.NullOr(CreatureFinish),
 	friendName: nullableText,
 	firstName: nullableText,
 	birthday: Schema.NullOr(Schema.Finite),
@@ -47,7 +54,7 @@ const rawCard = Schema.Struct({
 });
 const storyOwnerKey =
 	"COALESCE('legacy:'||r.ownerId,'collector:'||r.collectorId)||':'||COALESCE(r.acquisitionDate,'')";
-const cardSql = `SELECT r.id,r.name,r.typeId,r.varietyId,r.indexNumber,COALESCE(t.name,'Relic') typeName,COALESCE(v.name,'Original') varietyName,r.description,COALESCE(r.lore,(SELECT a.lore FROM AllocationRange a WHERE a.typeId=r.typeId AND a.varietyId=r.varietyId AND (a.startIndex IS NULL OR a.startIndex<=r.indexNumber) AND (a.endIndex IS NULL OR a.endIndex>=r.indexNumber) AND a.lore IS NOT NULL ORDER BY (a.startIndex IS NOT NULL AND a.endIndex IS NOT NULL) DESC,a.id DESC LIMIT 1)) lore,COALESCE(r.customImageUrl,r.imageUrl,v.imageUrl,t.imageUrl) imageUrl,t.modelId,v.color,s.name friendName,COALESCE(s.firstName,c.name,u.displayName) firstName,s.birthday,r.ownerId,r.collectorId FROM Relic r LEFT JOIN RelicType t ON t.id=r.typeId LEFT JOIN RelicVariety v ON v.id=r.varietyId LEFT JOIN RelicStory s ON s.relicId=r.id AND s.ownerKey=${storyOwnerKey} LEFT JOIN Collector c ON c.id=r.collectorId LEFT JOIN User u ON u.id=r.ownerId`;
+const cardSql = `SELECT r.id,r.name,r.typeId,r.varietyId,r.indexNumber,COALESCE(t.name,'Relic') typeName,COALESCE(v.name,'Original') varietyName,r.description,COALESCE(r.lore,(SELECT a.lore FROM AllocationRange a WHERE a.typeId=r.typeId AND a.varietyId=r.varietyId AND (a.startIndex IS NULL OR a.startIndex<=r.indexNumber) AND (a.endIndex IS NULL OR a.endIndex>=r.indexNumber) AND a.lore IS NOT NULL ORDER BY (a.startIndex IS NOT NULL AND a.endIndex IS NOT NULL) DESC,a.id DESC LIMIT 1)) lore,COALESCE(r.customImageUrl,r.imageUrl,v.imageUrl,t.imageUrl) imageUrl,t.modelId,v.color,v.finish,s.name friendName,COALESCE(s.firstName,c.name,u.displayName) firstName,s.birthday,r.ownerId,r.collectorId FROM Relic r LEFT JOIN RelicType t ON t.id=r.typeId LEFT JOIN RelicVariety v ON v.id=r.varietyId LEFT JOIN RelicStory s ON s.relicId=r.id AND s.ownerKey=${storyOwnerKey} LEFT JOIN Collector c ON c.id=r.collectorId LEFT JOIN User u ON u.id=r.ownerId`;
 
 export class RelicsDatabase {
 	readonly sql: DatabaseSync;
@@ -65,6 +72,7 @@ export class RelicsDatabase {
 			for (const [table, column, declaration] of [
 				["RelicType", "modelId", "TEXT CHECK(modelId IN ('shroomling','snail'))"],
 				["RelicVariety", "color", "TEXT"],
+				["RelicVariety", "finish", "TEXT CHECK(finish IN ('sparkle'))"],
 			]) {
 				if (
 					!this.sql
@@ -216,7 +224,7 @@ export class RelicsDatabase {
 			: [];
 		const varieties = this.many(
 			Variety,
-			`SELECT v.id,v.typeId,v.name,t.name typeName,v.color,v.description,COALESCE(v.imageUrl,t.imageUrl) imageUrl FROM RelicVariety v JOIN RelicType t ON t.id=v.typeId ORDER BY t.id,v.id`,
+			`SELECT v.id,v.typeId,v.name,t.name typeName,v.color,v.finish,v.description,COALESCE(v.imageUrl,t.imageUrl) imageUrl FROM RelicVariety v JOIN RelicType t ON t.id=v.typeId ORDER BY t.id,v.id`,
 		);
 		const sets = this.many(
 			Schema.Struct({
@@ -446,7 +454,7 @@ export class RelicsDatabase {
 			),
 			varieties: this.many(
 				Variety,
-				"SELECT v.id,v.typeId,v.name,t.name typeName,v.color,v.description,v.imageUrl FROM RelicVariety v JOIN RelicType t ON t.id=v.typeId ORDER BY v.id",
+				"SELECT v.id,v.typeId,v.name,t.name typeName,v.color,v.finish,v.description,v.imageUrl FROM RelicVariety v JOIN RelicType t ON t.id=v.typeId ORDER BY v.id",
 			),
 			ranges: this.many(
 				Schema.Struct({
@@ -526,7 +534,7 @@ export class RelicsDatabase {
 						if (command.id === undefined) {
 							this.sql
 								.prepare(
-									"INSERT INTO RelicVariety(typeId,name,description,imageUrl,color) VALUES (?,?,?,?,?)",
+									"INSERT INTO RelicVariety(typeId,name,description,imageUrl,color,finish) VALUES (?,?,?,?,?,?)",
 								)
 								.run(
 									command.typeId,
@@ -534,15 +542,18 @@ export class RelicsDatabase {
 									command.description || null,
 									command.imageUrl || null,
 									command.color ?? null,
+									command.finish ?? null,
 								);
 						} else {
 							this.update(
-								"UPDATE RelicVariety SET name=?,description=?,imageUrl=?,color=CASE WHEN ? THEN color ELSE ? END WHERE id=? AND typeId=?",
+								"UPDATE RelicVariety SET name=?,description=?,imageUrl=?,color=CASE WHEN ? THEN color ELSE ? END,finish=CASE WHEN ? THEN finish ELSE ? END WHERE id=? AND typeId=?",
 								command.name,
 								command.description || null,
 								command.imageUrl || null,
 								command.color === undefined ? 1 : 0,
 								command.color ?? null,
+								command.finish === undefined ? 1 : 0,
+								command.finish ?? null,
 								command.id,
 								command.typeId,
 							);

@@ -5,7 +5,7 @@
 
 	import type { PageData } from "../../routes/admin/[...path]/$types";
 	import { nextCatalogNumber } from "../allocation";
-	import type { CreatureModelId } from "../creatures";
+	import type { CreatureFinish, CreatureModelId } from "../creatures";
 	import type { AdminCommand } from "../schema";
 	import { readWriterLocation } from "../writer-location";
 	import CreatureColorField from "./CreatureColorField.svelte";
@@ -50,6 +50,7 @@
 		image = $state("");
 	let modelId = $state<CreatureModelId | null>(null);
 	let color = $state("");
+	let finish = $state<CreatureFinish | null>(null);
 	let uploading = $state(false);
 	let quantity = $state(16),
 		customStart = $state(0),
@@ -80,6 +81,7 @@
 	function begin(next: typeof step) {
 		modelId = null;
 		color = "";
+		finish = null;
 		step = next;
 		added = "";
 		name = "";
@@ -108,6 +110,7 @@
 				description,
 				imageUrl: image,
 				color: color || null,
+				finish,
 			})
 		) {
 			added = `${name} saved. Add another, or make its tags.`;
@@ -116,6 +119,7 @@
 				catalog.varieties.find((v) => v.typeId === typeId && v.name === submittedName)?.id ?? 0;
 
 			color = "";
+			finish = null;
 			name = "";
 			description = "";
 			image = "";
@@ -269,7 +273,7 @@
 							placeholder="For example, Moss green"
 						/></label
 					>
-					<CreatureColorField bind:value={color} />
+					<CreatureColorField bind:value={color} bind:finish />
 					<UploadField bind:url={image} bind:busy={uploading} />
 					<details>
 						<summary>Description (optional)</summary><label class="field"
