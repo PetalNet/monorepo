@@ -69,8 +69,16 @@ export function loadConfig(env, { requireMatrix = true } = {}) {
       .split(",")
       .map((r) => r.trim())
       .filter(Boolean),
+    // Merged/closed notices whose actor is listed here are not posted (but are
+    // marked seen). Logins are compared case-insensitively. Set empty to disable.
+    skipMergedBy: (env.SKIP_MERGED_BY ?? DEFAULT_SKIP_MERGED_BY.join(","))
+      .split(",")
+      .map((r) => r.trim().toLowerCase())
+      .filter(Boolean),
   };
 }
+
+export const DEFAULT_SKIP_MERGED_BY = ["renovate[bot]", "dependabot[bot]"];
 
 function clampInt(raw, min, max, dflt) {
   const n = Number.parseInt(raw ?? "", 10);

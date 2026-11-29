@@ -126,6 +126,7 @@ attacker controlled:
 | `MAX_REQUESTS_PER_POLL` | `60` | Strict cap on GitHub requests per cycle (5 to 1000), enrichment included. |
 | `PR_CATCHUP_HOURS` | `24` | First-sight PR activity older than this is held back (logged + audit key). |
 | `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,team_mention,comment,author`. Merge/close events bypass this filter; other `ci_activity` and `state_change` notifications remain excluded. |
+| `SKIP_MERGED_BY` | `renovate[bot],dependabot[bot]` | CSV of logins. A merged/closed notice by one of them is not posted and is marked seen (counted as `bot_state` in the poll log). Reviews, comments and failures from them still post. Empty disables. |
 
 No secret is ever committed, hardcoded, or logged. Deployment values live in an
 env file outside the repo (see `deploy/gh-matrix-notify.env.example`).

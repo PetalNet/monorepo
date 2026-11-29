@@ -13,6 +13,7 @@ import {
 } from "./github.js";
 import { formatNotification } from "./format.js";
 import { SeenStore } from "./dedupe.js";
+import { DEFAULT_SKIP_MERGED_BY } from "./config.js";
 import { makeGithubFetch, HttpCache, isDeferral } from "./http.js";
 
 // Reasons that are actionable on their own and carry no comment: they surface
@@ -52,7 +53,7 @@ export const DEFAULT_MAX_REQUESTS_PER_POLL = 60;
  *          now?: () => number, sleep?: (ms: number) => Promise<void>}} deps
  * @returns {Promise<{fetched: number, sent: number, skippedSeen: number,
  *                    skippedReason: number, skippedActor: number,
- *                    skippedNoContent: number, skippedCapped: number,
+ *                    skippedNoContent: number, skippedCapped: number, skippedBotState: number,
  *                    errors: number, requests: number, deferred: string|null}>}
  */
 export async function runOnce(config, deps = {}) {
@@ -73,6 +74,7 @@ export async function runOnce(config, deps = {}) {
     skippedActor: 0,
     skippedNoContent: 0,
     skippedCapped: 0,
+    skippedBotState: 0,
     errors: 0,
     requests: 0,
     deferred: null,
@@ -88,6 +90,8 @@ export async function runOnce(config, deps = {}) {
     ...(sleep ? { sleep } : {}),
   });
   const catchupMs = (config.catchupHours ?? DEFAULT_CATCHUP_HOURS) * 60 * 60 * 1000;
+
+  const skipMergedBy = config.skipMergedBy ?? DEFAULT_SKIP_MERGED_BY;
 
   const defer = (err) => {
     stats.deferred = err.message;
@@ -181,10 +185,14 @@ export async function runOnce(config, deps = {}) {
           if (transition) {
             const key = `subject:${n.subject.url}:${transition.action}:${transition.at}`;
             if (!store.has(key)) {
-              await deliver(formatNotification(n, transition), key);
+              if (skipMergedBy.includes(String(transition.actor).toLowerCase())) {
+                stats.skippedBotState++;
+              } else {
+                await deliver(formatNotification(n, transition), key);
+                stats.sent++;
+                delivered++;
+              }
               store.add(key);
-              stats.sent++;
-              delivered++;
             } else {
               stats.skippedSeen++;
             }
@@ -507,7 +515,7 @@ export async function runLoop(config, deps = {}) {
         `poll: fetched=${stats.fetched} sent=${stats.sent} ` +
           `seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
           `actor_filtered=${stats.skippedActor} no_content=${stats.skippedNoContent} ` +
-          `capped=${stats.skippedCapped} errors=${stats.errors} requests=${stats.requests}` +
+          `capped=${stats.skippedCapped} bot_state=${stats.skippedBotState} errors=${stats.errors} requests=${stats.requests}` +
           (stats.deferred ? ` deferred="${stats.deferred}"` : "")
       );
     } catch (err) {

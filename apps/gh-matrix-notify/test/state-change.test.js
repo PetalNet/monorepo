@@ -26,6 +26,7 @@ function fixture({ reason = "mention", type = "PullRequest", lastRead = "2026-10
     if (/\/(reviews|comments)\?/.test(u)) return json([]);
     throw new Error(`Unexpected URL: ${u}`);
   };
+  f.config = config;
   f.run = (sender = { roomIds: ["!test:example.org"], sendText: async (text) => f.sent.push(text) }) =>
     runOnce(config, { fetchImpl, sender, now: () => Date.parse("2026-10-17T01:06:00Z"), sleep: async () => {} });
   return f;
@@ -127,4 +128,34 @@ test("reopened subjects do not report their old close", async () => {
   const f = fixture({ type: "Issue" });
   f.state = { state: "open", closed_at: MERGED, closed_by: { login: "closer" } };
   await f.run(); assert.match(f.sent[0], /— mentioned —/);
+});
+
+for (const [action, login] of [["merged", "renovate[bot]"], ["merged", "Dependabot[bot]"], ["closed", "renovate[bot]"]]) {
+  test(`${action} by ${login} is not posted, is marked seen and counted`, async () => {
+    const f = fixture({ reason: "state_change" });
+    f.state = action === "merged"
+      ? { state: "closed", merged_at: MERGED, merged_by: { login } }
+      : { state: "closed", closed_at: MERGED };
+    f.closedBy = login;
+    const stats = await f.run();
+    assert.equal(f.sent.length, 0);
+    assert.equal(stats.skippedBotState, 1);
+    assert.equal(stats.sent, 0);
+    const again = await f.run();
+    assert.equal(f.sent.length, 0);
+    assert.equal(again.skippedBotState, 0);
+  });
+}
+test("SKIP_MERGED_BY empty posts bot merges; human merges always post", async () => {
+  const f = fixture({ reason: "state_change" });
+  f.state = { state: "closed", merged_at: MERGED, merged_by: { login: "renovate[bot]" } };
+  f.config.skipMergedBy = [];
+  await f.run(); assert.match(f.sent[0] ?? "", /merged by renovate\[bot\]/);
+});
+test("loadConfig parses SKIP_MERGED_BY with a bot default", async () => {
+  const { loadConfig } = await import("../src/config.js");
+  const base = { GH_TOKEN: "x" };
+  assert.deepEqual(loadConfig(base, { requireMatrix: false }).skipMergedBy, ["renovate[bot]", "dependabot[bot]"]);
+  assert.deepEqual(loadConfig({ ...base, SKIP_MERGED_BY: "A[bot], b" }, { requireMatrix: false }).skipMergedBy, ["a[bot]", "b"]);
+  assert.deepEqual(loadConfig({ ...base, SKIP_MERGED_BY: "" }, { requireMatrix: false }).skipMergedBy, []);
 });
