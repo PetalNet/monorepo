@@ -20,6 +20,9 @@ class StubSession:
     def wait_ready(self, _timeout):
         pass
 
+    def wait_idle(self, _timeout):
+        return True
+
     def turn(self, _text, _timeout):
         yield "Fine."
 

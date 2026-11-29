@@ -94,6 +94,24 @@ class InterruptTest(HeadCase):
         (merge,) = self.main.texts("voice-hard")
         self.assertIn('only this was heard: "Number 1. Number 2."', merge)
 
+    def test_a_cut_off_turn_cannot_close_the_call_after_the_caller_moved_on(self):
+        self.stop_head()
+        self.amp_extra = ["--fake-stale-ask"]
+        self.start_head()
+        conv = self.open()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        connection.request("POST", f"/v1/conversations/{conv}/turns", json.dumps({"text": "count for me"}),
+                           {"Authorization": "Bearer " + self.token, "content-type": "application/json"})
+        response = connection.getresponse()
+        self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})
+        response.read()
+        connection.close()
+        sentences, done = self.turn(conv, "hello")
+        self.assertEqual(sentences, ["You said hello.", "That is all I know."])
+        self.assertFalse(done["end_conversation"])
+        (stale,) = [e for e in self._log() if e.get("call_tool") == "ask_to_end_call"]
+        self.assertTrue(stale["result"]["isError"])
+
     def test_an_interrupt_after_the_reply_finished_still_records_what_was_heard(self):
         conv = self.open()
         self.turn(conv, "hello there")
@@ -428,6 +446,7 @@ class TierTest(HeadCase):
         (launch,) = self.launches()
         argv = launch["argv"]
         self.assertEqual(argv[argv.index("-m") + 1], "janet-voice")
+        self.assertEqual(argv[argv.index("--visibility") + 1], "private")
         self.assertIn("--stream-json-input", argv)
         self.assertNotIn("threads", argv)
         self.assertEqual(set(json.loads(argv[argv.index("--mcp-config") + 1])), {"janet_call"})

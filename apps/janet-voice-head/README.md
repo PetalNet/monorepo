@@ -23,8 +23,8 @@ prompts, tool evidence, replies, verdicts, model names, Amp version, and the pro
 eval cannot guarantee that the model never fabricates; use `desk-test` for deployed checks that must not merge into
 main Janet.
 
-One conversation is one `amp -x --stream-json --stream-json-input -m janet-voice` process on a fresh private Amp
-thread, which Amp archives when the process ends:
+One conversation is one `amp -x --stream-json --stream-json-input -m janet-voice --visibility private` process on a
+fresh Amp thread, which Amp archives when the process ends:
 
 - **Agent mode.** At startup the head writes an Amp plugin into `<state_dir>/personal`, `<state_dir>/lab` and
   `<state_dir>/cold` (`amp_plugin.py`). Each defines the `janet-voice` mode for that tier: the model (`model` for
@@ -54,8 +54,8 @@ thread, which Amp archives when the process ends:
   `web_tools = ["web_search"]`, plus the lab tools for a verified Parker call. The head checks the tools and MCP
   servers Amp reports at init and refuses a session with anything else. Guests never get web tools. read_web_page is
   not offered: Amp runs it on its own servers (a fetch of an IP echo service returned a Google Cloud address, not
-  this host's), so nothing on this host can check its URL. web_search runs there too; a search query can carry text
-  out of the conversation, and only the prompt forbids it.
+  this host's), so nothing on this host can check its URL. A web_search query can carry text out of the
+  conversation, and only the prompt forbids it.
 - **Soft merge.** The model ends a reply with a `<relay>` block when the speaker asked for
   something to be done. The head strips the block from speech and injects the ask into
   main at once, so main acts during the call.
@@ -91,7 +91,8 @@ Bearer token on every `POST` and on `GET /v1/calls`. Bodies and replies are JSON
   heard before cutting in; the head tells the model so on the next turn and in the merge.
   Amp cannot cancel a turn without ending its process (and restarting one took 6 to 8 s), so
   the turn runs on unheard: the head drops its output, and the next turn starts once Amp has
-  finished it. The head counts Amp's echo of each message to tell the two apart.
+  finished it. The head counts Amp's echo of each message to tell the two apart, and opens the next
+  turn's call control only after the abandoned turn has ended, so a late `ask_to_end_call` from it is refused.
 - `end` is idempotent. A conversation with no turn for `idle_timeout_s` ends itself, so a
   crashed client still gets its conversation merged.
 - `GET /v1/calls` counts live conversations across every channel, including calls that have

@@ -120,6 +120,10 @@ def answer(prompt: str) -> None:
     if "count" in said:
         # Long enough to be cut off before the whole message exists.
         time.sleep(2)
+        if "--fake-stale-ask" in argv:
+            # The abandoned turn still tries to close the call after the caller moved on.
+            assistant([{"type": "tool_use", "id": "TU-stale", "name": "mcp__janet_call__ask_to_end_call", "input": {}}], "tool_use")
+            log({"call_tool": "ask_to_end_call", "result": call_tool("janet_call", "ask_to_end_call", {})})
         return assistant([text(" ".join(f"Number {n}." for n in range(1, 200)))], "end_turn")
     replies = {"silentcase": "", "fillercase": "Go ahead, I'm listening.",
                "relayfirst": "<RELAY>\nask: do the first thing\n</RELAY>\nSure thing.",

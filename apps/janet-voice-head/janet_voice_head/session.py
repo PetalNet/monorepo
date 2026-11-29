@@ -46,7 +46,7 @@ def session_env(environ=os.environ, settings_file: str | None = None) -> dict[st
 
 
 def argv(amp: list[str], mcp_servers: dict) -> list[str]:
-    return [*amp, "-x", "--stream-json", "--stream-json-input", "-m", amp_plugin.MODE,
+    return [*amp, "-x", "--stream-json", "--stream-json-input", "-m", amp_plugin.MODE, "--visibility", "private",
             "--mcp-config", json.dumps(mcp_servers, separators=(",", ":"))]
 
 
@@ -66,6 +66,9 @@ class AmpSession:
         # Messages written and messages Amp has started on. Output belongs to the current turn only when they match.
         self._sent = 0
         self._started = 0
+        # Set while Amp is not working on anything we sent, including a turn the caller cut off.
+        self._idle = threading.Event()
+        self._idle.set()
         self.call_control = call_tools.CallControl()
         servers = {**(lab_config or (lab_tools.mcp_config()["mcpServers"] if lab else {})), **self.call_control.mcp_config()}
         try:
@@ -128,6 +131,11 @@ class AmpSession:
         finally:
             self._active = False
 
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait for an abandoned turn to end. Amp would not start the next message sooner, and until then a tool call
+        (call control above all) still belongs to the old turn."""
+        return self._idle.wait(timeout)
+
     def interrupt(self) -> None:
         """Stop the current turn for the caller. Amp cannot cancel a turn without ending the process, so the turn runs on
         unheard: its output is dropped, and the next message starts once Amp finishes it."""
@@ -170,6 +178,7 @@ class AmpSession:
             with self._write_lock:
                 self._sent += 1
                 self._active = True
+                self._idle.clear()
                 self._proc.stdin.write(json.dumps(message) + "\n")
                 self._proc.stdin.flush()
         except (OSError, ValueError):
@@ -180,6 +189,7 @@ class AmpSession:
             self.failure = reason
             # SIGTERM lets Amp archive the thread on the way out.
             self._kill(signal.SIGTERM)
+        self._idle.set()
         self._events.put(("dead", self.failure))
 
     def _read(self) -> None:
@@ -211,6 +221,9 @@ class AmpSession:
         elif kind == "assistant" and top_level:
             if not self._verified:
                 return self._fail("the session answered before it reported its tools")
+            ends = message.get("stop_reason") not in (None, "tool_use")
+            if ends and self._started == self._sent:
+                self._idle.set()
             current = self._active and self._started == self._sent
             if not current:
                 return
@@ -227,7 +240,7 @@ class AmpSession:
                         self._call_tool_started = True
                     # A lookup begins: end the sentence before it ("one sec, checking.") so it is spoken while the tool runs.
                     self._events.put(("unspoken" if unspoken else "delta", "\n"))
-            if message.get("stop_reason") not in (None, "tool_use"):
+            if ends:
                 self._events.put(("end", None))
         elif kind == "result" and event.get("is_error"):
             self._fail(f"the turn failed: {str(event.get('error', ''))[:200]}")

@@ -244,6 +244,8 @@ class Head:
                 pending_speech: list[str] = []
                 try:
                     session.wait_ready(self.config.ready_timeout_s)
+                    if not session.wait_idle(self.config.turn_timeout_s):
+                        raise SessionError("an interrupted turn never ended")
                     closing_answer = session.call_control.begin_turn()
                     # Hold a closing answer until the model decides whether to end: only the tool's goodbye is spoken then.
                     speak = pending_speech.append if closing_answer else say
