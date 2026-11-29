@@ -1,7 +1,7 @@
 import { recommended } from "@effect/tsgo/oxlint-presets";
 import type { OxlintConfig } from "oxlint";
 
-export const lintConfig = {
+const lintConfig = {
 	extends: [recommended],
 	options: { typeAware: true },
 	plugins: ["typescript", "unicorn", "node", "promise", "effecttsgo"],
@@ -224,7 +224,7 @@ export const lintConfig = {
 	],
 	ignorePatterns: [
 		".agents/skills/impeccable/**",
-		// ESLint owns framework/template-aware checking.
+		// Flint owns Svelte template-aware checking.
 		"**/*.svelte",
 		"**/dist/**",
 		"**/build/**",

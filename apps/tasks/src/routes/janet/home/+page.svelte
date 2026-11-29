@@ -88,7 +88,7 @@
 		</header>
 		<article class="doc">
 			{#if html}
-				<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized by renderMd -->
+				<!-- sanitized by renderMd -->
 				{@html html}
 			{:else}
 				<p class="empty">Nothing here yet.</p>

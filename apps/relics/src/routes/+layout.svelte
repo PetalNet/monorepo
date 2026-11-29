@@ -9,7 +9,7 @@
 
 <svelte:head>
 	{#each preloads as attrs (attrs.href)}<link {...attrs} />{/each}
-	<!-- eslint-disable-next-line svelte/no-at-html-tags -- Fontless emits trusted build-time CSS. -->
+	<!-- Fontless emits trusted build-time CSS. -->
 	{@html `<style>${globalFontFaces}</style>`}
 </svelte:head>
 <a class="skip" href="#content">Skip to content</a>

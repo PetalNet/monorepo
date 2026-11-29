@@ -36,7 +36,7 @@ docs/         repository architecture, migration history, and design specs for
 - Mise installs pnpm; pnpm provisions the Node runtime pinned in `package.json`. Use `pnpm exec node` for standalone Node commands.
 - Mise or the Nix dev shell supplies uv. The workspace uses Python 3.13.
 - Turborepo for cached tasks, standalone Vite for builds, Vitest for tests, and Oxfmt for formatting
-- oxlint and ESLint for linting; Knip, manypkg, typesync, and
+- oxlint and Flint for linting; Knip, manypkg, typesync, and
   update-ts-references for workspace hygiene
 - Tailwind CSS v4 for pnpm apps that use Tailwind, except `apps/petalboard` and
   `apps/slide`, which remain on the shared Tailwind v3 legacy catalog

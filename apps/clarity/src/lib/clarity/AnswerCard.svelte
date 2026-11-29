@@ -27,7 +27,7 @@
 		</div>
 	</div>
 {:else if entry.numbat}
-	<!-- eslint-disable-next-line svelte/no-at-html-tags -- Numbat WASM's own formatted output -->
+	<!-- Numbat WASM's own formatted output -->
 	{@html numbatCard(entry.numbat)}
 {:else if pendingNumbat}
 	<div class="r-answer calc numbat-card numbat-pending">

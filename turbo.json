@@ -82,10 +82,6 @@
 		"format": { "env": ["!CARGO_INCREMENTAL"] },
 		"fmt:check": { "env": ["RUSTFMT"], "outputs": [] },
 		"lint": { "env": ["!CARGO_INCREMENTAL"] },
-		"lint:eslint": {
-			"dependsOn": ["^typecheck", "prepare"],
-			"outputs": []
-		},
 		"test": {
 			"cache": false,
 			"env": ["!CARGO_INCREMENTAL"],
@@ -170,17 +166,15 @@
 		"//#dedupe:check": { "cache": false },
 		"//#typesync:check": { "cache": false },
 		"//#lint:knip": {
-			"dependsOn": ["//#lint:eslint:apps"],
+			"dependsOn": ["//#lint:flint"],
 			"outputs": []
 		},
 		"//#lint:knip:prod": {
-			"dependsOn": ["//#lint:eslint:apps"],
+			"dependsOn": ["//#lint:flint"],
 			"outputs": []
 		},
-		"//#lint:eslint:apps": { "outputs": [] },
-		"//#lint:eslint:root": {
+		"//#lint:flint": {
 			"dependsOn": ["//#typecheck", "//#lint:oxlint"],
-			"inputs": ["$TURBO_DEFAULT$", "!apps/**"],
 			"outputs": []
 		}
 	}

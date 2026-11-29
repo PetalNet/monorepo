@@ -754,7 +754,6 @@
 			<svg class="search-icon"><use href="#i-search" /></svg>
 			<div class="q-wrap">
 				<div class="q-hl" id="q-hl" aria-hidden="true">
-					<!-- eslint-disable-next-line svelte/no-at-html-tags -->
 					<div class="q-hl-inner" bind:this={hlInnerEl}>{@html hlMarkup}</div>
 				</div>
 				<input
@@ -826,7 +825,6 @@
 		</div>
 
 		{#if liveHtml && search.state === "home"}
-			<!-- eslint-disable-next-line svelte/no-at-html-tags -->
 			<div class="live-calc" id="live-calc" aria-live="polite">{@html liveHtml}</div>
 		{/if}
 		<div class="shimmer" id="shimmer" aria-hidden="true"></div>

@@ -1,6 +1,6 @@
 {
 	"extends": "@petalnet/tsconfig/base.json",
-	"files": ["eslint.config.ts", "oxfmt.config.ts", "knip.config.ts", "oxlint.config.ts"],
+	"files": ["flint.config.ts", "oxfmt.config.ts", "knip.config.ts", "oxlint.config.ts"],
 	"include": ["tools/**/*.ts"],
 	"compilerOptions": {
 		"types": ["node"],

@@ -89,7 +89,7 @@
 
 		try {
 			// The snapshot load must be invalidated on each poll.
-			// eslint-disable-next-line @typescript-eslint/no-deprecated
+			// flint-disable-next-line ts/deprecated
 			await invalidateAll();
 			refreshError = false;
 		} catch {

@@ -591,7 +591,7 @@
 					<div
 						class="prose prose-sm md:prose-base text-dark-800 my-4 max-w-none text-sm leading-relaxed md:text-base"
 					>
-						<!-- eslint-disable-next-line svelte/no-at-html-tags -- renderMarkdown sanitizes its HTML. -->
+						<!-- renderMarkdown sanitizes its HTML. -->
 						{@html renderMarkdown(event.description)}
 					</div>
 				{/if}
@@ -951,7 +951,7 @@
 				</div>
 				{#if question.description}
 					<div class="prose prose-sm text-dark-700 m-0 mb-6 max-w-none text-sm leading-relaxed">
-						<!-- eslint-disable-next-line svelte/no-at-html-tags -- renderMarkdown sanitizes its HTML. -->
+						<!-- renderMarkdown sanitizes its HTML. -->
 						{@html renderMarkdown(question.description)}
 					</div>
 				{/if}

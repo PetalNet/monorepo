@@ -98,8 +98,8 @@
 			"recreateWhen": "always"
 		},
 		{
-			"matchPackageNames": ["/eslint/"],
-			"groupName": "eslint"
+			"matchPackageNames": ["flint", "/^@flint\\.fyi\\//"],
+			"groupName": "flint"
 		},
 		{
 			"matchPackageNames": ["vite", "oxfmt", "/^@oxc-/", "/^oxc-/"],
@@ -110,12 +110,11 @@
 			"groupName": "vitest"
 		},
 		{
-			"description": "eslint-plugin-oxlint peers on the matching Oxlint release. Keep both with @effect/tsgo and tsrs for type-aware lint.",
+			"description": "Keep Oxlint with @effect/tsgo and tsrs for type-aware lint.",
 			"matchPackageNames": [
 				"effect",
 				"/^@effect\\//",
 				"oxlint",
-				"eslint-plugin-oxlint",
 				"oxlint-tsgolint",
 				"/^@oxlint-tsgolint\\//",
 				"tsrs",

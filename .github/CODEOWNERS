@@ -1,6 +1,6 @@
 * @petalcat
 
-/eslint.config.ts @lishaduck
+/flint.config.ts @lishaduck
 /oxlint.config.ts @lishaduck
 /oxfmt.config.ts @lishaduck
 /turbo.json @lishaduck

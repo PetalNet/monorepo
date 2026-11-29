@@ -8,7 +8,7 @@ export default (({ strict }) => ({
 	// dependencies, would report every bundled import as unlisted. Packages keep the check.
 	ignoreIssues: strict ? { "apps/**": ["unlisted"] } : {},
 	// Strict Knip only resolves production dependencies, including script binaries.
-	ignoreBinaries: ["eslint!", "vite!", "vitest!", "storybook!"],
+	ignoreBinaries: ["flint!", "vite!", "vitest!", "storybook!"],
 	ignoreDependencies: [
 		// pnpm links agent skills; they are not imported by application code.
 		"antislop-ai",
@@ -20,6 +20,10 @@ export default (({ strict }) => ({
 	ignoreExportsUsedInFile: { type: true, interface: true },
 	treatConfigHintsAsErrors: true,
 	workspaces: {
+		".": {
+			// Knip has no Flint plugin, so it cannot discover the config or the plugins it imports.
+			entry: ["flint.config.ts"],
+		},
 		"apps/clarity": {
 			// Kit and the browser load these entry points by convention and URL.
 			entry: ["src/env.ts!", "static/numbat/pkg/numbat_wasm.js!"],

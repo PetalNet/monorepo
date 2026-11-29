@@ -3,9 +3,6 @@
 	"js/ts.tsdk.path": "node_modules/tsrs/tsdk",
 	"js/ts.preferences.importModuleSpecifier": "non-relative",
 	"editor.formatOnSave": true,
-	"editor.codeActionsOnSave": {
-		"source.fixAll.eslint": "explicit"
-	},
 	"files.associations": {
 		"*.css": "tailwindcss"
 	},
