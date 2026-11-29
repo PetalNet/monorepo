@@ -173,6 +173,7 @@ it("refuses a scanned brief before any builder starts and without injecting", as
 	expect(result.stdout).toContain("launch refused");
 	expect(result.stdout).not.toContain("inject=");
 	expect(result.stderr).toContain("training opt-out");
+
 	const ledger = await readFile(path.join(dir, ".local/state/router/ledger.jsonl"), "utf8").catch(
 		() => "",
 	);

@@ -52,6 +52,7 @@ async function launch(argv: string[]): Promise<number> {
 				: code === 3 || code === 4
 					? "launch refused"
 					: "launch failed";
+
 		if (!launched) {
 			report(`run ${runId}: ${status}`);
 
@@ -195,6 +196,7 @@ Read the active goal and checks with promise acceptance ${String(promiseId)}.`
 		try {
 			const config = sourceConfigFromEnv();
 			const deps = defaultSourceDeps();
+
 			launched = true;
 
 			const result = await run({
