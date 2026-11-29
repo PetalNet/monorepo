@@ -23,6 +23,21 @@ IDLE_TIMEOUT = "idle_timeout"
 Emit = Callable[[str, dict], None]
 
 
+class _CutBeforeSent(Exception):
+    """The speaker cut in while a turn was still waiting to be sent: like an early cut, nothing is asked or journaled."""
+
+
+def _wait_unless_cut(live: "Live", wait: Callable[[float], bool], timeout: float) -> bool:
+    """`wait(timeout)`, given up as soon as the speaker cuts in, so the turn ends at once and the next one is not refused."""
+    deadline = time.monotonic() + timeout
+    while not wait(min(0.05, max(0.0, deadline - time.monotonic()))):
+        if live.cut_off is not None:
+            raise _CutBeforeSent
+        if time.monotonic() >= deadline:
+            return False
+    return True
+
+
 class ApiError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -242,13 +257,14 @@ class Head:
                 number = len(live.conv.exchanges) + 1
                 previous_cut = live.conv.exchanges[-1].heard_before_cutoff if live.conv.exchanges else None
             stream, end, hangup, session = SpeechStream(), False, False, live.session
+            cut_before_sent = False
             if live.early_cut is not None:
                 pass  # the speaker cut in while this turn was still waiting: nothing is asked of the model
             else:
                 pending_speech: list[str] = []
                 try:
                     session.wait_ready(self.config.ready_timeout_s)
-                    if not session.wait_idle(self.config.turn_timeout_s):
+                    if not _wait_unless_cut(live, session.wait_idle, self.config.turn_timeout_s):
                         raise SessionError("an interrupted turn never ended")
                     closing_answer = session.call_control.begin_turn()
                     # Hold a closing answer until the model decides whether to end: only the tool's goodbye is spoken then.
@@ -261,26 +277,31 @@ class Head:
                     carries_context = personal and not live.context_sent
                     if carries_context:
                         # No warm-up carried main's context: this first turn does.
-                        live.context_ready.wait(self.config.context_timeout_s + 1)
+                        _wait_unless_cut(live, live.context_ready.wait, self.config.context_timeout_s + 1)
                         prompt = prompts.context_note(live.context) + "\n" + prompt
-                    # A barge-in during either wait above found nothing to cut off yet, so it is honoured here: nothing is
-                    # asked of the model. Checked under the lock, so a later interrupt finds the turn sent and cuts it.
+                    # A barge-in during either wait above found nothing to cut off yet, so it is honoured here. Checked under
+                    # the lock, so a later interrupt finds the turn sent and cuts it.
                     with live.lock:
-                        deltas = None if live.cut_off is not None else session.turn(prompt, self.config.turn_timeout_s, number)
-                    if deltas is not None:
-                        live.context_sent = live.context_sent or carries_context
-                        for delta in deltas:
-                            speaking = not isinstance(delta, UnspokenText)
-                            for sentence in stream.feed(delta.text if isinstance(delta, UnspokenText) else delta):
-                                if speaking:
-                                    speak(sentence)
-                        for sentence in stream.finish():
+                        if live.cut_off is not None:
+                            raise _CutBeforeSent
+                        deltas = session.turn(prompt, self.config.turn_timeout_s, number)
+                    live.context_sent = live.context_sent or carries_context
+                    for delta in deltas:
+                        speaking = not isinstance(delta, UnspokenText)
+                        for sentence in stream.feed(delta.text if isinstance(delta, UnspokenText) else delta):
                             if speaking:
                                 speak(sentence)
-                        live.answered = True
+                    for sentence in stream.finish():
+                        if speaking:
+                            speak(sentence)
+                    live.answered = True
+                except _CutBeforeSent:
+                    cut_before_sent = True
+                    session.call_control.finish_turn(False)
                 except SessionError as error:
                     log.warning("conversation %s: %s", conv_id, error)
                     end = True
+            if live.early_cut is None and not cut_before_sent:
                 with live.lock:
                     late = live.late_relays.pop(number, Relay())
                     relay = Relay(stream.relay.asks + late.asks, stream.relay.commitments + late.commitments)

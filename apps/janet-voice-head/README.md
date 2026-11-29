@@ -93,6 +93,9 @@ Bearer token on every `POST` and on `GET /v1/calls`. Bodies and replies are JSON
   the turn runs on unheard: the head drops its output, and the next turn starts once Amp has
   finished it. The head counts Amp's echo of each message to tell the two apart, and opens the next
   turn's call control only after the abandoned turn has ended, so a late `ask_to_end_call` from it is refused.
+  A relay block the abandoned turn writes after the cut is still the model's ask: it joins that exchange and is
+  merged like any other. An interrupt that arrives while a turn is still waiting (for the warm-up, for the
+  abandoned turn to end, or for main's context) ends that turn at once: nothing is sent to the model or journaled.
 - `end` is idempotent. A conversation with no turn for `idle_timeout_s` ends itself, so a
   crashed client still gets its conversation merged.
 - `GET /v1/calls` counts live conversations across every channel, including calls that have
@@ -126,7 +129,8 @@ Messages reach main through matrix-channel's `inject.sock` (see its README, "Inj
 `<channel source="voice" kind="call-ask">` (soft) or `kind="call-summary"` (hard) blocks in main's queue.
 matrix-channel answers only once the message is in its queue file on disk. The head can die after that answer
 and before its journal says `merged`, so each message carries a key (`voice-hard:<id>`,
-`voice-soft:<id>:<exchange>`) and the head simply sends again: matrix-channel remembers accepted keys across
+`voice-soft:<id>:<exchange>`, with `:<round>` added when a cut-off reply's late relay sends an exchange again) and
+the head simply sends again: matrix-channel remembers accepted keys across
 restarts and answers a repeat as a duplicate without queueing it. A soft merge still marked sending when the call
 ends is sent once more first, so the hard merge knows whether main already has the ask.
 

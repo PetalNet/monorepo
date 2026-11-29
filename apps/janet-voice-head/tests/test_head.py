@@ -124,18 +124,25 @@ class InterruptTest(HeadCase):
         first = self.start_turn(conv, "count for me")
         self.wait_for(lambda: [p for p in self.prompts() if "count for me" in p], "the first turn never reached Amp")
         response = first.getresponse()
-        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": "Number 1. Number 2."})[0], 200)
         response.read()
         # Amp is still writing the abandoned count, so this turn waits for it to end.
         second = self.start_turn(conv, "hello second")
         time.sleep(0.4)
         self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        cut = time.monotonic()
         events = parse_sse(second.getresponse().read().decode())
+        # It ends at the barge-in, not when Amp finishes the count (about 1.6 s later): until then a next turn gets a 409.
+        self.assertLess(time.monotonic() - cut, 0.5)
         self.assertEqual([data for name, data in events if name == "sentence"], [])
         self.assertEqual(events[-1][0], "done")
-        sentences, _ = self.turn(conv, "hello third")
-        self.assertEqual(sentences, ["You said hello third.", "That is all I know."])
+        # At once, while Amp is still on the count: not refused, and it still knows what was heard of the count.
+        sentences, _ = self.turn(conv, "what did I hear")
+        self.assertEqual(sentences, ["You heard: Number 1.", "Number 2.."])
         self.assertFalse([p for p in self.prompts() if "hello second" in p])
+        self.end(conv)
+        (merge,) = self.main.texts("voice-hard")
+        self.assertNotIn("hello second", merge)
 
     def test_a_barge_in_while_the_first_turn_waits_for_main_context_skips_it_and_keeps_the_context(self):
         self.stop_head()
