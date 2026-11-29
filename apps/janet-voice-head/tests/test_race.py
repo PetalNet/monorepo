@@ -23,7 +23,7 @@ class StubSession:
     def wait_idle(self, _timeout):
         return True
 
-    def turn(self, _text, _timeout):
+    def turn(self, _text, _timeout, _tag=None):
         yield "Fine."
 
     def interrupt(self):

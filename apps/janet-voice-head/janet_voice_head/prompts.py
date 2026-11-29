@@ -80,6 +80,6 @@ def turn_prompt(text: str, *, personal: bool, cut_off: str | None) -> str:
     parts = [f"[Local time: {local_time()}.]"]
     if cut_off is not None:
         who = "Parker" if personal else "The speaker"
-        parts.append(f'[{who} started talking over your last reply, on purpose, and cut you off. Only this much was heard: "{cut_off}". The rest was never said. Do not apologize or repeat it; answer what {who} says next.]')
+        parts.append(f'[{who} started talking over your last reply, on purpose, and cut you off. Only this much was heard: "{cut_off}". The rest was never said. A relay block in that reply still reached main Janet, so do not relay it again. Do not apologize or repeat it; answer what {who} says next.]')
     parts.append(("Parker says: " if personal else "The speaker says: ") + text)
     return "\n".join(parts)

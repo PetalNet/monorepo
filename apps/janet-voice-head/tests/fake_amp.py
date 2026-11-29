@@ -27,6 +27,8 @@ if "threads" in argv and argv[argv.index("threads") + 1] == "markdown":
     log({"markdown": argv[argv.index("markdown") + 1], "env": sorted(os.environ)})
     if "--fake-no-markdown" in argv:
         sys.exit(1)
+    if "--fake-slow-markdown" in argv:
+        time.sleep(1.5)
     sys.stdout.write(Path(argv[argv.index("--fake-markdown") + 1]).read_text())
     sys.exit(0)
 
@@ -117,6 +119,10 @@ def answer(prompt: str) -> None:
                   {"input_tokens": 7, "cache_read_input_tokens": 100, "output_tokens": 4})
         time.sleep(0.12)
         return assistant([text("Hello there.\n")], "end_turn", {"input_tokens": 3, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 20, "output_tokens": 2})
+    if "buy milk" in said:
+        # A reply whose relay block is written after the caller has already cut it off.
+        time.sleep(1)
+        return assistant([text("Sure, I will have main remind you.\n<relay>\nask: remind Parker to buy milk\ncommitment: main will remind him\n</relay>")], "end_turn")
     if "count" in said:
         # Long enough to be cut off before the whole message exists.
         time.sleep(2)

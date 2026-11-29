@@ -13,7 +13,7 @@ from .conversation import Conversation, Journal
 from .merge import Main, MainError, MainRefused
 from .render import fallback_summary, hard_text, soft_text, stub_text
 from .session import AmpSession, SessionError, UnspokenText, session_env
-from .speech import SpeechStream
+from .speech import Relay, SpeechStream
 
 log = logging.getLogger("janet-voice-head")
 NO_ANSWER = "Sorry, I could not answer that."
@@ -88,6 +88,8 @@ class Live:
     timing_turn: int = 0
     # A barge-in that arrived while that turn was still waiting.
     early_cut: str | None = None
+    # Relays a cut-off turn wrote after the cut, by exchange number, until that exchange is journaled.
+    late_relays: dict[int, Relay] = field(default_factory=dict)
     ending: threading.Event = field(default_factory=threading.Event)
 
     def record(self, **fields) -> None:
@@ -137,6 +139,8 @@ class Head:
             except (OSError, ValueError) as error:
                 live.record(kind="ending", reason="session_failed_to_start")
                 raise ApiError(503, f"the head session did not start: {error}") from error
+            else:
+                live.session.abandoned_observer = lambda n, text: self._late_relay(live, n, text)
             finally:
                 self._lives[conv_id] = live
                 if live.conv.state != "open":
@@ -254,24 +258,32 @@ class Head:
                     stream = SpeechStream()
                     speaking = True
                     prompt = prompts.turn_prompt(text, personal=personal, cut_off=previous_cut)
-                    if personal and not live.context_sent:
+                    carries_context = personal and not live.context_sent
+                    if carries_context:
                         # No warm-up carried main's context: this first turn does.
                         live.context_ready.wait(self.config.context_timeout_s + 1)
-                        prompt, live.context_sent = prompts.context_note(live.context) + "\n" + prompt, True
-                    for delta in session.turn(prompt, self.config.turn_timeout_s):
-                        speaking = not isinstance(delta, UnspokenText)
-                        for sentence in stream.feed(delta.text if isinstance(delta, UnspokenText) else delta):
+                        prompt = prompts.context_note(live.context) + "\n" + prompt
+                    # A barge-in during either wait above found nothing to cut off yet, so it is honoured here: nothing is
+                    # asked of the model. Checked under the lock, so a later interrupt finds the turn sent and cuts it.
+                    with live.lock:
+                        deltas = None if live.cut_off is not None else session.turn(prompt, self.config.turn_timeout_s, number)
+                    if deltas is not None:
+                        live.context_sent = live.context_sent or carries_context
+                        for delta in deltas:
+                            speaking = not isinstance(delta, UnspokenText)
+                            for sentence in stream.feed(delta.text if isinstance(delta, UnspokenText) else delta):
+                                if speaking:
+                                    speak(sentence)
+                        for sentence in stream.finish():
                             if speaking:
                                 speak(sentence)
-                    for sentence in stream.finish():
-                        if speaking:
-                            speak(sentence)
-                    live.answered = True
+                        live.answered = True
                 except SessionError as error:
                     log.warning("conversation %s: %s", conv_id, error)
                     end = True
-                relay = stream.relay
                 with live.lock:
+                    late = live.late_relays.pop(number, Relay())
+                    relay = Relay(stream.relay.asks + late.asks, stream.relay.commitments + late.commitments)
                     question, hangup = session.call_control.finish_turn(
                         not end and client_connected and live.cut_off is None and not live.ending.is_set())
                     if not hangup and live.cut_off is None:
@@ -474,6 +486,29 @@ class Head:
         if stream.spoken:
             live.record(kind="summary", text=stream.spoken)
 
+    def _late_relay(self, live: Live, number: int, text: str) -> None:
+        """A cut-off turn went on to write a relay block. Its ask is the model's, and the model remembers making it, so it
+        joins that exchange and reaches main like any other."""
+        stream = SpeechStream()
+        stream.feed(text)
+        stream.finish()
+        relay = stream.relay
+        if not relay:
+            return
+        with live.lock:
+            if live.conv.exchange(number) is None:
+                # The turn has not journaled its exchange yet; it takes these along when it does.
+                stash = live.late_relays.setdefault(number, Relay())
+                stash.asks += relay.asks
+                stash.commitments += relay.commitments
+                return
+            if live.conv.state not in ("open", "ending"):
+                log.warning("conversation %s: a relay from cut-off exchange %d came after the hard merge", live.conv.id, number)
+                return
+            live.record(kind="late_relay", n=number, asks=relay.asks, commitments=relay.commitments)
+        if self._merges(live) and live.conv.tier == "personal" and live.conv.state == "open":
+            threading.Thread(target=self._soft_merge, args=(live, number), daemon=True).start()
+
     def _deliver(self, kind: str, key: str, text: str, conv: Conversation) -> str:
         """matrix-channel drops a key it accepted before, so sending again after any failure delivers at most once."""
         return "injected: " + self.config.main.inject(kind, text, key, {"conversation": conv.id, "tier": conv.tier})
@@ -483,19 +518,20 @@ class Head:
             exchange = live.conv.exchange(number)
             if exchange is None or exchange.soft == "merged" or (live.conv.state != "open" and not settling):
                 return
-            key = f"voice-soft:{live.conv.id}:{number}"
+            soft_round = exchange.soft_round
+            key = f"voice-soft:{live.conv.id}:{number}" + (f":{soft_round}" if soft_round else "")
             if exchange.soft != "sending":
-                live.record(kind="soft_sending", n=number)
+                live.record(kind="soft_sending", n=number, round=soft_round)
             try:
                 delivery = self._deliver("call-ask", key, soft_text(live.conv, exchange, key, live.journal.path), live.conv)
             except MainRefused as error:
                 log.error("conversation %s: matrix-channel refused soft merge %d for good: %s", live.conv.id, number, error)
-                live.record(kind="soft_refused", n=number, error=str(error))
+                live.record(kind="soft_refused", n=number, round=soft_round, error=str(error))
                 return
             except MainError as error:
                 log.warning("conversation %s: soft merge %d waits: %s", live.conv.id, number, error)
                 return
-            live.record(kind="soft_merged", n=number, delivery=delivery)
+            live.record(kind="soft_merged", n=number, round=soft_round, delivery=delivery)
 
     def _merge(self, live: Live) -> None:
         with live.merge_lock:

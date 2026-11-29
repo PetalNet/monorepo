@@ -7,6 +7,9 @@ Amp behaviour this relies on (observed with amp 0.0.1795924841):
 - A message written while a turn runs waits until the turn ends. Amp echoes each message as a top-level `user` event when
   it starts on it, so the head counts echoes to tell the current turn's output from an abandoned one's.
 - Amp archives the thread when the process ends (stdin closed or SIGTERM).
+
+A turn the caller cut off keeps running unheard. Its later text is never spoken, but a relay block in it is still the
+model's ask: `abandoned_observer(tag, text)` gets that text once the abandoned turn ends.
 """
 
 import json
@@ -16,7 +19,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from . import amp_plugin, call_tools, lab_tools
@@ -54,6 +57,8 @@ class AmpSession:
     def __init__(self, amp: list[str], cwd: str, env: dict[str, str], tools: tuple[str, ...], lab: bool = False,
                  lab_config: dict | None = None):
         self.timing_observer = None
+        # Called on the reader thread with a cut-off turn's tag and the text it wrote after the cut.
+        self.abandoned_observer: Callable[[object, str], None] | None = None
         self.session_id: str | None = None
         self.failure: str | None = None
         self._verified = False
@@ -63,6 +68,11 @@ class AmpSession:
         self._active = False
         self._call_tool_started = False
         self._write_lock = threading.Lock()
+        # Held while output is routed to the current turn or set aside, so an interrupt falls cleanly between two messages.
+        self._route_lock = threading.Lock()
+        # The tag of each message written, and the text an abandoned one wrote after its cut-off, by message number.
+        self._tags: dict[int, object] = {}
+        self._abandoned: dict[int, list[str]] = {}
         # Messages written and messages Amp has started on. Output belongs to the current turn only when they match.
         self._sent = 0
         self._started = 0
@@ -87,19 +97,23 @@ class AmpSession:
             self._fail("the session process exited")
             raise SessionError(self.failure)
 
-    def turn(self, text: str, timeout: float) -> Iterator[str | UnspokenText]:
+    def turn(self, text: str, timeout: float, tag: object = None) -> Iterator[str | UnspokenText]:
+        """Send the message now and return its output. Once this returns, interrupt() cuts this turn off."""
         if self.failure:
             raise SessionError(self.failure)
         self._call_tool_started = False
         deadline = time.monotonic() + timeout
+        self._drain()
+        if self.timing_observer:
+            self.timing_observer("model_request", {})
+        self._send({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}, tag)
+        return self._receive(deadline)
+
+    def _receive(self, deadline: float) -> Iterator[str | UnspokenText]:
         first_token = False
         usage: dict[str, int] = {}
         usage_keys = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-        self._drain()
         try:
-            if self.timing_observer:
-                self.timing_observer("model_request", {})
-            self._send({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
             while True:
                 try:
                     kind, value = self._events.get(timeout=max(0.0, deadline - time.monotonic()))
@@ -139,8 +153,10 @@ class AmpSession:
     def interrupt(self) -> None:
         """Stop the current turn for the caller. Amp cannot cancel a turn without ending the process, so the turn runs on
         unheard: its output is dropped, and the next message starts once Amp finishes it."""
-        if self._active and not self.failure:
-            self._events.put(("end", None))
+        with self._route_lock:
+            if self._active and not self.failure:
+                self._active = False
+                self._events.put(("end", None))
 
     def close(self) -> None:
         self.failure = self.failure or "closed"
@@ -172,13 +188,15 @@ class AmpSession:
                 self._events.put((kind, value))
                 return
 
-    def _send(self, message: dict) -> None:
+    def _send(self, message: dict, tag: object = None) -> None:
         """Write the turn's message. Counting it first means nothing still arriving from an earlier turn counts as this one's."""
         try:
             with self._write_lock:
-                self._sent += 1
-                self._active = True
-                self._idle.clear()
+                with self._route_lock:
+                    self._sent += 1
+                    self._tags[self._sent] = tag
+                    self._active = True
+                    self._idle.clear()
                 self._proc.stdin.write(json.dumps(message) + "\n")
                 self._proc.stdin.flush()
         except (OSError, ValueError):
@@ -222,25 +240,37 @@ class AmpSession:
             if not self._verified:
                 return self._fail("the session answered before it reported its tools")
             ends = message.get("stop_reason") not in (None, "tool_use")
-            if ends and self._started == self._sent:
-                self._idle.set()
-            current = self._active and self._started == self._sent
-            if not current:
-                return
-            observation("model_usage", message.get("usage") or {})
-            for block in content:
-                if not isinstance(block, dict):
-                    continue
-                unspoken = self._call_tool_started and self.call_control.closing_queued
-                if block.get("type") == "text" and block.get("text"):
-                    observation("model_first_token", {})
-                    self._events.put(("unspoken" if unspoken else "delta", block["text"]))
-                elif block.get("type") == "tool_use":
-                    if block.get("name") in call_tools.NAMES:
-                        self._call_tool_started = True
-                    # A lookup begins: end the sentence before it ("one sec, checking.") so it is spoken while the tool runs.
-                    self._events.put(("unspoken" if unspoken else "delta", "\n"))
-            if ends:
-                self._events.put(("end", None))
+            with self._route_lock:
+                if ends and self._started == self._sent:
+                    self._idle.set()
+                current = self._active and self._started == self._sent
+                if current:
+                    self._route(message, content, ends, observation)
+                    return
+                self._abandoned.setdefault(self._started, []).extend(
+                    block["text"] for block in content if isinstance(block, dict) and block.get("type") == "text" and block.get("text"))
+                tag = self._tags.pop(self._started, None) if ends else None
+                late = "\n".join(self._abandoned.pop(self._started, ())) if ends else ""
+            if tag is not None and late and self.abandoned_observer:
+                self.abandoned_observer(tag, late)
         elif kind == "result" and event.get("is_error"):
             self._fail(f"the turn failed: {str(event.get('error', ''))[:200]}")
+
+    def _route(self, message: dict, content: list, ends: bool, observation) -> None:
+        """Queue a current turn's message for turn(). Called with the route lock held."""
+        observation("model_usage", message.get("usage") or {})
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            unspoken = self._call_tool_started and self.call_control.closing_queued
+            if block.get("type") == "text" and block.get("text"):
+                observation("model_first_token", {})
+                self._events.put(("unspoken" if unspoken else "delta", block["text"]))
+            elif block.get("type") == "tool_use":
+                if block.get("name") in call_tools.NAMES:
+                    self._call_tool_started = True
+                # A lookup begins: end the sentence before it ("one sec, checking.") so it is spoken while the tool runs.
+                self._events.put(("unspoken" if unspoken else "delta", "\n"))
+        if ends:
+            self._tags.pop(self._started, None)
+            self._events.put(("end", None))

@@ -112,6 +112,61 @@ class InterruptTest(HeadCase):
         (stale,) = [e for e in self._log() if e.get("call_tool") == "ask_to_end_call"]
         self.assertTrue(stale["result"]["isError"])
 
+    def start_turn(self, conv: str, text: str) -> http.client.HTTPConnection:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        connection.request("POST", f"/v1/conversations/{conv}/turns", json.dumps({"text": text}),
+                           {"Authorization": "Bearer " + self.token, "content-type": "application/json"})
+        self.addCleanup(connection.close)
+        return connection
+
+    def test_a_barge_in_while_a_turn_waits_for_the_cut_off_one_skips_that_turn(self):
+        conv = self.open()
+        first = self.start_turn(conv, "count for me")
+        self.wait_for(lambda: [p for p in self.prompts() if "count for me" in p], "the first turn never reached Amp")
+        response = first.getresponse()
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        response.read()
+        # Amp is still writing the abandoned count, so this turn waits for it to end.
+        second = self.start_turn(conv, "hello second")
+        time.sleep(0.4)
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        events = parse_sse(second.getresponse().read().decode())
+        self.assertEqual([data for name, data in events if name == "sentence"], [])
+        self.assertEqual(events[-1][0], "done")
+        sentences, _ = self.turn(conv, "hello third")
+        self.assertEqual(sentences, ["You said hello third.", "That is all I know."])
+        self.assertFalse([p for p in self.prompts() if "hello second" in p])
+
+    def test_a_barge_in_while_the_first_turn_waits_for_main_context_skips_it_and_keeps_the_context(self):
+        self.stop_head()
+        self.amp_extra = ["--fake-slow-markdown"]
+        self.start_head(warm_up=False, bridge_after_s=0)
+        conv = self.open()
+        first = self.start_turn(conv, "hello first")
+        time.sleep(0.4)
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        events = parse_sse(first.getresponse().read().decode())
+        self.assertEqual([data for name, data in events if name == "sentence"], [])
+        self.assertEqual(self.prompts(), [])
+        sentences, _ = self.turn(conv, "what is the code word")
+        self.assertEqual(sentences, ["The code word is PELICAN."])
+
+    def test_a_relay_written_after_the_cut_off_still_reaches_main(self):
+        conv = self.open()
+        first = self.start_turn(conv, "tell main I need to buy milk")
+        self.wait_for(lambda: [p for p in self.prompts() if "buy milk" in p], "the turn never reached Amp")
+        response = first.getresponse()
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        response.read()
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the cut-off reply's ask never reached main")
+        (soft,) = self.main.texts("voice-soft")
+        self.assertIn("remind Parker to buy milk", soft)
+        self.turn(conv, "hello")
+        self.end(conv)
+        (hard,) = self.main.texts("voice-hard")
+        self.assertIn("remind Parker to buy milk", hard)
+        self.assertIn("main will remind him", hard)
+
     def test_an_interrupt_after_the_reply_finished_still_records_what_was_heard(self):
         conv = self.open()
         self.turn(conv, "hello there")
@@ -177,6 +232,25 @@ class EverySoftMergeTest(HeadCase):
         conv = self.open()
         self.turn(conv, "hello there")
         self.wait_for(lambda: self.main.texts("voice-soft"), "the exchange never reached main")
+
+    def test_a_relay_after_the_cut_off_of_an_exchange_already_merged_goes_again_under_a_new_key(self):
+        conv = self.open()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(connection.close)
+        connection.request("POST", f"/v1/conversations/{conv}/turns", json.dumps({"text": "tell main I need to buy milk"}),
+                           {"Authorization": "Bearer " + self.token, "content-type": "application/json"})
+        self.wait_for(lambda: [p for p in self.prompts() if "buy milk" in p], "the turn never reached Amp")
+        response = connection.getresponse()
+        self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})
+        response.read()
+        self.wait_for(lambda: len(self.main.texts("voice-soft")) == 2, "the late ask was not merged again")
+        first, late = self.main.texts("voice-soft")
+        self.assertNotIn("- remind Parker to buy milk", first)
+        self.assertIn(f"key=voice-soft:{conv}:1:1]", late)
+        self.assertIn("- remind Parker to buy milk", late)
+        self.end(conv)
+        (hard,) = self.main.texts("voice-hard")
+        self.assertIn("[already relayed, exchange 1] remind Parker to buy milk", hard)
 
 
 class HardMergeTest(HeadCase):

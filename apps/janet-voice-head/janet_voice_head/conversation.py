@@ -18,6 +18,8 @@ class Exchange:
     commitments: list[str] = field(default_factory=list)
     heard_before_cutoff: str | None = None
     soft: str = "none"
+    # A relay that came after the cut-off starts a new soft merge of the exchange, under a new key.
+    soft_round: int = 0
 
 
 @dataclass
@@ -55,11 +57,17 @@ def apply(conv: Conversation | None, record: dict) -> Conversation:
     elif kind == "exchange":
         conv.exchanges.append(Exchange(n=record["n"], heard=record["heard"], said=record["said"],
                                        asks=record.get("asks", []), commitments=record.get("commitments", [])))
+    elif kind == "late_relay":
+        if (exchange := conv.exchange(record["n"])) is not None:
+            exchange.asks += record.get("asks", [])
+            exchange.commitments += record.get("commitments", [])
+            if exchange.soft in ("sending", "merged"):
+                exchange.soft, exchange.soft_round = "none", exchange.soft_round + 1
     elif kind == "interrupted":
         if (exchange := conv.exchange(record["n"])) is not None:
             exchange.heard_before_cutoff = record["heard_text"]
     elif kind in ("soft_sending", "soft_merged", "soft_refused"):
-        if (exchange := conv.exchange(record["n"])) is not None:
+        if (exchange := conv.exchange(record["n"])) is not None and record.get("round", 0) == exchange.soft_round:
             exchange.soft = kind.removeprefix("soft_")
     elif kind == "ending":
         conv.state, conv.end_reason, conv.ended_at = "ending", record["reason"], record["at"]
