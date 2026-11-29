@@ -41,7 +41,7 @@ class Main:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                 client.settimeout(15)
                 client.connect(str(self.inject_socket))
-                client.sendall(json.dumps(request).encode() + b"\n")
+                client.sendall(json.dumps(request, ensure_ascii=False).encode() + b"\n")
                 with client.makefile("rb") as replies:
                     reply = json.loads(replies.readline(_REPLY_MAX) or b"{}")
         except (OSError, ValueError) as error:

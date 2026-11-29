@@ -186,6 +186,13 @@ class SoftMergeTest(HeadCase):
         self.assertIn("- please order filament", soft)
         self.assertEqual(self.main.texts("voice-hard"), [])
 
+    def test_a_merge_goes_to_matrix_channel_as_utf8_not_ascii_escapes(self):
+        conv = self.open()
+        self.turn(conv, "please order a café crème ☕")
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the ask never reached main")
+        self.assertIn("- please order a café crème ☕", self.main.texts("voice-soft")[0])
+        self.assertIn("café crème ☕".encode(), self.main.lines[0])
+
     def test_small_talk_waits_for_the_hard_merge(self):
         conv = self.open()
         self.turn(conv, "hello there")
@@ -305,6 +312,17 @@ class HardMergeTest(HeadCase):
         self.wait_for(lambda: self.main.texts("voice-hard"), "the merge was never retried")
         self.assertEqual(self.end(conv)[1]["merged"], True)
         self.assertEqual(len(self.main.texts("voice-hard")), 1)
+
+    def test_a_hard_merge_retried_while_main_is_down_is_journaled_as_sending_once(self):
+        conv = self.talk()
+        self.main.down = True
+        self.assertEqual(self.end(conv)[0], 503)
+        # Upkeep retries every 2 s.
+        self.wait_for(lambda: self.main.attempts >= 4, "the merge was not retried", timeout=15)
+        self.main.down = False
+        self.wait_for(lambda: self.main.texts("voice-hard"), "the merge was never retried")
+        records = [json.loads(line) for line in (self.root / "state" / "conversations" / f"{conv}.jsonl").read_text().splitlines()]
+        self.assertEqual([r["kind"] for r in records].count("hard_sending"), 1)
 
 
 class OversizeAndRefusalTest(HeadCase):

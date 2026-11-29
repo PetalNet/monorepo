@@ -554,20 +554,28 @@ class Head:
                 live.record(kind="archived")
 
     def _send_hard(self, live: Live, key: str) -> None:
+        """Upkeep calls this every 2 s while main is unreachable, so each text is journaled as sending once, not per try."""
         path = live.journal.path
-        refusal = ""
-        for text in (lambda: hard_text(live.conv, key, path), lambda: stub_text(live.conv, key, path, refusal)):
-            live.record(kind="hard_sending", key=key)
+        if live.conv.hard_refusal is None:
+            if live.conv.hard != "full":
+                live.record(kind="hard_sending", key=key)
             try:
-                delivery = self._deliver("call-summary", key, text(), live.conv)
+                delivery = self._deliver("call-summary", key, hard_text(live.conv, key, path), live.conv)
             except MainRefused as error:
-                refusal = str(error)
                 log.error("conversation %s: matrix-channel refused the hard merge for good: %s", live.conv.id, error)
-                live.record(kind="hard_refused", error=refusal)
-                continue
-            live.record(kind="merged", delivery=delivery)
+                live.record(kind="hard_refused", error=str(error))
+            else:
+                live.record(kind="merged", delivery=delivery)
+                return
+        if live.conv.hard != "stub":
+            live.record(kind="hard_sending", key=key, stub=True)
+        try:
+            delivery = self._deliver("call-summary", key, stub_text(live.conv, key, path, live.conv.hard_refusal), live.conv)
+        except MainRefused as error:
+            log.error("conversation %s: matrix-channel refused the hard merge notice for good: %s", live.conv.id, error)
+            live.record(kind="undeliverable", delivery=f"undeliverable: {error}; the full text stays in {path}")
             return
-        live.record(kind="undeliverable", delivery=f"undeliverable: {refusal}; the full text stays in {path}")
+        live.record(kind="merged", delivery=delivery)
 
     def _recover(self) -> None:
         for path in sorted(self._journals.glob("*.jsonl")):

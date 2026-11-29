@@ -44,6 +44,7 @@ class FakeMain:
         self.markdown = root / "main-thread.md"
         self.markdown.write_text("## User\n\nMain knows the code word is PELICAN.\n\n## Assistant\n\nNoted.\n")
         self.accepted: list[dict] = []
+        self.lines: list[bytes] = []
         self.max_text = 64 * 1024
         self.refuse_retry: bool | None = None
         self.refuse_when = None
@@ -54,7 +55,9 @@ class FakeMain:
 
         class Handler(socketserver.StreamRequestHandler):
             def handle(self):
-                body = json.loads(self.rfile.readline())
+                line = self.rfile.readline()
+                main.lines.append(line)
+                body = json.loads(line)
                 main.attempts += 1
                 reply = main._answer(body)
                 if reply is None:

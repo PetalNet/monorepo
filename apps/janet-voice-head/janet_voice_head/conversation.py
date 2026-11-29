@@ -39,6 +39,9 @@ class Conversation:
     summary: str | None = None
     delivery: str | None = None
     delivered: bool = False
+    # The hard merge in flight ("full", or "stub" after matrix-channel refused the full text for good), and that refusal.
+    hard: str | None = None
+    hard_refusal: str | None = None
     exchanges: list[Exchange] = field(default_factory=list)
 
     def exchange(self, n: int) -> Exchange | None:
@@ -71,6 +74,10 @@ def apply(conv: Conversation | None, record: dict) -> Conversation:
             exchange.soft = kind.removeprefix("soft_")
     elif kind == "ending":
         conv.state, conv.end_reason, conv.ended_at = "ending", record["reason"], record["at"]
+    elif kind == "hard_sending":
+        conv.hard = "stub" if record.get("stub") else "full"
+    elif kind == "hard_refused":
+        conv.hard_refusal = record["error"]
     elif kind == "summary":
         conv.summary = record["text"]
     elif kind == "merged":
