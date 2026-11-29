@@ -1,7 +1,7 @@
-"""Opt-in proof: real Claude, MCP, HTTP gateway, phone admission and phone speech playback.
+"""Opt-in proof: real Amp, MCP, HTTP gateway, phone admission and phone speech playback.
 
 The caller supplies an STT transcript over the test socket. No production conversation,
-notification or main Janet session is used. Pass an output directory and a Wyoming TTS host:port.
+notification or main Janet thread is used: the parent is a fresh private Amp thread, archived at the end. Pass an output directory and a Wyoming TTS host:port.
 """
 
 import argparse
@@ -20,11 +20,26 @@ sys.path[:0] = [str(APP), str(APP.parent / "janet-phone"), str(APP.parent / "jan
 import janet_phone
 import pairing
 import janet_voice_gateway as gateway
+import subprocess
 from janet_voice_head.head import Config, Head
-from janet_voice_head.merge import Hub
+from janet_voice_head.merge import Main
 from janet_voice_head.server import Handler
-from janet_voice_head.session import ClaudeSession, locked_flags, transcript_path
-from tests.harness import FakeHub
+from janet_voice_head.session import AmpSession, session_env
+from tests.harness import FakeMain
+
+
+class RecordingSession(AmpSession):
+    """Keeps the tool results the model was given, so the proof can show the owner's call really used a tool."""
+
+    def __init__(self, *args, **kwargs):
+        self.tool_results = []
+        super().__init__(*args, **kwargs)
+
+    def _on_event(self, event):
+        content = (event.get("message") or {}).get("content")
+        if event.get("type") == "user" and isinstance(content, list):
+            self.tool_results.extend(block.get("content") for block in content if isinstance(block, dict) and block.get("type") == "tool_result")
+        super()._on_event(event)
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
@@ -35,28 +50,21 @@ def serve(handler):
     return server
 
 
-async def prove(output: Path, tts: str, claude: str):
+async def prove(output: Path, tts: str, amp: str):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="voice-lab-proof-") as tmp:
         root = Path(tmp)
-        seed = ClaudeSession([claude, *locked_flags(lab=True), "--model", "sonnet", "--effort", "low"], str(root), lab=True)
-        try:
-            seed.wait_ready(30)
-            list(seed.turn("This is an isolated voice test. Reply ready.", 60))
-            parent = seed.session_id
-        finally:
-            seed.close()
-        fake_hub = FakeHub(root)
-        fake_hub.state_file.write_text(json.dumps({"sid": parent, "inbox": [], "inflight": {}}))
+        made = subprocess.run([amp, "threads", "new", "--visibility", "private"], capture_output=True, text=True, env=session_env(), check=True)
+        parent = next(word for word in made.stdout.replace("/", " ").split() if word.startswith("T-"))
+        fake_main = FakeMain(root)
+        fake_main.thread_file.write_text(parent + "\n")
         token = root / "head-token"
         token.write_text("isolated-head-test")
         lab = root / "lab-token"
         lab.write_text("isolated-lab-test")
-        hub_token = root / "hub-token"
-        hub_token.write_text("isolated-hub-test")
-        head = Head(Config(state_dir=root / "state", main_cwd=str(root), hub=Hub(fake_hub.url, hub_token, fake_hub.state_file, str(root)),
-            claude=[claude], model="sonnet", cold_model="haiku", lab_token_file=str(lab), warm_up=False,
-            bridge_after_s=0, idle_timeout_s=300, unmerged_channels=["readonly-proof"]))
+        head = Head(Config(state_dir=root / "state", main=Main(fake_main.socket, fake_main.token_file, fake_main.thread_file, [amp], env=session_env()),
+            amp=[amp], lab_token_file=str(lab), warm_up=False,
+            bridge_after_s=0, idle_timeout_s=300, unmerged_channels=["readonly-proof"]), RecordingSession)
         head_server = serve(type("ProofHead", (Handler,), {"head": head, "token": token.read_text()}))
         host, _, port = tts.rpartition(":")
         voice = gateway.Voice(host, int(port), "janet", bytes(6), ("127.0.0.1", 9), read_timeout=90)
@@ -77,7 +85,7 @@ async def prove(output: Path, tts: str, claude: str):
 
         ws_server = await janet_phone.serve(spoken, "127.0.0.1", 0,
             process_request=lambda ws, request: janet_phone.admit(ws, request, config, devices))
-        transcript = {"scope": "Real Claude and live systemctl/TTS. Scripted STT text; isolated session, registry and hub. No main Janet data or notifications.", "calls": []}
+        transcript = {"scope": "Real Amp and live systemctl/TTS. Scripted STT text; isolated parent thread, registry and inject socket. No main Janet data or notifications.", "calls": []}
         try:
             url = f"ws://127.0.0.1:{ws_server.sockets[0].getsockname()[1]}/v1/call"
             for label, credential in (("parker", owner), ("guest", guest)):
@@ -103,13 +111,7 @@ async def prove(output: Path, tts: str, claude: str):
                     wav.setframerate(rate)
                     wav.writeframes(pcm)
                 live = head._lives[ids[-1]]
-                source = transcript_path(head._cwd(live.conv), live.session.session_id)
-                tool_results = []
-                if source.exists():
-                    for line in source.read_text().splitlines():
-                        content = json.loads(line).get("message", {}).get("content", [])
-                        if isinstance(content, list):
-                            tool_results.extend(block.get("content") for block in content if block.get("type") == "tool_result")
+                tool_results = live.session.tool_results
                 if label == "guest":
                     assert not tool_results and not live.conv.parent_session and not live.conv.lab_access
                     assert "route-" not in " ".join(sentences)
@@ -123,28 +125,24 @@ async def prove(output: Path, tts: str, claude: str):
             except InvalidStatus as error:
                 assert error.response.status_code == 403
                 transcript["unpaired"] = {"status": 403, "head_opened": False, "lab_data": False}
-            assert not fake_hub.accepted, "Proof must not deliver to main"
+            assert not fake_main.accepted, "Proof must not deliver to main"
             (output / "transcript.json").write_text(json.dumps(transcript, indent=2) + "\n")
             print(json.dumps(transcript, indent=2))
         finally:
             ws_server.close()
             await ws_server.wait_closed()
             head.close()
-            for server in (head_server, gate, fake_hub.server):
+            for server in (head_server, gate, fake_main.server):
                 server.shutdown()
                 server.server_close()
-            # Delete only these isolated sessions, never any production transcript.
-            for cwd in (str(root), str(root / "state/fork"), str(root / "state/cold")):
-                folder = transcript_path(cwd, "unused").parent
-                if folder.exists():
-                    import shutil
-                    shutil.rmtree(folder)
+            # Head threads archive themselves when their process ends; the parent was never run.
+            subprocess.run([amp, "threads", "archive", parent], capture_output=True, env=session_env())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tts", required=True)
-    parser.add_argument("--claude", default="/home/agent/.local/bin/claude")
+    parser.add_argument("--amp", default="amp")
     args = parser.parse_args()
-    asyncio.run(prove(args.output, args.tts, args.claude))
+    asyncio.run(prove(args.output, args.tts, args.amp))

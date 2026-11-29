@@ -67,7 +67,7 @@ class CallLifecycleTest(HeadCase):
         self.configure_unload()
         conv = self.open()
         self.turn(conv, "hello")
-        self.hub.down = True
+        self.main.down = True
         self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/end", {"reason": "hangup"})[0], 503)
         self.assertEqual(self.request("GET", "/v1/calls")[1], {"active_calls": 0})
         self.assertTrue(self.unloaded.exists())
@@ -81,7 +81,7 @@ class CallLifecycleTest(HeadCase):
         self.assertEqual(self.request("GET", "/v1/calls")[1], {"active_calls": 0})
 
     def test_slow_summary_does_not_delay_gpu_release(self):
-        self.claude_extra = ["--fake-slow-summary"]
+        self.amp_extra = ["--fake-slow-summary"]
         self.configure_unload()
         conv = self.open()
         self.turn(conv, "hello")
@@ -89,7 +89,7 @@ class CallLifecycleTest(HeadCase):
         ending = threading.Thread(target=self.end, args=(conv,))
         ending.start()
         try:
-            self.wait_for(lambda: "conversation is over" in self.claude_log.read_text(), "summary never started")
+            self.wait_for(lambda: "conversation is over" in self.amp_log.read_text(), "summary never started")
             self.assertTrue(ending.is_alive())
             self.assertTrue(self.unloaded.exists(), "GPU release waited for the model's summary")
         finally:

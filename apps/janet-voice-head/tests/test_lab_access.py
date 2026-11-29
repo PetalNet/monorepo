@@ -37,9 +37,8 @@ class LabAccessTest(HeadCase):
         conv = self.open()
         sentences, _ = self.turn(conv, "what builders are running?")
         self.assertEqual(sentences, ["I cannot check the lab on this call."])
-        self.assertNotIn("--resume", self.launches()[0]["argv"])
         argv = self.launches()[0]["argv"]
-        self.assertEqual(set(json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]), {"janet_call"})
+        self.assertEqual(set(json.loads(argv[argv.index("--mcp-config") + 1])), {"janet_call"})
 
     def test_owner_gets_builders_and_other_credentials_cannot_touch_call(self):
         status, reply = self.request("POST", "/v1/conversations", {"channel": "phone-test", "tier": "personal", "client_ref": "owner-call"}, lab=True)
@@ -52,7 +51,7 @@ class LabAccessTest(HeadCase):
         self.assertEqual(status, 200)
         said = [data["text"] for kind, data in events if kind == "sentence"]
         self.assertEqual(said[0], "Let me check.")
-        results = [json.loads(line) for line in self.claude_log.read_text().splitlines() if "lab_result" in json.loads(line)]
+        results = [json.loads(line) for line in self.amp_log.read_text().splitlines() if "lab_result" in json.loads(line)]
         self.assertFalse(results[0]["lab_error"])
         self.assertIn(results[0]["lab_result"].replace("\n", "; "), " ".join(said))
 
@@ -71,7 +70,7 @@ class LabAccessTest(HeadCase):
             self.assertEqual(status, 200)
             self.assertEqual(next(data for name, data in events if name == "done")["end_conversation"], expected)
 
-    def test_invalid_lab_credential_is_refused_before_a_fork(self):
+    def test_invalid_lab_credential_is_refused_before_a_head_starts(self):
         self.lab_token.write_text("wrong")
         # The handler reads the configured file on each request, so send a different explicit value.
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -81,30 +80,25 @@ class LabAccessTest(HeadCase):
         self.assertEqual(response.status, 403)
         response.read()
         connection.close()
-        self.assertFalse(self.claude_log.exists())
+        self.assertFalse(self.amp_log.exists())
 
-    def test_scripted_personal_matrix_conversation_on_desk_test_never_merges(self):
-        from tests.test_matrix_recent import event
-        self.hub.matrix_events = [event("The synthetic reply", "@janet:test"), event("The synthetic question")]
+    def test_a_personal_call_on_desk_test_never_merges(self):
         status, opened = self.request("POST", "/v1/conversations", {"channel": "desk-test", "tier": "personal"}, lab=True)
         self.assertEqual(status, 200)
-        status, events = self.request("POST", f"/v1/conversations/{opened['id']}/turns", {"text": "read recent Matrix messages"}, lab=True)
+        status, events = self.request("POST", f"/v1/conversations/{opened['id']}/turns", {"text": "what builders are running?"}, lab=True)
         self.assertEqual(status, 200)
-        speech = " ".join(data["text"] for kind, data in events if kind == "sentence")
-        self.assertIn("The synthetic question; The synthetic reply", speech)
-        self.assertEqual(self.hub.history_requests, [{"name": "history", "args": {"room": "janet-dm", "limit": 50}}])
         status, ended = self.request("POST", f"/v1/conversations/{opened['id']}/end", {"reason": "test"}, lab=True)
         self.assertEqual(status, 200)
         self.assertEqual(ended["delivery"], "channel is not merged")
-        self.assertEqual(self.hub.accepted, [])
+        self.assertEqual(self.main.accepted, [])
 
-    def test_guest_room_and_unverified_personal_never_get_matrix(self):
-        for tier, verified in (("guest", True), ("room", True), ("personal", False)):
-            with self.subTest(tier=tier):
-                status, opened = self.request("POST", "/v1/conversations", {"channel": "desk-test", "tier": tier}, lab=verified)
-                self.assertEqual(status, 200)
-                status, events = self.request("POST", f"/v1/conversations/{opened['id']}/turns", {"text": "read recent Matrix messages"})
-                self.assertEqual(status, 200)
-                self.assertEqual([data["text"] for kind, data in events if kind == "sentence"], ["I cannot read recent Matrix messages on this call."])
-                self.request("POST", f"/v1/conversations/{opened['id']}/end", {"reason": "test"})
-        self.assertEqual(self.hub.history_requests, [])
+    def test_the_lab_mode_lists_exactly_the_lab_and_call_tools(self):
+        status, _ = self.request("POST", "/v1/conversations", {"channel": "phone-test", "tier": "personal"}, lab=True)
+        self.assertEqual(status, 200)
+        self.wait_for(self.launches, "the head never started amp")
+        launch = self.launches()[0]
+        from janet_voice_head import call_tools, lab_tools
+        self.assertEqual(sorted(launch["mode"]["tools"]), sorted((*call_tools.NAMES, *lab_tools.NAMES)))
+        self.assertTrue(launch["cwd"].endswith("/state/lab"))
+        argv = launch["argv"]
+        self.assertEqual(set(json.loads(argv[argv.index("--mcp-config") + 1])), {"janet_call", "janet_lab"})

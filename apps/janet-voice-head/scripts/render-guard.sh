@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 try:
-    token_file = Path(os.environ.get("VOICE_HEAD_TOKEN_FILE", str(Path.home() / ".hermes-janet/secrets/voice-head-token")))
+    token_file = Path(os.environ.get("VOICE_HEAD_TOKEN_FILE", str(Path.home() / ".local/state/janet-voice-head/secrets/voice-head-token")))
     url = os.environ.get("VOICE_HEAD_URL", "http://127.0.0.1:8791").rstrip("/")
     request = urllib.request.Request(url + "/v1/calls", headers={
         "Authorization": "Bearer " + token_file.read_text().strip(),

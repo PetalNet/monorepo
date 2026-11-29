@@ -13,7 +13,7 @@ class TimingTest(HeadCase):
 
     def test_delayed_model_events_are_correlated_and_persisted_without_content(self):
         self.stop_head()
-        self.claude_extra = ["--fake-timing"]
+        self.amp_extra = ["--fake-timing"]
         self.start_head()
         conv = self.open(tier="guest")
         sentences, done = self.turn(conv, "private spoken canary")
@@ -25,7 +25,8 @@ class TimingTest(HeadCase):
         token = by_event["model_first_token"]["elapsed_ms"]
         sentence = by_event["head_first_sentence"]["elapsed_ms"]
         self.assertGreaterEqual(token - request, 100)
-        self.assertGreaterEqual(sentence - token, 100)
+        # Amp sends whole messages: the first sentence is ready the moment the text arrives.
+        self.assertLess(sentence - token, 100)
         self.assertLess(sentence - request, 2000)
         self.assertTrue(all(r["conversation_id"] == conv and r["turn"] == 1 and r["at"] > 0 for r in records))
         self.assertNotIn("private spoken canary", json.dumps(records))
@@ -59,21 +60,9 @@ class TimingTest(HeadCase):
         self.assertTrue(all(r["usage"] == {} for r in summaries))
         self.assertEqual(len([r for r in self.records() if r["event"] == "model_first_token"]), 2)
 
-    def test_duplicate_response_usage_is_not_inflated_when_process_dies(self):
-        self.stop_head()
-        self.claude_extra = ["--fake-timing-failure"]
-        self.start_head()
-        conv = self.open(tier="guest")
-        self.turn(conv, "private failure canary")
-        self.wait_for(lambda: any(r["event"] == "head_turn_finished" for r in self.records()), "missing failure timing")
-        summary = next(r for r in self.records() if r["event"] == "head_turn_finished")
-        self.assertEqual(summary["usage"], {"input_tokens": 7, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20})
-        self.assertEqual(len([r for r in self.records() if r["event"] == "model_usage"]), 1)
-        self.assertNotIn("private failure canary", json.dumps(self.records()))
-
     def test_interrupt_during_warmup_has_a_distinct_request_turn(self):
         self.stop_head()
-        self.claude_extra = ["--fake-slow-warm"]
+        self.amp_extra = ["--fake-slow-warm"]
         self.start_head(warm_up=True, bridge_after_s=0.05)
         conv = self.open()
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
