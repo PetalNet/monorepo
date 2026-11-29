@@ -199,7 +199,12 @@ async function routeIn(args: string[]) {
 }
 
 it("does not inject the synchronous Claude handoff", async () => {
-	const { result, ledger } = await routeIn(["run", "claude-opus-5-5-high", "--allow-claude", "do the thing"]);
+	const { result, ledger } = await routeIn([
+		"run",
+		"claude-opus-5-5-high",
+		"--allow-claude",
+		"do the thing",
+	]);
 
 	expect(result.status).toBe(5);
 	expect(result.stdout).toContain("Claude handoff:");
