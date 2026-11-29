@@ -6,13 +6,12 @@ from unittest.mock import patch
 
 from janet_voice_head.head import ApiError, Config, Head
 from janet_voice_head.call_tools import CallControl
-from janet_voice_head.merge import Hub
-from tests.harness import FakeHub
+from janet_voice_head.merge import Main
+from tests.harness import FakeMain
 
 
 class StubSession:
     session_id = "stub-session"
-    account_email = None
     failure = None
 
     def __init__(self, *_, **__):
@@ -21,7 +20,10 @@ class StubSession:
     def wait_ready(self, _timeout):
         pass
 
-    def turn(self, _text, _timeout):
+    def wait_idle(self, _timeout):
+        return True
+
+    def turn(self, _text, _timeout, _tag=None):
         yield "Fine."
 
     def interrupt(self):
@@ -43,10 +45,9 @@ class GatedHead(Head):
 class TurnRacingEndTest(unittest.TestCase):
     def test_a_turn_that_loses_the_race_with_end_is_refused_and_never_journaled_after_archived(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        hub = FakeHub(root)
-        self.addCleanup(hub.server.shutdown)
-        (root / "hub-token").write_text("t\n")
-        config = Config(state_dir=root / "state", hub=Hub(hub.url, root / "hub-token", hub.state_file, str(root)), main_cwd=str(root))
+        main = FakeMain(root)
+        self.addCleanup(main.server.shutdown)
+        config = Config(state_dir=root / "state", main=Main(main.socket, main.token_file, main.thread_file, ["amp"]))
         head = GatedHead(config, StubSession)
         self.addCleanup(head.close)
         conv = head.open("desk", "guest", None)
@@ -70,13 +71,12 @@ class TurnRacingEndTest(unittest.TestCase):
         records = (root / "state" / "conversations" / f"{conv}.jsonl").read_text().splitlines()
         self.assertEqual(sum('"kind": "exchange"' in line for line in records), 1)
         self.assertIn('"kind": "archived"', records[-1])
-        self.assertIn("1. Speaker: first", hub.texts("voice-hard")[0])
-        self.assertNotIn("second", hub.texts("voice-hard")[0])
+        self.assertIn("1. Speaker: first", main.texts("voice-hard")[0])
+        self.assertNotIn("second", main.texts("voice-hard")[0])
 
     def stub_call(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        config = Config(state_dir=root / "state", hub=Hub("http://unused", root / "token", root / "hub", str(root)),
-                        main_cwd=str(root), warm_up=False)
+        config = Config(state_dir=root / "state", main=Main(root / "inject.sock", root / "token", root / "thread", ["amp"]), warm_up=False)
         head = Head(config, StubSession)
         self.addCleanup(head.close)
         conv = head.open("phone-app", "guest", None)

@@ -55,7 +55,7 @@ class Section:
 
 
 def _notice(names: set[str], archive: str) -> str:
-    return (f"Cut to fit the hub's {INJECT_MAX}-character limit: {', '.join(sorted(names))} shortened or missing above. "
+    return (f"Cut to fit the {INJECT_MAX}-character merge limit: {', '.join(sorted(names))} shortened or missing above. "
             f"Nothing is lost: the full text is on disk, {archive}.")
 
 
@@ -80,7 +80,7 @@ def _clock(at: float) -> str:
 
 
 def _archive(conv: Conversation, journal: Path) -> str:
-    return f"journal {journal}, head transcript {conv.transcript or 'none'}"
+    return f"journal {journal}, head Amp thread {conv.session_id or 'none'}"
 
 
 def _items(label: str, items: list[str]) -> list[str]:
@@ -93,7 +93,7 @@ def soft_text(conv: Conversation, exchange: Exchange, key: str, journal: Path) -
     said = page.flat(exchange.said if exchange.heard_before_cutoff is None else exchange.heard_before_cutoff, CAPS["said"], "said")
     head = [
         f"[voice-head soft-merge conv={conv.id} exchange={exchange.n} {marker(key)}",
-        "From your voice head, the talk-only fork of you that is speaking with Parker at his desk right now. "
+        "From your voice head, the talk-only voice of you that is speaking with Parker right now. "
         "It cannot act, so it hands this to you. Act on it as if Parker had asked you directly, through your "
         "normal channels. Do not reply to the voice head: it cannot hear you, and the call is still going.",
         f'Parker said (speech to text, may be misheard): "{heard}"',
@@ -127,7 +127,7 @@ def hard_text(conv: Conversation, key: str, journal: Path) -> str:
         f"ended by {page.flat(conv.end_reason, 64, 'reason')}. This is the complete record and it arrives once. Do not reply to it.",
     ]
     if trusted:
-        head.append("The head was a fork of you talking with Parker, so this is your own conversation: keep it "
+        head.append("The head spoke for you with Parker, carrying the recent part of your thread, so this is your own conversation: keep it "
                     "as memory, and act on each ask marked new. Asks marked already relayed reached you during the call. "
                     "The transcript sits between the two SPEECH lines, one quoted line each.")
     else:
@@ -148,7 +148,7 @@ def hard_text(conv: Conversation, key: str, journal: Path) -> str:
         Section("commitments", _items("What the voice head said would happen", relayed(commitments, "commitments")), inside=not trusted),
         Section("transcript", ["Transcript:"] + transcript, inside=True),
     ]
-    tail = [f"Lineage: parent session {conv.parent_session or 'none'}, head session {conv.session_id or 'none'}, {archive}."]
+    tail = [f"Lineage: main thread {conv.parent_session or 'none'}, {archive}."]
     return _compose(head, sections, tail, page, archive)
 
 
@@ -157,6 +157,6 @@ def stub_text(conv: Conversation, key: str, journal: Path, refusal: str) -> str:
     return "\n".join([
         f"[voice-head hard-merge conv={conv.id} {marker(key)}",
         f"Your voice head finished a spoken conversation on channel {page.flat(conv.channel, 64, 'channel')}, tier {conv.tier}, "
-        f"{len(conv.exchanges)} exchanges. The hub refused the full record ({page.flat(refusal, 200, 'refusal')}), so only this notice "
+        f"{len(conv.exchanges)} exchanges. matrix-channel refused the full record ({page.flat(refusal, 200, 'refusal')}), so only this notice "
         f"arrives. Nothing is lost: the full text is on disk, {_archive(conv, journal)}. Do not reply to it.",
     ])

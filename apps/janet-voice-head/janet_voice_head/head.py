@@ -8,13 +8,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import prompts, lab_tools, call_tools
-from .conversation import Conversation, Exchange, Journal, TranscriptMark
-from .merge import Hub, HubError, HubRefused
-from . import cache_splice, snapshot, web_guard
+from . import amp_plugin, call_tools, lab_tools, prompts
+from .conversation import Conversation, Journal
+from .merge import Main, MainError, MainRefused
 from .render import fallback_summary, hard_text, soft_text, stub_text
-from .session import ClaudeSession, locked_flags, SessionError, UnspokenText, session_env, transcript_path
-from .speech import SpeechStream
+from .session import AmpSession, SessionError, UnspokenText, session_env
+from .speech import Relay, SpeechStream
 
 log = logging.getLogger("janet-voice-head")
 NO_ANSWER = "Sorry, I could not answer that."
@@ -22,6 +21,21 @@ RELAYED = "Okay, I will pass that to main Janet."
 ASK_TO_CONTINUE = "Could you say a little more?"
 IDLE_TIMEOUT = "idle_timeout"
 Emit = Callable[[str, dict], None]
+
+
+class _CutBeforeSent(Exception):
+    """The speaker cut in while a turn was still waiting to be sent: like an early cut, nothing is asked or journaled."""
+
+
+def _wait_unless_cut(live: "Live", wait: Callable[[float], bool], timeout: float) -> bool:
+    """`wait(timeout)`, given up as soon as the speaker cuts in, so the turn ends at once and the next one is not refused."""
+    deadline = time.monotonic() + timeout
+    while not wait(min(0.05, max(0.0, deadline - time.monotonic()))):
+        if live.cut_off is not None:
+            raise _CutBeforeSent
+        if time.monotonic() >= deadline:
+            return False
+    return True
 
 
 class ApiError(Exception):
@@ -33,11 +47,11 @@ class ApiError(Exception):
 @dataclass
 class Config:
     state_dir: Path
-    hub: Hub
-    main_cwd: str
-    claude: list[str] = field(default_factory=lambda: ["claude"])
-    model: str = "opus"
-    cold_model: str = "haiku"
+    main: Main
+    # The command that starts Amp. Put a memory cap in front of it.
+    amp: list[str] = field(default_factory=lambda: ["amp"])
+    model: str = "anthropic/claude-sonnet-5-5"
+    cold_model: str = "anthropic/claude-haiku-5-5"
     effort: str = "low"
     soft_merge: str = "asks"
     idle_timeout_s: float = 120
@@ -45,27 +59,14 @@ class Config:
     turn_timeout_s: float = 60
     max_open: int = 2
     warm_up: bool = True
-    # A first turn that has to wait for a cold fork says one short line after this many seconds. 0 turns it off.
+    # A first turn that has to wait for a cold head says one short line after this many seconds. 0 turns it off.
     bridge_after_s: float = 1.0
     bridge_phrases: list[str] = field(default_factory=lambda: ["Mm, one sec.", "Let me think.", "Hang on a sec."])
-    # A fork resumes a copy of main's transcript from its last compaction on, not the whole file.
-    trim_transcript: bool = True
-    trim_max_bytes: int = 64 * 1024 * 1024
-    # 0 makes a fresh copy for every conversation. Forks of one copy share the model's prompt cache.
-    trim_reuse_s: float = 0
-    # The fork's request matches main's prompt cache only when it carries main's tools, so this launches it as main is
-    # launched (main's plugins and tool set from main_like_args, main_like_env) with permission mode dontAsk and no
-    # settings files, so no allow rule can run a tool. Plugin hooks still run and read-only tools are still allowed:
-    # deny them with permissions.deny in a --settings file passed in main_like_args. The fork then runs in
-    # main's directory. cache_splice adds a loopback proxy that gives the fork's request main's exact prefix (see
-    # cache_splice.py). Off by default: the lean fork below has no tools at all. web_tools works in this mode too: its
-    # settings are merged into the --settings file in main_like_args (see web_guard.main_like_args).
-    main_like_fork: bool = False
-    main_like_args: list[str] = field(default_factory=list)
-    main_like_env: dict[str, str] = field(default_factory=dict)
-    cache_splice: bool = True
+    # How much of the end of main's thread (markdown characters) a personal head carries, and how long reading it may take.
+    context_chars: int = 60000
+    context_timeout_s: float = 20
     unmerged_channels: list[str] = field(default_factory=list)
-    # Public web tools from web_guard.TOOLS. Guests never get them; the lab MCP server is gated separately.
+    # Public web tools from amp_plugin.WEB_TOOLS. Guests never get them; the lab MCP server is gated separately.
     web_tools: list[str] = field(default_factory=list)
     lab_token_file: str = ""
     tts_unload_command: list[str] = field(default_factory=list)
@@ -81,25 +82,29 @@ def _set_event() -> threading.Event:
 class Live:
     conv: Conversation
     journal: Journal
-    session: ClaudeSession | None = None
-    # Where main's transcript stood when a fork was started from it.
-    fork_point: TranscriptMark | None = None
+    session: AmpSession | None = None
+    # Main's recent thread for a personal head: set once read (None if it could not be), sent with the head's first message.
+    context: str | None = None
+    context_ready: threading.Event = field(default_factory=lambda: _set_event())
+    context_sent: bool = False
     last_activity: float = field(default_factory=time.monotonic)
     in_turn: bool = False
     cut_off: str | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
     turn_lock: threading.Lock = field(default_factory=threading.Lock)
     end_lock: threading.Lock = field(default_factory=threading.Lock)
-    merge_lock: threading.Lock = field(default_factory=threading.Lock)
-    # Clear while a fork's warm-up call is running; the speaker's first turn waits for it.
+    merge_lock: threading.RLock = field(default_factory=threading.RLock)
+    # Clear while a personal head's warm-up call is running; the speaker's first turn waits for it.
     warm: threading.Event = field(default_factory=lambda: _set_event())
-    # True once the fork has answered anything, the warm-up included. Until then its first word is slow.
+    # True once the head has answered anything, the warm-up included. Until then its first word is slow.
     answered: bool = False
     # A turn has arrived and is waiting for the warm-up or running; a second one is refused at once.
     turn_pending: bool = False
     timing_turn: int = 0
     # A barge-in that arrived while that turn was still waiting.
     early_cut: str | None = None
+    # Relays a cut-off turn wrote after the cut, by exchange number, until that exchange is journaled.
+    late_relays: dict[int, Relay] = field(default_factory=dict)
     ending: threading.Event = field(default_factory=threading.Event)
 
     def record(self, **fields) -> None:
@@ -108,21 +113,17 @@ class Live:
 
 
 class Head:
-    def __init__(self, config: Config, session_factory=ClaudeSession):
+    def __init__(self, config: Config, session_factory=AmpSession):
         self.config, self._session_factory = config, session_factory
         self._lives: dict[str, Live] = {}
-        self._snapshot: tuple[str, str, float] | None = None
-        self._proxy = None
         self._by_ref: dict[str, str] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._tts_release_pending = False
         self._journals = config.state_dir / "conversations"
         self._journals.mkdir(parents=True, exist_ok=True)
-        (config.state_dir / "cold").mkdir(exist_ok=True)
-        (config.state_dir / "fork").mkdir(exist_ok=True)
-        if config.main_like_fork and config.cache_splice:
-            self._proxy = cache_splice.serve_in_background(self._main_transcript, self._main_session)
+        self._settings = self._write_settings()
+        self._install_modes()
         self._recover()
         threading.Thread(target=self._upkeep_loop, daemon=True).start()
 
@@ -135,40 +136,36 @@ class Head:
                 return previous.id
             if sum(live.conv.state == "open" for live in self._lives.values()) >= self.config.max_open:
                 raise ApiError(429, "too many open conversations")
-            if lab_access and (tier != "personal" or self.config.main_like_fork):
-                raise ApiError(400, "lab access requires a lean personal head")
+            if lab_access and tier != "personal":
+                raise ApiError(400, "lab access requires a personal head")
             conv_id = uuid.uuid4().hex[:12]
             journal = Journal(self._journals / f"{conv_id}.jsonl")
-            fork = tier == "personal"
+            personal = tier == "personal"
             try:
-                fork_point = self.config.hub.transcript_mark() if fork else None
-                parent = self.config.hub.main_session() if fork else None
-                resume = self._resume_target(parent) if parent else None
-            except HubError as error:
-                raise ApiError(503, f"cannot find main's session: {error}") from error
-            except OSError as error:
-                raise ApiError(503, f"cannot link main's transcript: {error}") from error
+                parent = self.config.main.thread() if personal else None
+            except MainError as error:
+                raise ApiError(503, f"cannot find main's thread: {error}") from error
             conv = journal.append(None, kind="opened", at=time.time(), id=conv_id, channel=channel, tier=tier,
                                   client_ref=client_ref, parent_session=parent, lab_access=lab_access)
             live = Live(conv, journal)
             try:
-                if fork and self.config.main_like_fork:
-                    live.session = self._session_factory(self._argv(conv, resume), self._cwd(conv), env=self._main_like_env(), allow_tools=True)
-                else:
-                    live.session = self._session_factory(self._argv(conv, resume), self._cwd(conv), web_tools=self._web_tools(conv, resume), **({"lab": True} if lab_access else {}))
+                live.session = self._session_factory(self.config.amp, str(self._mode_dir(conv)), session_env(settings_file=str(self._settings)),
+                                                     self._web_tools(conv), **({"lab": True} if lab_access else {}))
             except (OSError, ValueError) as error:
                 live.record(kind="ending", reason="session_failed_to_start")
                 raise ApiError(503, f"the head session did not start: {error}") from error
+            else:
+                live.session.abandoned_observer = lambda n, text: self._late_relay(live, n, text)
             finally:
                 self._lives[conv_id] = live
                 if live.conv.state != "open":
                     self._tts_release_pending = True
             if client_ref:
                 self._by_ref[client_ref] = conv_id
-        if fork:
-            live.fork_point = fork_point
-            threading.Thread(target=self._note_session, args=(live,), daemon=True).start()
-        if fork and self.config.warm_up:
+        if personal:
+            live.context_ready.clear()
+            threading.Thread(target=self._read_context, args=(live,), daemon=True).start()
+        if personal and self.config.warm_up:
             live.warm.clear()
             threading.Thread(target=self._warm_up, args=(live,), daemon=True).start()
         return conv_id
@@ -178,7 +175,7 @@ class Head:
         arrived = time.monotonic()
         arrived_at = time.time()
         spoken, emit_lock, bridge_ms = threading.Event(), threading.Lock(), []
-        # A cold fork takes seconds to its first word. Until then one short line keeps the speaker from sitting in silence.
+        # A cold head takes seconds to its first word. Until then one short line keeps the speaker from sitting in silence.
         # Never on a turn that starts warm, and at most once, and never after the real reply has begun.
         cold = (self.config.bridge_after_s > 0 and self.config.bridge_phrases and live.conv.tier == "personal"
                 and not live.answered and not live.conv.exchanges)
@@ -260,20 +257,36 @@ class Head:
                 number = len(live.conv.exchanges) + 1
                 previous_cut = live.conv.exchanges[-1].heard_before_cutoff if live.conv.exchanges else None
             stream, end, hangup, session = SpeechStream(), False, False, live.session
+            cut_before_sent = False
             if live.early_cut is not None:
                 pass  # the speaker cut in while this turn was still waiting: nothing is asked of the model
             else:
                 pending_speech: list[str] = []
                 try:
                     session.wait_ready(self.config.ready_timeout_s)
+                    if not _wait_unless_cut(live, session.wait_idle, self.config.turn_timeout_s):
+                        raise SessionError("an interrupted turn never ended")
                     closing_answer = session.call_control.begin_turn()
                     # Hold a closing answer until the model decides whether to end: only the tool's goodbye is spoken then.
                     speak = pending_speech.append if closing_answer else say
                     latency["spawn_wait"] = _ms(started)
-                    fork = live.conv.tier == "personal"
-                    stream = SpeechStream(redact=None if fork else session.account_email)
+                    personal = live.conv.tier == "personal"
+                    stream = SpeechStream()
                     speaking = True
-                    for delta in session.turn(prompts.turn_prompt(text, fork=fork, cut_off=previous_cut, web=self._web_tools(live.conv, True) if fork else (), lab=live.conv.lab_access), self.config.turn_timeout_s):
+                    prompt = prompts.turn_prompt(text, personal=personal, cut_off=previous_cut)
+                    carries_context = personal and not live.context_sent
+                    if carries_context:
+                        # No warm-up carried main's context: this first turn does.
+                        _wait_unless_cut(live, live.context_ready.wait, self.config.context_timeout_s + 1)
+                        prompt = prompts.context_note(live.context) + "\n" + prompt
+                    # A barge-in during either wait above found nothing to cut off yet, so it is honoured here. Checked under
+                    # the lock, so a later interrupt finds the turn sent and cuts it.
+                    with live.lock:
+                        if live.cut_off is not None:
+                            raise _CutBeforeSent
+                        deltas = session.turn(prompt, self.config.turn_timeout_s, number)
+                    live.context_sent = live.context_sent or carries_context
+                    for delta in deltas:
                         speaking = not isinstance(delta, UnspokenText)
                         for sentence in stream.feed(delta.text if isinstance(delta, UnspokenText) else delta):
                             if speaking:
@@ -282,11 +295,16 @@ class Head:
                         if speaking:
                             speak(sentence)
                     live.answered = True
+                except _CutBeforeSent:
+                    cut_before_sent = True
+                    session.call_control.finish_turn(False)
                 except SessionError as error:
                     log.warning("conversation %s: %s", conv_id, error)
                     end = True
-                relay = stream.relay
+            if live.early_cut is None and not cut_before_sent:
                 with live.lock:
+                    late = live.late_relays.pop(number, Relay())
+                    relay = Relay(stream.relay.asks + late.asks, stream.relay.commitments + late.commitments)
                     question, hangup = session.call_control.finish_turn(
                         not end and client_connected and live.cut_off is None and not live.ending.is_set())
                     if not hangup and live.cut_off is None:
@@ -367,15 +385,13 @@ class Head:
                         live.session.close()
             try:
                 self._merge(live)
-            except HubError as error:
+            except MainError as error:
                 log.warning("conversation %s: hard merge waits: %s", conv_id, error)
                 raise ApiError(503, "main is unreachable; the merge is retried until it lands") from error
         return {"merged": live.conv.delivered, "delivery": live.conv.delivery}
 
     def close(self) -> None:
         self._stop.set()
-        if self._proxy is not None:
-            self._proxy.shutdown()
         for live in list(self._lives.values()):
             live.ending.set()
             if live.session is not None:
@@ -419,88 +435,51 @@ class Head:
     def _merges(self, live: Live) -> bool:
         return live.conv.channel not in self.config.unmerged_channels
 
-    def _cwd(self, conv: Conversation) -> str:
-        if conv.tier == "personal" and self.config.main_like_fork:
-            return self.config.main_cwd
-        return str(self.config.state_dir / ("fork" if conv.tier == "personal" else "cold"))
+    def _mode_dir(self, conv: Conversation) -> Path:
+        """The directory a session runs in; its .amp/plugins defines the tier's agent mode."""
+        if conv.tier != "personal":
+            return self.config.state_dir / "cold"
+        return self.config.state_dir / ("lab" if conv.lab_access else "personal")
 
-    def _fork_dir(self) -> Path:
-        return transcript_path(self.config.main_cwd if self.config.main_like_fork else str(self.config.state_dir / "fork"), "x").parent
+    def _web_tools(self, conv: Conversation) -> tuple[str, ...]:
+        return tuple(self.config.web_tools) if conv.tier == "personal" else ()
 
-    def _main_transcript(self) -> Path | None:
+    def _write_settings(self) -> Path:
+        """Amp settings for head sessions only: no updates, no MCP servers or skills beyond what a session passes."""
+        path = self.config.state_dir / "amp-settings.json"
+        path.write_text(json.dumps({"amp.updates.mode": "disabled", "amp.mcpServers": {},
+                                    "amp.skills.disableClaudeCodeSkills": True, "amp.skills.disableGlobalAgentsSkills": True}))
+        return path
+
+    def _install_modes(self) -> None:
+        web = tuple(self.config.web_tools)
+        call = call_tools.NAMES
+        modes = {
+            "cold": {"model": self.config.cold_model, "instructions": prompts.COLD_PROFILE, "tools": call},
+            "personal": {"model": self.config.model, "instructions": prompts.personal_profile(web), "tools": (*call, *web)},
+            "lab": {"model": self.config.model, "instructions": prompts.lab_profile(web), "tools": (*call, *lab_tools.NAMES, *web)},
+        }
+        for name, mode in modes.items():
+            amp_plugin.install(self.config.state_dir / name, effort=self.config.effort, **mode)
+
+    def _read_context(self, live: Live) -> None:
         try:
-            return transcript_path(self.config.main_cwd, self.config.hub.main_session())
-        except HubError:
-            return None
-
-    def _main_session(self) -> str | None:
-        try:
-            return self.config.hub.main_session()
-        except HubError:
-            return None
-
-    def _main_like_env(self) -> dict[str, str]:
-        env = {**session_env(), **self.config.main_like_env}
-        if self._proxy is not None:
-            env["ANTHROPIC_BASE_URL"] = self._proxy.url
-        return env
-
-    def _resume_target(self, parent: str) -> str:
-        """The session id a fork resumes: a trimmed copy of main's transcript when it has a compact boundary, else main's own."""
-        fork_dir = self._fork_dir()
-        manifest = self.config.state_dir / "snapshots"
-        source = transcript_path(self.config.main_cwd, parent)
-        if self.config.trim_transcript and source.exists():
-            reusable = self._snapshot
-            if reusable and reusable[1] == parent and time.monotonic() - reusable[2] < self.config.trim_reuse_s:
-                return reusable[0]
-            try:
-                copy = snapshot.write_trimmed(source, fork_dir, self.config.trim_max_bytes)
-            except OSError as error:
-                log.warning("trimmed copy failed, resuming main's whole transcript: %s", error)
-                copy = None
-            if copy:
-                snapshot.remember(manifest, copy)
-                self._snapshot = (copy, parent, time.monotonic())
-                snapshot.prune(fork_dir, manifest, 3600, keep=copy)
-                return copy
-        if not self.config.main_like_fork:
-            self._expose_parent(parent)
-        return parent
-
-    def _expose_parent(self, parent: str) -> None:
-        link = transcript_path(str(self.config.state_dir / "fork"), parent)
-        link.parent.mkdir(parents=True, exist_ok=True)
-        if not link.is_symlink():
-            link.symlink_to(transcript_path(self.config.main_cwd, parent))
-
-    def _web_tools(self, conv: Conversation, resume: str | None) -> tuple[str, ...]:
-        return tuple(self.config.web_tools) if resume and conv.tier == "personal" else ()
-
-    def _main_like_args(self, conv: Conversation, resume: str | None) -> list[str]:
-        tools = self._web_tools(conv, resume)
-        return web_guard.main_like_args(self.config.main_like_args, tools) if tools else self.config.main_like_args
-
-    def _argv(self, conv: Conversation, resume: str | None) -> list[str]:
-        if resume and conv.tier == "personal" and self.config.main_like_fork:
-            return [*self.config.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                    "--include-partial-messages", "--permission-mode", "dontAsk", "--setting-sources", "", *self._main_like_args(conv, resume),
-                    "--resume", resume, "--fork-session", "--model", self.config.model, "--effort", self.config.effort]
-        if resume:
-            identity = ["--resume", resume, "--fork-session", "--model", self.config.model]
-        else:
-            identity = ["--model", self.config.cold_model, "--system-prompt", prompts.COLD_PROFILE]
-        lab_config = lab_tools.mcp_config(self.config.hub.url, self.config.hub.token_file) if conv.lab_access else None
-        return [*self.config.claude, *locked_flags(self._web_tools(conv, resume), lab=conv.lab_access, lab_config=lab_config), *identity, "--effort", self.config.effort]
+            live.context = self.config.main.context(self.config.context_chars, self.config.context_timeout_s)
+        except MainError as error:
+            log.warning("conversation %s: no context snapshot: %s", live.conv.id, error)
+        finally:
+            live.context_ready.set()
 
     def _warm_up(self, live: Live) -> None:
-        """A fork's first model call reads all of main's context cold and takes seconds. Making it while the speaker is still talking hides that wait."""
+        """A personal head's first call carries main's context and starts Amp, and takes seconds. Making it while the speaker is still talking hides that wait."""
         try:
             live.session.wait_ready(self.config.ready_timeout_s)
+            live.context_ready.wait(self.config.context_timeout_s + 1)
             with live.turn_lock:
                 if live.conv.state != "open" or live.ending.is_set():
                     return
-                for _ in live.session.turn(prompts.WARM_UP, self.config.turn_timeout_s):
+                live.context_sent = True
+                for _ in live.session.turn(prompts.warm_up(live.context), self.config.turn_timeout_s):
                     pass
                 live.answered = True
         except SessionError as error:
@@ -509,16 +488,11 @@ class Head:
             live.warm.set()
 
     def _note_session(self, live: Live) -> None:
-        """Records the session's id once it is known: at resume for some forks, after the first turn otherwise."""
+        """Records the head's Amp thread id once Amp has reported it, at its first turn."""
         session = live.session
-        try:
-            session.wait_ready(self.config.ready_timeout_s)
-        except SessionError as error:
-            log.warning("conversation %s: %s", live.conv.id, error)
         with live.lock:
             if session.session_id and live.conv.session_id is None:
-                live.record(kind="session", session_id=session.session_id, fork_point=live.fork_point,
-                            transcript=str(transcript_path(self._cwd(live.conv), session.session_id)))
+                live.record(kind="session", session_id=session.session_id)
 
     def _summarize(self, live: Live, reason: str) -> None:
         if reason == IDLE_TIMEOUT or len(live.conv.exchanges) < 2 or live.session is None or live.session.failure:
@@ -533,37 +507,52 @@ class Head:
         if stream.spoken:
             live.record(kind="summary", text=stream.spoken)
 
-    def _deliver(self, source: str, key: str, text: str, attempted_at: TranscriptMark | None, record_attempt: Callable[[TranscriptMark], None]) -> str:
-        hub = self.config.hub
-        if attempted_at is None:
-            record_attempt(hub.transcript_mark())
-        elif not hub.drops_repeats() and (where := hub.has(key, attempted_at)):
-            return f"found in {where}"
-        return "injected " + hub.inject(source, text, key)
+    def _late_relay(self, live: Live, number: int, text: str) -> None:
+        """A cut-off turn went on to write a relay block. Its ask is the model's, and the model remembers making it, so it
+        joins that exchange and reaches main like any other."""
+        stream = SpeechStream()
+        stream.feed(text)
+        stream.finish()
+        relay = stream.relay
+        if not relay:
+            return
+        with live.lock:
+            if live.conv.exchange(number) is None:
+                # The turn has not journaled its exchange yet; it takes these along when it does.
+                stash = live.late_relays.setdefault(number, Relay())
+                stash.asks += relay.asks
+                stash.commitments += relay.commitments
+                return
+            if live.conv.state not in ("open", "ending"):
+                log.warning("conversation %s: a relay from cut-off exchange %d came after the hard merge", live.conv.id, number)
+                return
+            live.record(kind="late_relay", n=number, asks=relay.asks, commitments=relay.commitments)
+        if self._merges(live) and live.conv.tier == "personal" and live.conv.state == "open":
+            threading.Thread(target=self._soft_merge, args=(live, number), daemon=True).start()
 
-    def _soft_merge(self, live: Live, number: int) -> None:
+    def _deliver(self, kind: str, key: str, text: str, conv: Conversation) -> str:
+        """matrix-channel drops a key it accepted before, so sending again after any failure delivers at most once."""
+        return "injected: " + self.config.main.inject(kind, text, key, {"conversation": conv.id, "tier": conv.tier})
+
+    def _soft_merge(self, live: Live, number: int, settling: bool = False) -> None:
         with live.merge_lock:
             exchange = live.conv.exchange(number)
-            if exchange is None or exchange.soft == "merged" or live.conv.state != "open":
+            if exchange is None or exchange.soft == "merged" or (live.conv.state != "open" and not settling):
                 return
-            key = f"voice-soft:{live.conv.id}:{number}"
+            soft_round = exchange.soft_round
+            key = f"voice-soft:{live.conv.id}:{number}" + (f":{soft_round}" if soft_round else "")
+            if exchange.soft != "sending":
+                live.record(kind="soft_sending", n=number, round=soft_round)
             try:
-                delivery = self._deliver(
-                    "voice-soft", key, soft_text(live.conv, exchange, key, live.journal.path),
-                    exchange.soft_attempted_at if exchange.soft == "sending" else None,
-                    lambda mark: live.record(kind="soft_sending", n=number, since=mark))
-            except HubRefused as error:
-                log.error("conversation %s: the hub refused soft merge %d for good: %s", live.conv.id, number, error)
-                live.record(kind="soft_refused", n=number, error=str(error))
+                delivery = self._deliver("call-ask", key, soft_text(live.conv, exchange, key, live.journal.path), live.conv)
+            except MainRefused as error:
+                log.error("conversation %s: matrix-channel refused soft merge %d for good: %s", live.conv.id, number, error)
+                live.record(kind="soft_refused", n=number, round=soft_round, error=str(error))
                 return
-            except HubError as error:
+            except MainError as error:
                 log.warning("conversation %s: soft merge %d waits: %s", live.conv.id, number, error)
                 return
-            live.record(kind="soft_merged", n=number, delivery=delivery)
-
-    def _settle_soft(self, live: Live, exchange: Exchange) -> None:
-        if exchange.soft == "sending" and (where := self.config.hub.has(f"voice-soft:{live.conv.id}:{exchange.n}", exchange.soft_attempted_at)):
-            live.record(kind="soft_merged", n=exchange.n, delivery=f"found in {where}")
+            live.record(kind="soft_merged", n=number, round=soft_round, delivery=delivery)
 
     def _merge(self, live: Live) -> None:
         with live.merge_lock:
@@ -573,8 +562,11 @@ class Head:
                 elif not self._merges(live):
                     live.record(kind="merged", delivery="channel is not merged")
                 else:
+                    # A soft merge left at sending may have landed: send it once more (its key stops a second copy) so the
+                    # hard merge can say whether main already has the ask. One that still cannot land goes as new.
                     for exchange in live.conv.exchanges:
-                        self._settle_soft(live, exchange)
+                        if exchange.soft == "sending":
+                            self._soft_merge(live, exchange.n, settling=True)
                     key = f"voice-hard:{live.conv.id}"
                     if live.conv.summary is None:
                         live.record(kind="summary", text=fallback_summary(live.conv))
@@ -583,20 +575,28 @@ class Head:
                 live.record(kind="archived")
 
     def _send_hard(self, live: Live, key: str) -> None:
+        """Upkeep calls this every 2 s while main is unreachable, so each text is journaled as sending once, not per try."""
         path = live.journal.path
-        refusal = ""
-        for text in (lambda: hard_text(live.conv, key, path), lambda: stub_text(live.conv, key, path, refusal)):
+        if live.conv.hard_refusal is None:
+            if live.conv.hard != "full":
+                live.record(kind="hard_sending", key=key)
             try:
-                delivery = self._deliver("voice-hard", key, text(), live.conv.hard_attempted_at,
-                                         lambda mark: live.record(kind="hard_sending", key=key, since=mark))
-            except HubRefused as error:
-                refusal = str(error)
-                log.error("conversation %s: the hub refused the hard merge for good: %s", live.conv.id, error)
-                live.record(kind="hard_refused", error=refusal)
-                continue
-            live.record(kind="merged", delivery=delivery)
+                delivery = self._deliver("call-summary", key, hard_text(live.conv, key, path), live.conv)
+            except MainRefused as error:
+                log.error("conversation %s: matrix-channel refused the hard merge for good: %s", live.conv.id, error)
+                live.record(kind="hard_refused", error=str(error))
+            else:
+                live.record(kind="merged", delivery=delivery)
+                return
+        if live.conv.hard != "stub":
+            live.record(kind="hard_sending", key=key, stub=True)
+        try:
+            delivery = self._deliver("call-summary", key, stub_text(live.conv, key, path, live.conv.hard_refusal), live.conv)
+        except MainRefused as error:
+            log.error("conversation %s: matrix-channel refused the hard merge notice for good: %s", live.conv.id, error)
+            live.record(kind="undeliverable", delivery=f"undeliverable: {error}; the full text stays in {path}")
             return
-        live.record(kind="undeliverable", delivery=f"undeliverable: {refusal}; the full text stays in {path}")
+        live.record(kind="merged", delivery=delivery)
 
     def _recover(self) -> None:
         for path in sorted(self._journals.glob("*.jsonl")):
@@ -616,7 +616,7 @@ class Head:
             for live in list(self._lives.values()):
                 try:
                     self._finish_or_expire(live)
-                except (ApiError, HubError) as error:
+                except (ApiError, MainError) as error:
                     log.warning("conversation %s: %s", live.conv.id, error)
                 except Exception:
                     log.exception("conversation %s: upkeep failed", live.conv.id)

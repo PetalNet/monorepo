@@ -9,18 +9,6 @@ TIERS = ("personal", "room", "guest")
 LEAST_PRIVILEGED = "guest"
 
 
-@dataclass(frozen=True)
-class TranscriptMark:
-    """A point in main's transcript. Whatever the hub delivers after the mark was taken lies past it."""
-
-    transcript: str
-    size: int
-
-
-def _mark(value: dict | None) -> TranscriptMark | None:
-    return TranscriptMark(**value) if value else None
-
-
 @dataclass
 class Exchange:
     n: int
@@ -30,7 +18,8 @@ class Exchange:
     commitments: list[str] = field(default_factory=list)
     heard_before_cutoff: str | None = None
     soft: str = "none"
-    soft_attempted_at: TranscriptMark | None = None
+    # A relay that came after the cut-off starts a new soft merge of the exchange, under a new key.
+    soft_round: int = 0
 
 
 @dataclass
@@ -41,17 +30,18 @@ class Conversation:
     client_ref: str | None
     opened_at: float
     lab_access: bool = False
+    # Main's Amp thread when the call opened, and the head's own thread.
     parent_session: str | None = None
     session_id: str | None = None
-    fork_point: TranscriptMark | None = None
-    transcript: str | None = None
     state: State = "open"
     end_reason: str | None = None
     ended_at: float | None = None
     summary: str | None = None
-    hard_attempted_at: TranscriptMark | None = None
     delivery: str | None = None
     delivered: bool = False
+    # The hard merge in flight ("full", or "stub" after matrix-channel refused the full text for good), and that refusal.
+    hard: str | None = None
+    hard_refusal: str | None = None
     exchanges: list[Exchange] = field(default_factory=list)
 
     def exchange(self, n: int) -> Exchange | None:
@@ -66,23 +56,30 @@ def apply(conv: Conversation | None, record: dict) -> Conversation:
                             parent_session=record.get("parent_session"), lab_access=record.get("lab_access", False))
     assert conv is not None, "a journal starts with its opened record"
     if kind == "session":
-        conv.session_id, conv.fork_point, conv.transcript = record["session_id"], _mark(record.get("fork_point")), record.get("transcript")
+        conv.session_id = record["session_id"]
     elif kind == "exchange":
         conv.exchanges.append(Exchange(n=record["n"], heard=record["heard"], said=record["said"],
                                        asks=record.get("asks", []), commitments=record.get("commitments", [])))
+    elif kind == "late_relay":
+        if (exchange := conv.exchange(record["n"])) is not None:
+            exchange.asks += record.get("asks", [])
+            exchange.commitments += record.get("commitments", [])
+            if exchange.soft in ("sending", "merged"):
+                exchange.soft, exchange.soft_round = "none", exchange.soft_round + 1
     elif kind == "interrupted":
         if (exchange := conv.exchange(record["n"])) is not None:
             exchange.heard_before_cutoff = record["heard_text"]
     elif kind in ("soft_sending", "soft_merged", "soft_refused"):
-        if (exchange := conv.exchange(record["n"])) is not None:
+        if (exchange := conv.exchange(record["n"])) is not None and record.get("round", 0) == exchange.soft_round:
             exchange.soft = kind.removeprefix("soft_")
-            exchange.soft_attempted_at = _mark(record.get("since")) or exchange.soft_attempted_at
     elif kind == "ending":
         conv.state, conv.end_reason, conv.ended_at = "ending", record["reason"], record["at"]
+    elif kind == "hard_sending":
+        conv.hard = "stub" if record.get("stub") else "full"
+    elif kind == "hard_refused":
+        conv.hard_refusal = record["error"]
     elif kind == "summary":
         conv.summary = record["text"]
-    elif kind == "hard_sending":
-        conv.hard_attempted_at = _mark(record.get("since"))
     elif kind == "merged":
         conv.state, conv.delivery, conv.delivered = "merged", record["delivery"], True
     elif kind == "undeliverable":

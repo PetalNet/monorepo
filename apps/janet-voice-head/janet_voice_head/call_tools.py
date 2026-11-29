@@ -1,4 +1,4 @@
-"""Per-session call control, shared with Claude's stdio MCP process over a private Unix socket."""
+"""Per-session call control, shared with the session's stdio MCP process over a private Unix socket."""
 
 import json
 import socket

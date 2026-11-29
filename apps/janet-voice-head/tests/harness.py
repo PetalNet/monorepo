@@ -1,20 +1,19 @@
 import http.client
 import json
 import os
-import re
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
-FAKE_CLAUDE = Path(__file__).resolve().parent / "fake_claude.py"
+FAKE_AMP = Path(__file__).resolve().parent / "fake_amp.py"
 
 
 def toml_value(value) -> str:
@@ -29,77 +28,66 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-class FakeHub:
+KINDS = {"voice-soft": "call-ask", "voice-hard": "call-summary"}
+
+
+class FakeMain:
+    """matrix-channel's inject socket as the head sees it, plus main's thread id and a markdown export of main's thread."""
+
     def __init__(self, root: Path):
-        self.state_file = root / "hub-state.json"
-        self.transcript = root / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(root)) / "parent-session-id.jsonl"
-        self.transcript.parent.mkdir(parents=True)
-        self.transcript.write_text("")
+        self.socket = root / "inject.sock"
+        self.token_file = root / "inject-token"
+        self.token_file.write_text("inject-secret\n")
+        self.thread_file = root / "amp-thread-id"
+        self.thread_file.write_text("T-main-thread\n")
+        # What `amp threads markdown T-main-thread` prints; the fake amp reads it.
+        self.markdown = root / "main-thread.md"
+        self.markdown.write_text("## User\n\nMain knows the code word is PELICAN.\n\n## Assistant\n\nNoted.\n")
         self.accepted: list[dict] = []
-        self.drops_repeats = False
-        self.max_text = 20000
-        self.refuse_with: int | None = None
+        self.lines: list[bytes] = []
+        self.max_text = 64 * 1024
+        self.refuse_retry: bool | None = None
         self.refuse_when = None
         self.attempts = 0
         self.down = False
         self.on_accept = None
-        self.matrix_events = []
-        self.history_requests = []
-        self._persist([])
-        hub = self
+        main = self
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                line = self.rfile.readline()
+                main.lines.append(line)
+                body = json.loads(line)
+                main.attempts += 1
+                reply = main._answer(body)
+                if reply is None:
+                    return
+                self.wfile.write(json.dumps(reply).encode() + b"\n")
 
-            def _send(self, status, body):
-                data = json.dumps(body).encode()
-                self.send_response(status)
-                self.send_header("content-length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def do_GET(self):
-                self._send(503 if hub.down else 200, {"ok": True, "inject_keys": hub.drops_repeats})
-
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path == "/tool":
-                    if self.headers.get("Authorization") != "Bearer hub-secret":
-                        return self._send(401, {})
-                    hub.history_requests.append(body)
-                    return self._send(200, {"result": json.dumps({"events": hub.matrix_events})})
-                hub.attempts += 1
-                if hub.down:
-                    return self._send(503, {})
-                if hub.refuse_with:
-                    return self._send(hub.refuse_with, {"ok": False, "error": "refused"})
-                if len(body.get("text", "")) > hub.max_text or (hub.refuse_when and hub.refuse_when(body.get("text", ""))):
-                    return self._send(400, {"ok": False, "error": "text must be 1-20000 characters"})
-                if hub.drops_repeats and any(m.get("key") == body.get("key") for m in hub.accepted):
-                    return self._send(200, {"ok": True, "id": "dup", "duplicate": True})
-                hub.accepted.append(body)
-                hub._persist(hub.accepted)
-                if hub.on_accept:
-                    return hub.on_accept()
-                self._send(200, {"ok": True, "id": f"m{len(hub.accepted)}"})
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.server = socketserver.ThreadingUnixStreamServer(str(self.socket), Handler)
+        self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def _persist(self, inbox: list[dict]) -> None:
-        self.state_file.write_text(json.dumps({"sid": "parent-session-id", "inbox": inbox, "inflight": {}}))
-
-    def main_consumes(self) -> None:
-        with open(self.transcript, "a", encoding="utf-8") as file:
-            for message in self.accepted:
-                content = f'<channel source="hermes-link" sender="cron {message["source"]}" kind="cron">\n{message["text"]}\n</channel>'
-                file.write(json.dumps({"type": "user", "origin": {"kind": "plugin", "name": "hermes-link"}, "message": {"role": "user", "content": content}}) + "\n")
-        self._persist([])
+    def _answer(self, body: dict) -> dict | None:
+        if body.get("token") != "inject-secret":
+            return {"ok": False, "error": "bad token", "retry": True}
+        if self.down:
+            return {"ok": False, "error": "timed out waiting for the queue", "retry": True}
+        if self.refuse_retry is not None:
+            return {"ok": False, "error": "refused", "retry": self.refuse_retry}
+        text = body.get("body", "")
+        if len(text) > self.max_text or (self.refuse_when and self.refuse_when(text)):
+            return {"ok": False, "error": "body is too large", "retry": False}
+        if any(m["key"] == body["key"] for m in self.accepted):
+            return {"ok": True, "duplicate": True}
+        self.accepted.append(body)
+        if self.on_accept:
+            self.on_accept()
+            return None
+        return {"ok": True, "duplicate": False}
 
     def texts(self, source: str) -> list[str]:
-        return [m["text"] for m in self.accepted if m["source"] == source]
+        return [m["body"] for m in self.accepted if m["kind"] == KINDS[source]]
 
 
 class HeadCase(unittest.TestCase):
@@ -107,35 +95,33 @@ class HeadCase(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.hub = FakeHub(self.root)
-        self.addCleanup(self.hub.server.shutdown)
+        self.main = FakeMain(self.root)
+        self.addCleanup(self.main.server.shutdown)
         self.port = free_port()
         self.token_file = self.root / "token"
-        self.claude_log = self.root / "claude.log"
-        self.claude_extra: list[str] = []
+        self.amp_log = self.root / "amp.log"
+        self.amp_extra: list[str] = []
         self.head = None
         self.addCleanup(self.stop_head)
         self.start_head()
 
     def start_head(self, **overrides) -> None:
-        (self.root / "hub-token").write_text("hub-secret\n")
         settings = {"soft_merge": "asks", "idle_timeout_s": 120, **self.overrides, **overrides}
-        claude = [sys.executable, str(FAKE_CLAUDE), "--fake-log", str(self.claude_log), *self.claude_extra]
+        amp = [sys.executable, str(FAKE_AMP), "--fake-log", str(self.amp_log), "--fake-markdown", str(self.main.markdown), *self.amp_extra]
         config = self.root / "head.toml"
         config.write_text("\n".join([
             f'listen = ["127.0.0.1:{self.port}"]',
             f'token_file = "{self.token_file}"',
             f'state_dir = "{self.root / "state"}"',
-            f'main_cwd = "{self.root}"',
-            f"claude = {json.dumps(claude)}",
+            f"amp = {json.dumps(amp)}",
             *(f"{key} = {toml_value(value)}" for key, value in settings.items()),
-            "[hub]",
-            f'url = "{self.hub.url}"',
-            f'token_file = "{self.root / "hub-token"}"',
-            f'state_file = "{self.hub.state_file}"',
+            "[main]",
+            f'inject_socket = "{self.main.socket}"',
+            f'inject_token_file = "{self.main.token_file}"',
+            f'thread_file = "{self.main.thread_file}"',
         ]))
         (self.root / "state").mkdir(exist_ok=True)
-        env = {**os.environ, "HOME": str(self.root), "PYTHONPATH": str(APP), "HERMES_LINK_URL": "http://hub.invalid", "HERMES_LINK_TOKEN": "x"}
+        env = {**os.environ, "HOME": str(self.root), "PYTHONPATH": str(APP), "AMP_API_KEY": "fake-amp-key"}
         with open(self.root / "head.err", "a") as errors:
             self.head = subprocess.Popen([sys.executable, "-m", "janet_voice_head.server", "--config", str(config)], env=env, stderr=errors)
         deadline = time.monotonic() + 10
@@ -189,20 +175,18 @@ class HeadCase(unittest.TestCase):
     def end(self, conv: str, reason: str = "client"):
         return self.request("POST", f"/v1/conversations/{conv}/end", {"reason": reason})
 
+    def _log(self) -> list[dict]:
+        return [json.loads(line) for line in self.amp_log.read_text().splitlines()] if self.amp_log.exists() else []
+
     def prompts(self) -> list[str]:
-        if not self.claude_log.exists():
-            return []
-        return [entry["prompt"] for line in self.claude_log.read_text().splitlines()
-                if "prompt" in (entry := json.loads(line)) and not entry["prompt"].startswith("[Voice head warm-up")]
+        """Caller turns and summaries the model was sent, without warm-ups."""
+        return [entry["prompt"] for entry in self._log() if "prompt" in entry and "[Voice head warm-up" not in entry["prompt"]]
 
     def warm_ups(self) -> list[str]:
-        if not self.claude_log.exists():
-            return []
-        return [entry["prompt"] for line in self.claude_log.read_text().splitlines()
-                if "prompt" in (entry := json.loads(line)) and entry["prompt"].startswith("[Voice head warm-up")]
+        return [entry["prompt"] for entry in self._log() if "prompt" in entry and "[Voice head warm-up" in entry["prompt"]]
 
     def launches(self) -> list[dict]:
-        return [entry for line in self.claude_log.read_text().splitlines() if "argv" in (entry := json.loads(line))]
+        return [entry for entry in self._log() if "argv" in entry]
 
     def wait_for(self, check, message: str, timeout: float = 10):
         deadline = time.monotonic() + timeout

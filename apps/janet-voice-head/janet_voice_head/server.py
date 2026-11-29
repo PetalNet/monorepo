@@ -11,10 +11,11 @@ import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, web_guard
+from . import __version__, amp_plugin
 from .conversation import LEAST_PRIVILEGED, TIERS
 from .head import ApiError, Config, Head
-from .merge import Hub
+from .merge import Main
+from .session import session_env
 
 MAX_BODY = 64 * 1024
 HANDLER_TIMEOUT_S = 30
@@ -34,15 +35,16 @@ def load_or_create_token(path: Path) -> str:
 
 def load_config(path: Path) -> tuple[Config, list[str], Path]:
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    hub = raw.pop("hub")
+    main = raw.pop("main")
     listen, token_file = raw.pop("listen"), Path(raw.pop("token_file"))
     if raw.get("soft_merge", "asks") not in ("asks", "every"):
         raise ValueError("soft_merge must be asks or every")
-    if unknown := set(raw.get("web_tools", [])) - web_guard.TOOLS:
-        raise ValueError(f"web_tools may only name {sorted(web_guard.TOOLS)}, not {sorted(unknown)}")
+    if unknown := set(raw.get("web_tools", [])) - amp_plugin.WEB_TOOLS:
+        raise ValueError(f"web_tools may only name {sorted(amp_plugin.WEB_TOOLS)}, not {sorted(unknown)}")
+    amp = raw.get("amp", ["amp"])
     config = Config(
         state_dir=Path(raw.pop("state_dir")),
-        hub=Hub(hub["url"], Path(hub["token_file"]), Path(hub["state_file"]), raw["main_cwd"]),
+        main=Main(Path(main["inject_socket"]), Path(main["inject_token_file"]), Path(main["thread_file"]), amp, env=session_env()),
         **raw)
     return config, listen, token_file
 

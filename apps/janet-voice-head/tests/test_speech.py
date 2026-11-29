@@ -55,20 +55,19 @@ class SpokenTextTest(unittest.TestCase):
 class CutOffNoteTest(unittest.TestCase):
     def test_a_barge_in_is_named_as_deliberate_and_says_what_was_heard(self):
         from janet_voice_head import prompts
-        note = prompts.turn_prompt("next", fork=True, cut_off="It closes at")
+        note = prompts.turn_prompt("next", personal=True, cut_off="It closes at")
         self.assertIn("Parker started talking over your last reply, on purpose", note)
         self.assertIn('Only this much was heard: "It closes at"', note)
         self.assertIn("Do not apologize or repeat it", note)
-        self.assertNotIn("started talking", prompts.turn_prompt("next", fork=True, cut_off=None))
-        self.assertIn("The speaker started talking", prompts.turn_prompt("next", fork=False, cut_off=""))
+        self.assertNotIn("started talking", prompts.turn_prompt("next", personal=True, cut_off=None))
+        self.assertIn("The speaker started talking", prompts.turn_prompt("next", personal=False, cut_off=""))
 
 
 class StatusRuleTest(unittest.TestCase):
-    def test_a_fork_is_told_it_cannot_see_mains_work_and_must_never_state_a_cause(self):
+    def test_a_personal_head_is_told_it_cannot_see_mains_work_and_must_never_state_a_cause(self):
         from janet_voice_head import prompts
 
-        for text in (prompts.turn_prompt("how is the research going", fork=True, cut_off=None),
-                     prompts.turn_prompt("how is the research going", fork=True, cut_off=None, web=("WebSearch",))):
+        for text in (prompts.personal_profile(), prompts.personal_profile(("web_search",))):
             self.assertIn("cannot see main Janet's background work", text)
             self.assertIn("Never state a cause or an outcome you did not see", text)
             self.assertIn("will have main check", text)

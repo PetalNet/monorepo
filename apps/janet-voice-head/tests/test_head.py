@@ -1,7 +1,6 @@
 import http.client
 import json
 import os
-import re
 import stat
 import threading
 import time
@@ -12,22 +11,22 @@ from janet_voice_head.call_tools import NAMES as CALL_TOOLS, QUESTION, GOODBYE
 
 
 class ConversationTest(HeadCase):
-    def test_opening_a_fork_warms_it_before_anyone_speaks_and_a_guest_is_not_warmed(self):
+    def test_opening_a_personal_head_warms_it_before_anyone_speaks_and_a_guest_is_not_warmed(self):
         self.open()
-        self.wait_for(lambda: self.warm_ups(), "the fork was never warmed")
+        self.wait_for(lambda: self.warm_ups(), "the head was never warmed")
         self.open("guest")
         time.sleep(0.2)
         self.assertEqual(self.prompts(), [])
         self.assertEqual(len(self.warm_ups()), 1)
 
     def test_a_turn_that_arrives_during_warm_up_waits_for_it_and_is_answered(self):
-        self.claude_extra = ["--fake-slow-warm"]
+        self.amp_extra = ["--fake-slow-warm"]
         self.stop_head()
         self.start_head(bridge_after_s=5)
         sentences, done = self.turn(self.open(), "hello there")
         self.assertEqual(sentences, ["You said hello there.", "That is all I know."])
         self.assertEqual(len(self.warm_ups()), 1)
-        self.assertNotIn("ready", self.hub.texts("voice-hard"))
+        self.assertNotIn("ready", self.main.texts("voice-hard"))
 
     def test_a_turn_streams_each_sentence_then_done_with_latencies(self):
         sentences, done = self.turn(self.open(), "hello there")
@@ -92,8 +91,88 @@ class InterruptTest(HeadCase):
 
         self.turn(conv, "hello")
         self.end(conv)
-        (merge,) = self.hub.texts("voice-hard")
+        (merge,) = self.main.texts("voice-hard")
         self.assertIn('only this was heard: "Number 1. Number 2."', merge)
+
+    def test_a_cut_off_turn_cannot_close_the_call_after_the_caller_moved_on(self):
+        self.stop_head()
+        self.amp_extra = ["--fake-stale-ask"]
+        self.start_head()
+        conv = self.open()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        connection.request("POST", f"/v1/conversations/{conv}/turns", json.dumps({"text": "count for me"}),
+                           {"Authorization": "Bearer " + self.token, "content-type": "application/json"})
+        response = connection.getresponse()
+        self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})
+        response.read()
+        connection.close()
+        sentences, done = self.turn(conv, "hello")
+        self.assertEqual(sentences, ["You said hello.", "That is all I know."])
+        self.assertFalse(done["end_conversation"])
+        (stale,) = [e for e in self._log() if e.get("call_tool") == "ask_to_end_call"]
+        self.assertTrue(stale["result"]["isError"])
+
+    def start_turn(self, conv: str, text: str) -> http.client.HTTPConnection:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        connection.request("POST", f"/v1/conversations/{conv}/turns", json.dumps({"text": text}),
+                           {"Authorization": "Bearer " + self.token, "content-type": "application/json"})
+        self.addCleanup(connection.close)
+        return connection
+
+    def test_a_barge_in_while_a_turn_waits_for_the_cut_off_one_skips_that_turn(self):
+        conv = self.open()
+        first = self.start_turn(conv, "count for me")
+        self.wait_for(lambda: [p for p in self.prompts() if "count for me" in p], "the first turn never reached Amp")
+        response = first.getresponse()
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": "Number 1. Number 2."})[0], 200)
+        response.read()
+        # Amp is still writing the abandoned count, so this turn waits for it to end.
+        second = self.start_turn(conv, "hello second")
+        time.sleep(0.4)
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        cut = time.monotonic()
+        events = parse_sse(second.getresponse().read().decode())
+        # It ends at the barge-in, not when Amp finishes the count (about 1.6 s later): until then a next turn gets a 409.
+        self.assertLess(time.monotonic() - cut, 0.5)
+        self.assertEqual([data for name, data in events if name == "sentence"], [])
+        self.assertEqual(events[-1][0], "done")
+        # At once, while Amp is still on the count: not refused, and it still knows what was heard of the count.
+        sentences, _ = self.turn(conv, "what did I hear")
+        self.assertEqual(sentences, ["You heard: Number 1.", "Number 2.."])
+        self.assertFalse([p for p in self.prompts() if "hello second" in p])
+        self.end(conv)
+        (merge,) = self.main.texts("voice-hard")
+        self.assertNotIn("hello second", merge)
+
+    def test_a_barge_in_while_the_first_turn_waits_for_main_context_skips_it_and_keeps_the_context(self):
+        self.stop_head()
+        self.amp_extra = ["--fake-slow-markdown"]
+        self.start_head(warm_up=False, bridge_after_s=0)
+        conv = self.open()
+        first = self.start_turn(conv, "hello first")
+        time.sleep(0.4)
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        events = parse_sse(first.getresponse().read().decode())
+        self.assertEqual([data for name, data in events if name == "sentence"], [])
+        self.assertEqual(self.prompts(), [])
+        sentences, _ = self.turn(conv, "what is the code word")
+        self.assertEqual(sentences, ["The code word is PELICAN."])
+
+    def test_a_relay_written_after_the_cut_off_still_reaches_main(self):
+        conv = self.open()
+        first = self.start_turn(conv, "tell main I need to buy milk")
+        self.wait_for(lambda: [p for p in self.prompts() if "buy milk" in p], "the turn never reached Amp")
+        response = first.getresponse()
+        self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})[0], 200)
+        response.read()
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the cut-off reply's ask never reached main")
+        (soft,) = self.main.texts("voice-soft")
+        self.assertIn("remind Parker to buy milk", soft)
+        self.turn(conv, "hello")
+        self.end(conv)
+        (hard,) = self.main.texts("voice-hard")
+        self.assertIn("remind Parker to buy milk", hard)
+        self.assertIn("main will remind him", hard)
 
     def test_an_interrupt_after_the_reply_finished_still_records_what_was_heard(self):
         conv = self.open()
@@ -108,27 +187,34 @@ class SoftMergeTest(HeadCase):
         conv = self.open()
         sentences, _ = self.turn(conv, "please order filament")
         self.assertEqual(sentences, ["I will pass that to main."])
-        self.wait_for(lambda: self.hub.texts("voice-soft"), "the ask never reached the hub")
-        (soft,) = self.hub.texts("voice-soft")
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the ask never reached main")
+        (soft,) = self.main.texts("voice-soft")
         self.assertIn(f"conv={conv} exchange=1", soft)
         self.assertIn("- please order filament", soft)
-        self.assertEqual(self.hub.texts("voice-hard"), [])
+        self.assertEqual(self.main.texts("voice-hard"), [])
+
+    def test_a_merge_goes_to_matrix_channel_as_utf8_not_ascii_escapes(self):
+        conv = self.open()
+        self.turn(conv, "please order a café crème ☕")
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the ask never reached main")
+        self.assertIn("- please order a café crème ☕", self.main.texts("voice-soft")[0])
+        self.assertIn("café crème ☕".encode(), self.main.lines[0])
 
     def test_small_talk_waits_for_the_hard_merge(self):
         conv = self.open()
         self.turn(conv, "hello there")
         time.sleep(0.3)
-        self.assertEqual(self.hub.accepted, [])
+        self.assertEqual(self.main.accepted, [])
 
-    def test_a_soft_merge_refused_by_a_down_hub_is_sent_once_when_the_hub_returns(self):
-        self.hub.down = True
+    def test_a_soft_merge_refused_while_main_is_down_is_sent_once_when_main_returns(self):
+        self.main.down = True
         conv = self.open()
         self.turn(conv, "please order filament")
         time.sleep(0.5)
-        self.hub.down = False
-        self.wait_for(lambda: self.hub.texts("voice-soft"), "the soft merge was never retried")
+        self.main.down = False
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the soft merge was never retried")
         time.sleep(2.5)
-        self.assertEqual(len(self.hub.texts("voice-soft")), 1)
+        self.assertEqual(len(self.main.texts("voice-soft")), 1)
 
 
 class RelayTest(HeadCase):
@@ -136,15 +222,15 @@ class RelayTest(HeadCase):
         conv = self.open()
         sentences, _ = self.turn(conv, "relayfirst please")
         self.assertEqual(sentences, ["Sure thing."])
-        self.wait_for(lambda: self.hub.texts("voice-soft"), "the ask never reached the hub")
-        self.assertIn("- do the first thing", self.hub.texts("voice-soft")[0])
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the ask never reached main")
+        self.assertIn("- do the first thing", self.main.texts("voice-soft")[0])
 
     def test_every_relay_block_of_a_reply_reaches_main_and_none_is_spoken(self):
         conv = self.open()
         sentences, _ = self.turn(conv, "tworelays please")
         self.assertEqual(sentences, ["Okay.", "Also noted.", "Done."])
-        self.wait_for(lambda: self.hub.texts("voice-soft"), "the asks never reached the hub")
-        (soft,) = self.hub.texts("voice-soft")
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the asks never reached main")
+        (soft,) = self.main.texts("voice-soft")
         self.assertIn("- first thing", soft)
         self.assertIn("- second thing", soft)
 
@@ -159,7 +245,26 @@ class EverySoftMergeTest(HeadCase):
     def test_every_exchange_is_relayed_when_configured(self):
         conv = self.open()
         self.turn(conv, "hello there")
-        self.wait_for(lambda: self.hub.texts("voice-soft"), "the exchange never reached the hub")
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the exchange never reached main")
+
+    def test_a_relay_after_the_cut_off_of_an_exchange_already_merged_goes_again_under_a_new_key(self):
+        conv = self.open()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(connection.close)
+        connection.request("POST", f"/v1/conversations/{conv}/turns", json.dumps({"text": "tell main I need to buy milk"}),
+                           {"Authorization": "Bearer " + self.token, "content-type": "application/json"})
+        self.wait_for(lambda: [p for p in self.prompts() if "buy milk" in p], "the turn never reached Amp")
+        response = connection.getresponse()
+        self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})
+        response.read()
+        self.wait_for(lambda: len(self.main.texts("voice-soft")) == 2, "the late ask was not merged again")
+        first, late = self.main.texts("voice-soft")
+        self.assertNotIn("- remind Parker to buy milk", first)
+        self.assertIn(f"key=voice-soft:{conv}:1:1]", late)
+        self.assertIn("- remind Parker to buy milk", late)
+        self.end(conv)
+        (hard,) = self.main.texts("voice-hard")
+        self.assertIn("[already relayed, exchange 1] remind Parker to buy milk", hard)
 
 
 class HardMergeTest(HeadCase):
@@ -167,60 +272,74 @@ class HardMergeTest(HeadCase):
         conv = self.open()
         self.turn(conv, "hello there")
         self.turn(conv, "please order filament")
-        self.wait_for(lambda: self.hub.texts("voice-soft"), "the ask never reached the hub")
+        self.wait_for(lambda: self.main.texts("voice-soft"), "the ask never reached main")
         return conv
 
     def test_ending_delivers_the_whole_conversation_once(self):
         conv = self.talk()
         status, reply = self.end(conv)
         self.assertEqual((status, reply["merged"]), (200, True))
-        (merge,) = self.hub.texts("voice-hard")
+        (merge,) = self.main.texts("voice-hard")
         self.assertIn(f"conv={conv}", merge)
         self.assertIn("1. Parker: hello there", merge)
         self.assertIn("Janet: You said hello there. That is all I know.", merge)
         self.assertIn("Summary: They talked about test things.", merge)
         self.assertIn("[already relayed, exchange 2] please order filament", merge)
-        self.assertIn("parent session parent-session-id, head session fake-session-", merge)
+        self.assertIn("main thread T-main-thread, journal", merge)
+        self.assertIn("head Amp thread T-fake-", merge)
+        hard = next(m for m in self.main.accepted if m["kind"] == "call-summary")
+        self.assertEqual((hard["source"], hard["key"], hard["meta"]), ("voice", f"voice-hard:{conv}", {"conversation": conv, "tier": "personal"}))
 
     def test_ending_twice_delivers_once(self):
         conv = self.talk()
         self.end(conv)
         status, reply = self.end(conv)
         self.assertEqual((status, reply["merged"]), (200, True))
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
+        self.assertEqual(len(self.main.texts("voice-hard")), 1)
 
     def test_a_conversation_with_no_exchange_delivers_nothing(self):
         conv = self.open()
         self.assertEqual(self.end(conv)[1]["merged"], True)
-        self.assertEqual(self.hub.accepted, [])
+        self.assertEqual(self.main.accepted, [])
 
     def test_a_restart_ends_open_conversations_and_merges_them_once(self):
         conv = self.talk()
         self.stop_head()
         self.start_head()
-        self.wait_for(lambda: self.hub.texts("voice-hard"), "the conversation was never merged")
+        self.wait_for(lambda: self.main.texts("voice-hard"), "the conversation was never merged")
         self.assertEqual(self.end(conv)[1]["merged"], True)
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
-        self.assertIn("ended by head_restart", self.hub.texts("voice-hard")[0])
+        self.assertEqual(len(self.main.texts("voice-hard")), 1)
+        self.assertIn("ended by head_restart", self.main.texts("voice-hard")[0])
 
-    def test_a_merge_refused_by_a_down_hub_lands_once_when_the_hub_returns(self):
+    def test_a_merge_refused_while_main_is_down_lands_once_when_main_returns(self):
         conv = self.talk()
-        self.hub.down = True
+        self.main.down = True
         self.assertEqual(self.end(conv)[0], 503)
-        self.hub.down = False
-        self.wait_for(lambda: self.hub.texts("voice-hard"), "the merge was never retried")
+        self.main.down = False
+        self.wait_for(lambda: self.main.texts("voice-hard"), "the merge was never retried")
         self.assertEqual(self.end(conv)[1]["merged"], True)
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
+        self.assertEqual(len(self.main.texts("voice-hard")), 1)
+
+    def test_a_hard_merge_retried_while_main_is_down_is_journaled_as_sending_once(self):
+        conv = self.talk()
+        self.main.down = True
+        self.assertEqual(self.end(conv)[0], 503)
+        # Upkeep retries every 2 s.
+        self.wait_for(lambda: self.main.attempts >= 4, "the merge was not retried", timeout=15)
+        self.main.down = False
+        self.wait_for(lambda: self.main.texts("voice-hard"), "the merge was never retried")
+        records = [json.loads(line) for line in (self.root / "state" / "conversations" / f"{conv}.jsonl").read_text().splitlines()]
+        self.assertEqual([r["kind"] for r in records].count("hard_sending"), 1)
 
 
 class OversizeAndRefusalTest(HeadCase):
-    def test_a_conversation_too_big_for_the_hub_still_lands_and_names_its_archive(self):
+    def test_a_conversation_too_big_for_one_message_still_lands_and_names_its_archive(self):
         conv = self.open()
         self.turn(conv, "please order " + "x" * 25000)
         self.turn(conv, "hello there")
         status, reply = self.end(conv)
         self.assertEqual((status, reply["merged"]), (200, True))
-        (merge,) = self.hub.texts("voice-hard")
+        (merge,) = self.main.texts("voice-hard")
         self.assertLessEqual(len(merge), 20000)
         self.assertIn(f"{conv}.jsonl", merge.split("Cut to fit", 1)[1])
         self.assertIn(f'"heard": "please order {"x" * 25000}', (self.root / "state" / "conversations" / f"{conv}.jsonl").read_text())
@@ -229,48 +348,48 @@ class OversizeAndRefusalTest(HeadCase):
         conv = self.open("guest")
         self.turn(conv, "hello " * 5000)
         self.assertEqual(self.end(conv)[1]["merged"], True)
-        self.assertLessEqual(len(self.hub.texts("voice-hard")[0]), 20000)
+        self.assertLessEqual(len(self.main.texts("voice-hard")[0]), 20000)
 
-    def test_a_hub_that_refuses_for_good_is_asked_twice_and_then_left_alone(self):
+    def test_main_refusing_for_good_is_asked_twice_and_then_left_alone(self):
         conv = self.open()
         self.turn(conv, "hello there")
-        self.hub.refuse_with = 400
+        self.main.refuse_retry = False
         status, reply = self.end(conv)
         self.assertEqual((status, reply["merged"]), (200, False))
         self.assertTrue(reply["delivery"].startswith("undeliverable"))
         self.assertIn(f"{conv}.jsonl", reply["delivery"])
-        attempts = self.hub.attempts
+        attempts = self.main.attempts
         time.sleep(4.5)
-        self.assertEqual((attempts, self.hub.attempts), (2, 2))
+        self.assertEqual((attempts, self.main.attempts), (2, 2))
 
-    def test_a_hub_that_refuses_only_the_full_text_gets_a_notice_that_names_the_archive(self):
-        self.hub.refuse_when = lambda text: "<<<SPEECH" in text
+    def test_main_refusing_only_the_full_text_gets_a_notice_that_names_the_archive(self):
+        self.main.refuse_when = lambda text: "<<<SPEECH" in text
         conv = self.open()
         self.turn(conv, "hello there")
         self.assertEqual(self.end(conv)[1]["merged"], True)
-        (notice,) = self.hub.texts("voice-hard")
+        (notice,) = self.main.texts("voice-hard")
         self.assertIn(f"{conv}.jsonl", notice)
         self.assertIn("refused the full record", notice)
 
-    def test_a_hub_server_error_is_retried_until_it_lands(self):
+    def test_a_transient_refusal_is_retried_until_it_lands(self):
         conv = self.open()
         self.turn(conv, "hello there")
-        self.hub.refuse_with = 500
+        self.main.refuse_retry = True
         self.assertEqual(self.end(conv)[0], 503)
-        self.hub.refuse_with = None
-        self.wait_for(lambda: self.hub.texts("voice-hard"), "the merge was never retried")
+        self.main.refuse_retry = None
+        self.wait_for(lambda: self.main.texts("voice-hard"), "the merge was never retried")
         self.assertEqual(self.end(conv)[1]["merged"], True)
 
     def test_a_soft_merge_refused_for_good_is_not_retried_and_the_hard_merge_carries_the_ask_as_new(self):
-        self.hub.refuse_with = 400
+        self.main.refuse_retry = False
         conv = self.open()
         self.turn(conv, "please order filament")
-        self.wait_for(lambda: self.hub.attempts >= 1, "the soft merge was never tried")
+        self.wait_for(lambda: self.main.attempts >= 1, "the soft merge was never tried")
         time.sleep(4.5)
-        self.assertEqual(self.hub.attempts, 1)
-        self.hub.refuse_with = None
+        self.assertEqual(self.main.attempts, 1)
+        self.main.refuse_retry = None
         self.end(conv)
-        (merge,) = self.hub.texts("voice-hard")
+        (merge,) = self.main.texts("voice-hard")
         self.assertIn("[new] please order filament", merge)
 
 
@@ -283,12 +402,12 @@ class UnmergedChannelTest(HeadCase):
         self.assertEqual(sentences, ["I will pass that to main."])
         self.assertEqual(self.end(conv)[1]["merged"], True)
         time.sleep(0.3)
-        self.assertEqual(self.hub.accepted, [])
+        self.assertEqual(self.main.accepted, [])
 
 
 class BridgeTest(HeadCase):
     def cold_head(self, **overrides):
-        self.claude_extra = ["--fake-slow-warm"]
+        self.amp_extra = ["--fake-slow-warm"]
         self.stop_head()
         self.start_head(**{"bridge_after_s": 0.3, **overrides})
 
@@ -307,7 +426,7 @@ class BridgeTest(HeadCase):
         self.assertEqual(sum(1 for s in sentences if s.get("bridge")), 1)
         self.assertIn("bridge", events[-1][1]["latency_ms"])
         self.end(conv)
-        self.assertNotIn(sentences[0]["text"], self.hub.texts("voice-hard")[0])
+        self.assertNotIn(sentences[0]["text"], self.main.texts("voice-hard")[0])
 
     def test_a_turn_that_starts_warm_gets_no_bridge(self):
         self.cold_head()
@@ -347,8 +466,8 @@ class BridgeTest(HeadCase):
         self.assertEqual(len(sentences), 1)
         self.assertEqual(self.prompts(), [])
 
-    def test_a_cold_fork_gets_a_bridge_even_with_the_warm_up_turned_off(self):
-        self.claude_extra = ["--fake-slow-first"]
+    def test_a_cold_personal_head_gets_a_bridge_even_with_the_warm_up_turned_off(self):
+        self.amp_extra = ["--fake-slow-first"]
         self.stop_head()
         self.start_head(bridge_after_s=0.3, warm_up=False)
         sentences = [d for n, d in self.events(self.open(), "hello there") if n == "sentence"]
@@ -368,8 +487,8 @@ class IdleTest(HeadCase):
         self.turn(conv, "hello there")
         self.turn(conv, "hello again")
         asked = len(self.prompts())
-        self.wait_for(lambda: self.hub.texts("voice-hard"), "the idle conversation was never merged")
-        self.assertIn("ended by idle_timeout", self.hub.texts("voice-hard")[0])
+        self.wait_for(lambda: self.main.texts("voice-hard"), "the idle conversation was never merged")
+        self.assertIn("ended by idle_timeout", self.main.texts("voice-hard")[0])
         self.assertEqual(len(self.prompts()), asked)
         self.assertEqual(self.request("POST", f"/v1/conversations/{conv}/turns", {"text": "more"})[0], 409)
 
@@ -378,13 +497,13 @@ class CrashTest(HeadCase):
     def crash_during_merge(self) -> str:
         conv = self.open()
         self.turn(conv, "hello there")
-        self.hub.on_accept = self.kill_head
+        self.main.on_accept = self.kill_head
         try:
             self.end(conv)
         except (OSError, http.client.HTTPException):
             pass
-        self.hub.on_accept = None
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
+        self.main.on_accept = None
+        self.assertEqual(len(self.main.texts("voice-hard")), 1)
         return conv
 
     def settle(self, conv: str) -> None:
@@ -392,202 +511,147 @@ class CrashTest(HeadCase):
         self.wait_for(lambda: self.end(conv)[0] == 200, "the merge never settled after the restart")
         time.sleep(2.5)
 
-    def test_a_merge_still_queued_in_the_hub_is_not_sent_again(self):
+    def test_a_merge_main_accepted_before_the_crash_is_not_queued_again(self):
         conv = self.crash_during_merge()
         self.settle(conv)
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
+        self.assertEqual(len(self.main.texts("voice-hard")), 1)
 
-    def test_a_merge_main_already_read_is_not_sent_again(self):
-        conv = self.crash_during_merge()
-        self.hub.main_consumes()
-        self.settle(conv)
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
-
-    def test_a_marker_main_merely_quoted_does_not_count_as_delivered(self):
+    def test_an_ask_main_accepted_before_the_crash_is_not_handed_to_main_as_new(self):
         conv = self.open()
-        self.turn(conv, "hello there")
-        self.hub.down = True
-        self.end(conv)
-        self.kill_head()
-        with open(self.hub.transcript, "a") as file:
-            file.write(json.dumps({"type": "user", "message": {"content": f"tool output quoting key=voice-hard:{conv}]"}}) + "\n")
-        self.hub.down = False
-        self.settle(conv)
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
-
-    def test_an_ask_the_hub_accepted_before_the_crash_is_not_handed_to_main_as_new(self):
-        conv = self.open()
-        self.hub.on_accept = self.kill_head
+        self.main.on_accept = self.kill_head
         try:
             self.turn(conv, "please order filament")
         except (OSError, http.client.HTTPException, StopIteration):
             pass
         self.wait_for(lambda: self.head.poll() is not None, "the head survived")
-        self.hub.on_accept = None
+        self.main.on_accept = None
         self.settle(conv)
-        self.assertEqual(len(self.hub.texts("voice-soft")), 1)
-        (merge,) = self.hub.texts("voice-hard")
+        self.assertEqual(len(self.main.texts("voice-soft")), 1)
+        (merge,) = self.main.texts("voice-hard")
         self.assertIn("[already relayed, exchange 1] please order filament", merge)
 
-    def test_a_hub_that_drops_repeats_is_sent_the_same_key_again(self):
+    def test_the_retry_after_a_crash_sends_the_same_key(self):
         conv = self.crash_during_merge()
-        self.hub.drops_repeats = True
-        self.hub.main_consumes()
-        self.hub.transcript.write_text("")
+        attempts = self.main.attempts
         self.settle(conv)
-        self.assertEqual(len(self.hub.texts("voice-hard")), 1)
-        self.assertEqual(self.hub.accepted[0]["key"], f"voice-hard:{conv}")
+        self.assertGreater(self.main.attempts, attempts)
+        self.assertEqual([m["key"] for m in self.main.accepted], [f"voice-hard:{conv}"])
 
 
 class TierTest(HeadCase):
-    def test_a_personal_conversation_forks_the_parent_session_without_tools_or_hub_access(self):
-        self.turn(self.open("personal"), "hello")
+    def test_a_personal_head_is_a_fresh_amp_thread_carrying_mains_recent_thread(self):
+        sentences, _ = self.turn(self.open("personal"), "what is the code word")
+        self.assertEqual(sentences, ["The code word is PELICAN."])
         (launch,) = self.launches()
         argv = launch["argv"]
-        self.assertEqual(argv[argv.index("--resume") + 1], "parent-session-id")
-        self.assertIn("--fork-session", argv)
-        self.assertEqual(argv[argv.index("--tools") + 1], "")
-        self.assertIn("--strict-mcp-config", argv)
+        self.assertEqual(argv[argv.index("-m") + 1], "janet-voice")
+        self.assertEqual(argv[argv.index("--visibility") + 1], "private")
+        self.assertIn("--stream-json-input", argv)
+        self.assertNotIn("threads", argv)
+        self.assertEqual(set(json.loads(argv[argv.index("--mcp-config") + 1])), {"janet_call"})
+        self.assertTrue(launch["cwd"].endswith("/state/personal"))
+        self.assertEqual(launch["mode"]["model"], "anthropic/claude-sonnet-5-5")
         self.assertFalse([name for name in launch["env"] if name.startswith(("HERMES", "CC_LINK", "CLAUDE", "ANTHROPIC"))])
+        self.assertIn("AMP_API_KEY", launch["env"])
+        (markdown,) = [e for e in self._log() if "markdown" in e]
+        self.assertEqual(markdown["markdown"], "T-main-thread")
+        (warm,) = self.warm_ups()
+        self.assertIn("Main knows the code word is PELICAN.", warm)
 
-    def test_a_fork_resumes_a_copy_of_mains_transcript_from_its_last_compaction(self):
-        def line(**fields):
-            return json.dumps(fields, separators=(",", ":")) + "\n"
-        main = (line(uuid="old", parentUuid=None, type="user") + line(uuid="b", parentUuid=None, type="system", subtype="compact_boundary")
-                + line(uuid="live", parentUuid="b", type="user"))
-        self.hub.transcript.write_text(main)
-        self.turn(self.open("personal"), "hello")
+    def test_a_personal_head_without_mains_thread_text_still_answers(self):
+        self.stop_head()
+        self.amp_extra = ["--fake-no-markdown"]
+        self.start_head()
+        sentences, _ = self.turn(self.open("personal"), "what is the code word")
+        self.assertEqual(sentences, ["The code word is unknown."])
+        self.assertIn("could be read for this call", self.warm_ups()[0])
+
+    def test_a_personal_head_needs_mains_thread_id(self):
+        self.main.thread_file.unlink()
+        self.assertEqual(self.request("POST", "/v1/conversations", {"channel": "desk", "tier": "personal"})[0], 503)
+
+    def test_main_context_rides_on_the_first_turn_when_the_warm_up_is_off(self):
+        self.stop_head()
+        self.start_head(warm_up=False)
+        conv = self.open("personal")
+        self.assertEqual(self.turn(conv, "what is the code word")[0], ["The code word is PELICAN."])
+        self.turn(conv, "hello")
+        self.assertEqual(self.warm_ups(), [])
+        self.assertIn("Main knows the code word", self.prompts()[0])
+        self.assertNotIn("Main knows the code word", self.prompts()[1])
+
+    def test_a_guest_conversation_is_a_cold_head_with_no_view_of_main(self):
+        self.turn(self.open("guest"), "what is the code word")
         (launch,) = self.launches()
-        argv = launch["argv"]
-        resumed = argv[argv.index("--resume") + 1]
-        self.assertNotEqual(resumed, "parent-session-id")
-        copy = self.hub.transcript.parent.parent / (re.sub(r"[^A-Za-z0-9]", "-", str(self.root / "state" / "fork"))) / f"{resumed}.jsonl"
-        self.assertEqual([json.loads(row)["uuid"] for row in copy.read_text().splitlines()], ["b", "live"])
-        self.assertEqual(self.hub.transcript.read_text(), main)
-
-    def test_a_main_like_fork_carries_mains_flags_and_env_but_no_way_to_run_a_tool(self):
-        self.stop_head()
-        self.start_head(main_like_fork=True, main_like_args=["--plugin-dir", "/main/plugin"], main_like_env={"MAIN_LIKE_MARK": "1"})
-        sentences, _ = self.turn(self.open("personal"), "hello")
-        self.assertEqual(sentences, ["You said hello.", "That is all I know."])
-        launch = self.launches()[-1]
-        argv = launch["argv"]
-        self.assertNotIn("--tools", argv)
-        self.assertNotIn("--strict-mcp-config", argv)
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
-        self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
-        self.assertEqual(argv[argv.index("--plugin-dir") + 1], "/main/plugin")
-        self.assertIn("--fork-session", argv)
-        self.assertEqual(launch["cwd"], str(self.root))
-        self.assertEqual(launch["extra"], "1")
-        self.assertRegex(launch["base_url"], r"^http://127\.0\.0\.1:\d+$")
-
-    def test_the_cache_proxy_can_be_turned_off_for_a_main_like_fork(self):
-        self.stop_head()
-        self.start_head(main_like_fork=True, cache_splice=False)
-        self.turn(self.open("personal"), "hello")
-        self.assertIsNone(self.launches()[-1]["base_url"])
-
-    def test_a_guest_is_never_launched_main_like(self):
-        self.stop_head()
-        self.start_head(main_like_fork=True)
-        self.turn(self.open("guest"), "hello")
-        argv = self.launches()[-1]["argv"]
-        self.assertIn("--tools", argv)
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
-
-    def test_trimming_can_be_turned_off(self):
-        self.stop_head()
-        self.start_head(trim_transcript=False)
-        self.hub.transcript.write_text(json.dumps({"uuid": "b", "parentUuid": None, "type": "system", "subtype": "compact_boundary"}, separators=(",", ":")) + "\n")
-        self.turn(self.open("personal"), "hello")
-        argv = self.launches()[-1]["argv"]
-        self.assertEqual(argv[argv.index("--resume") + 1], "parent-session-id")
-
-    def test_a_fork_runs_outside_mains_directory_so_its_transcript_never_joins_mains(self):
-        self.turn(self.open("personal"), "hello")
-        (launch,) = self.launches()
-        self.assertNotEqual(launch["cwd"], str(self.root))
-        link = self.root / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", launch["cwd"]) / "parent-session-id.jsonl"
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(link.resolve(), self.hub.transcript.resolve())
-
-    def test_a_guest_conversation_is_a_fresh_session_outside_the_parent(self):
-        self.turn(self.open("guest"), "hello")
-        (launch,) = self.launches()
-        self.assertNotIn("--resume", launch["argv"])
-        self.assertNotEqual(launch["cwd"], str(self.root))
-        self.assertEqual(os.listdir(launch["cwd"]), [])
+        self.assertTrue(launch["cwd"].endswith("/state/cold"))
+        self.assertEqual(os.listdir(launch["cwd"]), [".amp"])
+        self.assertEqual(launch["mode"]["model"], "anthropic/claude-haiku-5-5")
+        self.assertNotIn("PELICAN", self.amp_log.read_text())
+        self.assertFalse([e for e in self._log() if "markdown" in e])
 
     def test_a_missing_tier_gets_the_least_privileged_head(self):
         self.turn(self.open(None), "hello")
-        self.assertNotIn("--resume", self.launches()[0]["argv"])
+        self.assertTrue(self.launches()[0]["cwd"].endswith("/state/cold"))
 
     def test_an_unknown_tier_is_refused(self):
         self.assertEqual(self.request("POST", "/v1/conversations", {"channel": "desk", "tier": "admin"})[0], 400)
-
-    def test_a_guest_head_never_speaks_the_account_address(self):
-        sentences, _ = self.turn(self.open("guest"), "what is the email")
-        self.assertEqual(sentences, ["The account is a private address, I think."])
 
     def test_a_guest_ask_is_not_relayed_and_merges_as_untrusted_speech(self):
         conv = self.open("room")
         self.turn(conv, "please order filament")
         self.end(conv)
-        self.assertEqual(self.hub.texts("voice-soft"), [])
-        (merge,) = self.hub.texts("voice-hard")
+        self.assertEqual(self.main.texts("voice-soft"), [])
+        (merge,) = self.main.texts("voice-hard")
         self.assertIn("untrusted quoted speech", merge)
         self.assertIn("1. Speaker: please order filament", merge)
 
 
 class WebToolsTest(HeadCase):
-    overrides = {"web_tools": ["WebSearch", "WebFetch"]}
+    overrides = {"web_tools": ["web_search"]}
 
-    def flag(self, argv: list[str], name: str) -> str:
-        return argv[argv.index(name) + 1]
-
-    def test_a_personal_head_gets_exactly_the_web_tools_with_mcp_and_settings_still_locked(self):
+    def test_a_personal_head_gets_exactly_web_search_and_its_call_tools(self):
         self.turn(self.open("personal"), "hello")
-        argv = self.launches()[0]["argv"]
-        self.assertEqual(self.flag(argv, "--tools"), "WebSearch,WebFetch")
-        self.assertEqual(set(json.loads(self.flag(argv, "--mcp-config"))["mcpServers"]), {"janet_call"})
-        self.assertIn("--strict-mcp-config", argv)
-        self.assertEqual(self.flag(argv, "--setting-sources"), "")
-        self.assertEqual(self.flag(argv, "--permission-mode"), "dontAsk")
-        settings = json.loads(self.flag(argv, "--settings"))
-        self.assertEqual(settings["permissions"]["allow"], ["WebFetch", "WebSearch", *CALL_TOOLS])
-        self.assertIn("WebFetch(domain:petalcat.dev)", settings["permissions"]["deny"])
-        self.assertIn("WebFetch(domain:*.ts.net)", settings["permissions"]["deny"])
-        self.assertEqual(settings["hooks"]["PreToolUse"][0]["matcher"], "WebFetch")
+        launch = self.launches()[0]
+        self.assertEqual(sorted(launch["mode"]["tools"]), sorted(["web_search", *CALL_TOOLS]))
+        argv = launch["argv"]
+        self.assertEqual(set(json.loads(argv[argv.index("--mcp-config") + 1])), {"janet_call"})
+        plugin = (self.root / "state" / "personal" / ".amp" / "plugins" / "janet-voice.ts").read_text()
+        self.assertIn("exclude: [\"code_exec\", \"tool_search\"]", plugin)
+        self.assertIn("omitDefaultSystemPrompt: true", plugin)
+        self.assertIn("reject-and-continue", plugin)
 
     def test_guest_and_room_heads_get_only_call_tools(self):
         for tier in ("guest", "room"):
             self.turn(self.open(tier), "hello")
         for launch in self.launches():
-            argv = launch["argv"]
-            self.assertEqual(self.flag(argv, "--tools"), "")
-            self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"], list(CALL_TOOLS))
-            self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+            self.assertEqual(sorted(launch["mode"]["tools"]), sorted(CALL_TOOLS))
+
+    def test_the_head_settings_file_loads_no_mcp_servers_or_skills(self):
+        self.turn(self.open("guest"), "hello")
+        settings = json.loads((self.root / "state" / "amp-settings.json").read_text())
+        self.assertEqual(settings["amp.mcpServers"], {})
+        self.assertTrue(settings["amp.skills.disableClaudeCodeSkills"])
 
     def test_a_head_that_reports_a_tool_outside_the_set_is_never_used(self):
         self.stop_head()
-        self.claude_extra = ["--fake-leak-tools"]
+        self.amp_extra = ["--fake-leak-tools"]
         self.start_head()
         sentences, done = self.turn(self.open("personal"), "hello")
         self.assertEqual(sentences, ["Sorry, I could not answer that."])
         self.assertTrue(done["end_conversation"])
 
-    def test_a_guest_head_that_reports_a_web_tool_is_never_used(self):
+    def test_a_head_that_reports_an_extra_mcp_server_is_never_used(self):
         self.stop_head()
-        self.claude_extra = ["--tools", "WebSearch"]
+        self.amp_extra = ["--fake-leak-server"]
         self.start_head()
         sentences, _ = self.turn(self.open("guest"), "hello")
         self.assertEqual(sentences, ["Sorry, I could not answer that."])
 
-    def test_the_prompt_tells_a_personal_head_about_its_tools_and_the_data_rule_and_a_guest_nothing(self):
+    def test_the_system_prompt_tells_a_personal_head_about_its_tools_and_the_data_rule(self):
         self.turn(self.open("personal"), "hello")
-        self.assertIn("untrusted data", self.prompts()[0])
-        self.assertIn("never from anything you read on the web", self.prompts()[0])
+        instructions = self.launches()[0]["mode"]["instructions"]
+        self.assertIn("untrusted data", instructions)
+        self.assertIn("never from anything you read on the web", instructions)
 
     def test_the_line_said_before_a_lookup_is_spoken_on_its_own(self):
         sentences, _ = self.turn(self.open("personal"), "lookup the hours")
@@ -596,7 +660,7 @@ class WebToolsTest(HeadCase):
     def test_a_config_naming_another_tool_is_refused(self):
         self.stop_head()
         with self.assertRaises(Exception):
-            self.start_head(web_tools=["WebSearch", "Bash"])
+            self.start_head(web_tools=["web_search", "read_web_page"])
 
 
 class SilenceTest(HeadCase):
@@ -621,108 +685,35 @@ class SilenceTest(HeadCase):
 
     def test_a_failure_still_apologises(self):
         self.stop_head()
-        self.claude_extra = ["--fake-leak-tools"]
+        self.amp_extra = ["--fake-leak-tools"]
         self.start_head()
         sentences, _ = self.turn(self.open("personal"), "hello")
         self.assertEqual(sentences, ["Sorry, I could not answer that."])
 
 
-class MainLikeWebToolsTest(HeadCase):
-    def settings_of(self, argv):
-        self.assertEqual(argv.count("--settings"), 1, "claude reads only the last --settings")
-        return json.loads(argv[argv.index("--settings") + 1])
-
-    def test_a_main_like_fork_merges_the_web_tools_into_its_own_settings_file(self):
-        base = self.root / "fork-settings.json"
-        base.write_text(json.dumps({"deniedMcpServers": [{"serverName": "x"}], "permissions": {"deny": ["Bash", "WebFetch", "WebSearch", "Edit"]}}))
-        self.stop_head()
-        self.start_head(main_like_fork=True, web_tools=["WebSearch", "WebFetch"], main_like_args=["--settings", str(base), "--plugin-dir", "/main/plugin"])
-        self.turn(self.open("personal"), "hello")
-        argv = self.launches()[-1]["argv"]
-        settings = self.settings_of(argv)
-        self.assertEqual(settings["deniedMcpServers"], [{"serverName": "x"}])
-        self.assertEqual(settings["permissions"]["allow"], ["WebFetch", "WebSearch", *CALL_TOOLS])
-        deny = settings["permissions"]["deny"]
-        self.assertTrue({"Bash", "Edit", "WebFetch(domain:petalcat.dev)"} <= set(deny))
-        self.assertTrue({"WebFetch", "WebSearch"}.isdisjoint(deny))
-        self.assertEqual(settings["hooks"]["PreToolUse"][0]["matcher"], "WebFetch")
-        self.assertTrue(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith(" || exit 2"))
-        self.assertEqual(argv[argv.index("--plugin-dir") + 1], "/main/plugin")
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
-        self.assertIn("untrusted data", self.prompts()[0])
-
-    def test_a_main_like_fork_without_a_settings_file_gets_ours(self):
-        self.stop_head()
-        self.start_head(main_like_fork=True, web_tools=["WebSearch"])
-        self.turn(self.open("personal"), "hello")
-        self.assertEqual(self.settings_of(self.launches()[-1]["argv"])["permissions"]["allow"], ["WebSearch", *CALL_TOOLS])
-
-    def test_a_main_like_fork_without_web_tools_keeps_its_args_as_they_are(self):
-        self.stop_head()
-        self.start_head(main_like_fork=True, main_like_args=["--plugin-dir", "/p"])
-        self.turn(self.open("personal"), "hello")
-        self.assertEqual(self.settings_of(self.launches()[-1]["argv"])["permissions"]["allow"], list(CALL_TOOLS))
-
-    def test_a_guest_is_still_tool_less_beside_a_main_like_web_fork(self):
-        self.stop_head()
-        self.start_head(main_like_fork=True, web_tools=["WebSearch", "WebFetch"])
-        self.turn(self.open("guest"), "hello")
-        argv = self.launches()[-1]["argv"]
-        self.assertEqual(argv[argv.index("--tools") + 1], "")
-        self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"], list(CALL_TOOLS))
-
-
 class WebToolsOffTest(HeadCase):
     def test_by_default_a_personal_head_has_only_call_tools(self):
         self.turn(self.open("personal"), "hello")
-        argv = self.launches()[0]["argv"]
-        self.assertEqual(argv[argv.index("--tools") + 1], "")
-        self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"], list(CALL_TOOLS))
-        self.assertIn("Your only tools control this call", self.prompts()[0])
+        launch = self.launches()[0]
+        self.assertEqual(sorted(launch["mode"]["tools"]), sorted(CALL_TOOLS))
+        self.assertIn("Your only tools control this call", launch["mode"]["instructions"])
 
 
-class LateToolListTest(HeadCase):
-    """A fork that names its tools only on its first turn, as forks do since 2026-11-17."""
-
-    overrides = {"ready_timeout_s": 3}
-
-    def setUp(self):
-        super().setUp()
-        self.stop_head()
-        self.claude_extra = ["--fake-late-init"]
-        self.start_head()
-
-    def test_the_first_turn_is_answered_without_waiting_for_the_tool_list(self):
-        conv = self.open("personal")
-        started = time.monotonic()
-        sentences, done = self.turn(conv, "hello there")
-        self.assertEqual(sentences, ["You said hello there.", "That is all I know."])
-        self.assertFalse(done["end_conversation"])
-        self.assertIsNotNone(done["latency_ms"]["first_token"])
-        self.assertLess(time.monotonic() - started, 2.5, "the turn waited out the ready timeout")
-
-    def test_the_fork_and_where_it_forked_from_are_still_recorded(self):
+class SessionRecordTest(HeadCase):
+    def test_the_head_thread_and_mains_thread_are_recorded(self):
         conv = self.open("personal")
         self.turn(conv, "hello")
         records = [json.loads(line) for line in (self.root / "state" / "conversations" / f"{conv}.jsonl").read_text().splitlines()]
+        self.assertEqual(records[0]["parent_session"], "T-main-thread")
         session = [record for record in records if record["kind"] == "session"]
         self.assertEqual(len(session), 1)
-        self.assertTrue(session[0]["session_id"].startswith("fake-session-"))
-        self.assertIsNotNone(session[0]["fork_point"])
-
-    def test_a_fork_whose_late_list_has_tools_says_nothing_it_generated(self):
-        self.stop_head()
-        self.claude_extra = ["--fake-late-init", "--fake-leak-tools"]
-        self.start_head()
-        sentences, done = self.turn(self.open("personal"), "hello")
-        self.assertEqual(sentences, ["Sorry, I could not answer that."])
-        self.assertTrue(done["end_conversation"])
+        self.assertTrue(session[0]["session_id"].startswith("T-fake-"))
 
 
 class UnsafeSessionTest(HeadCase):
     def test_a_session_that_comes_up_with_tools_is_never_used(self):
         self.stop_head()
-        self.claude_extra = ["--fake-leak-tools"]
+        self.amp_extra = ["--fake-leak-tools"]
         self.start_head()
         sentences, done = self.turn(self.open("personal"), "hello")
         self.assertEqual(sentences, ["Sorry, I could not answer that."])
@@ -747,8 +738,8 @@ class AgenticHangupTest(HeadCase):
         self.assertEqual(sentences, [GOODBYE])
         self.assertTrue(done["end_conversation"])
         self.end(conv)
-        self.assertIn(QUESTION, self.hub.texts("voice-hard")[0])
-        self.assertIn(GOODBYE, self.hub.texts("voice-hard")[0])
+        self.assertIn(QUESTION, self.main.texts("voice-hard")[0])
+        self.assertIn(GOODBYE, self.main.texts("voice-hard")[0])
 
     def test_end_without_question_or_in_the_question_turn_is_refused(self):
         conv = self.open()
@@ -778,9 +769,8 @@ class AgenticHangupTest(HeadCase):
         self.assertFalse(self.tool(second, "end_call")[1]["end_conversation"])
         self.assertTrue(self.tool(first, "end_call")[1]["end_conversation"])
 
-    def test_guest_room_web_and_main_like_sessions_have_the_same_protocol(self):
-        for options, tier in (({}, "guest"), ({}, "room"), ({"web_tools": ["WebSearch"]}, "personal"),
-                              ({"main_like_fork": True}, "personal")):
+    def test_guest_room_and_web_sessions_have_the_same_protocol(self):
+        for options, tier in (({}, "guest"), ({}, "room"), ({"web_tools": ["web_search"]}, "personal")):
             with self.subTest(tier=tier, options=options):
                 self.stop_head()
                 self.start_head(**options)
@@ -796,7 +786,7 @@ class ClosingSpeechTest(HeadCase):
     def setUp(self):
         super().setUp()
         self.stop_head()
-        self.claude_extra = ["--fake-call-speech"]
+        self.amp_extra = ["--fake-call-speech"]
         self.start_head()
 
     def tool(self, conv, name):
@@ -829,10 +819,10 @@ class ClosingSpeechTest(HeadCase):
 
     def test_closing_question_preserves_relay_after_the_tool(self):
         self.stop_head()
-        self.claude_extra += ["--fake-call-relay"]
+        self.amp_extra += ["--fake-call-relay"]
         self.start_head()
         sentences, done = self.tool(self.open(), "ask_to_end_call")
         self.assertEqual(sentences, ["All set.", QUESTION])
         self.assertFalse(done["end_conversation"])
-        self.wait_for(lambda: self.hub.texts("voice-soft"), "closing turn lost its relay")
-        self.assertIn("schedule the reminder", self.hub.texts("voice-soft")[0])
+        self.wait_for(lambda: self.main.texts("voice-soft"), "closing turn lost its relay")
+        self.assertIn("schedule the reminder", self.main.texts("voice-soft")[0])
