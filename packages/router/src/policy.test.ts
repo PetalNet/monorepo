@@ -150,7 +150,7 @@ it("sends and hashes captured task-file contents and rejects excessive depth bef
 	expect(reordered.stderr).toContain("nesting limit");
 });
 
-it("refuses a scanned brief and records the notification before any builder starts", async () => {
+it("refuses a scanned brief before any builder starts and without injecting", async () => {
 	const dir = await mkdtemp(path.join(tmpdir(), "route-refusal-"));
 
 	dirs.push(dir);
@@ -170,15 +170,49 @@ it("refuses a scanned brief and records the notification before any builder star
 
 	expect(result.status).toBe(3);
 	expect(result.stdout).toContain("class raised to sensitive");
-	expect(result.stdout).toContain("launch refused; inject=queued");
+	expect(result.stdout).toContain("launch refused");
+	expect(result.stdout).not.toContain("inject=");
 	expect(result.stderr).toContain("training opt-out");
-	const ledger = await readFile(path.join(dir, ".local/state/router/ledger.jsonl"), "utf8");
+	const ledger = await readFile(path.join(dir, ".local/state/router/ledger.jsonl"), "utf8").catch(
+		() => "",
+	);
 
 	expect(ledger).not.toContain("example-secret");
 
-	expect(JSON.parse(ledger)).toMatchObject({
-		event: "inject",
-		exitCode: 0,
-		status: "launch refused",
+	expect(ledger).not.toContain('"event":"inject"');
+});
+
+async function routeIn(args: string[]) {
+	const dir = await mkdtemp(path.join(tmpdir(), "route-noinject-"));
+
+	dirs.push(dir);
+	const entry = fileURLToPath(new URL("route.ts", import.meta.url));
+	const result = spawnSync(process.execPath, [entry, ...args], {
+		encoding: "utf8",
+		env: { ...process.env, HOME: dir, ROUTE_DEPTH: "0" },
 	});
+	const ledger = await readFile(path.join(dir, ".local/state/router/ledger.jsonl"), "utf8").catch(
+		() => "",
+	);
+
+	return { result, ledger };
+}
+
+it("does not inject the synchronous Claude handoff", async () => {
+	const { result, ledger } = await routeIn(["run", "claude-opus-5-5-high", "--allow-claude", "do the thing"]);
+
+	expect(result.status).toBe(5);
+	expect(result.stdout).toContain("Claude handoff:");
+	expect(result.stdout).not.toContain("inject=");
+	expect(ledger).toContain('"event":"handoff"');
+	expect(ledger).not.toContain('"event":"inject"');
+});
+
+it("does not inject a usage failure that happens before any run starts", async () => {
+	const { result, ledger } = await routeIn(["run"]);
+
+	expect(result.status).toBe(2);
+	expect(result.stdout).toMatch(/run [0-9a-f-]+: launch failed\n/u);
+	expect(result.stdout).not.toContain("inject=");
+	expect(ledger).not.toContain('"event":"inject"');
 });

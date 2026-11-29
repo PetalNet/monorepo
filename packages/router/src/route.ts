@@ -38,6 +38,9 @@ async function launch(argv: string[]): Promise<number> {
 				);
 	const notice = { runId, dir, cwd, injectPath };
 	let acceptanceRef: string | null = null;
+	// Only a run that reached run() can finish asynchronously; every earlier outcome is
+	// already visible to the caller on stdout/stderr, so injecting it only wakes the session.
+	let launched = false;
 
 	const report = (line: string) => process.stdout.write(`${redact(line)}\n`);
 	const reject = async (code: number, reason: string) => {
@@ -49,6 +52,12 @@ async function launch(argv: string[]): Promise<number> {
 				: code === 3 || code === 4
 					? "launch refused"
 					: "launch failed";
+		if (!launched) {
+			report(`run ${runId}: ${status}`);
+
+			return code;
+		}
+
 		const injection = await notify({ ...notice, code, status, details: reason, acceptanceRef });
 
 		report(`run ${runId}: ${status}; inject=${injection === 0 ? "queued" : "failed"}`);
@@ -170,16 +179,6 @@ Read the active goal and checks with promise acceptance ${String(promiseId)}.`
 
 			report(details);
 
-			const injection = await notify({
-				...notice,
-				code: 5,
-				status: "manual handoff",
-				details,
-				acceptanceRef,
-			});
-
-			report(`run ${runId}: inject=${injection === 0 ? "queued" : "failed"}`);
-
 			return 5;
 		}
 
@@ -196,6 +195,8 @@ Read the active goal and checks with promise acceptance ${String(promiseId)}.`
 		try {
 			const config = sourceConfigFromEnv();
 			const deps = defaultSourceDeps();
+			launched = true;
+
 			const result = await run({
 				...notice,
 				target,
