@@ -7,6 +7,7 @@ The shared **paper-and-ink** design-system reference, served at
 themed, pixel-parity ProseMark editor/read demo.
 
 ## Layout
+
 - `site/index.html` — the whole page (inline CSS + JS, self-hosted Geist fonts).
 - `site/vendor/prosemark.bundle.js` — the ProseMark editor bundle.
 - `site/fonts/` — self-hosted Geist / Geist Mono woff2 (no CDN; mirrors the `fontless` plugin).
@@ -15,6 +16,7 @@ themed, pixel-parity ProseMark editor/read demo.
 - `test.mjs` — Playwright QA harness.
 
 ## Accessibility
+
 Sizing uses relative units (rem/em/ch) so text and spacing honor the user's
 browser font-size. Intentional px exceptions: 1px/2px hairline borders &
 outlines, `@media` breakpoints, pill radii, and the ProseMark editor↔read
