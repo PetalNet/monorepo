@@ -54,7 +54,9 @@ tunnel)
 	(while sleep 120; do pull || true; done) &
 	refresher=$!
 	trap 'kill "$refresher" 2>/dev/null' EXIT
-	ssh -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -N -L "127.0.0.1:$port:127.0.0.1:$port" "$VAULT_HOST"
+	# Keepalives end a tunnel whose host went away, so its supervisor can start a new one.
+	ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+		-o ExitOnForwardFailure=yes -N -L "127.0.0.1:$port:127.0.0.1:$port" "$VAULT_HOST"
 	exit
 	;;
 research-run)
