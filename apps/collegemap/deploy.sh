@@ -21,6 +21,8 @@ curl -fsS "https://raw.githubusercontent.com/PetalNet/monorepo/$SHA/apps/college
 up() { COLLEGEMAP_REV=$1 docker compose -p collegemap --env-file runtime.env -f "$1/apps/collegemap/docker-compose.yml" -f compose.prod.yaml up -d --no-build; }
 
 backup="$B/local.db.$(date -u +%Y%m%dT%H%M%SZ)-pre-${SHA:0:7}"
+# A run that died after VACUUM INTO leaves this file behind, and VACUUM INTO refuses to overwrite it.
+docker exec collegemap-map-1 rm -f /data/pre-deploy.db
 docker exec collegemap-map-1 node -e 'const { createClient } = require("@libsql/client"); createClient({ url: "file:/data/local.db" }).execute("VACUUM INTO " + String.fromCharCode(39) + "/data/pre-deploy.db" + String.fromCharCode(39))'
 docker cp collegemap-map-1:/data/pre-deploy.db "$backup"
 docker exec collegemap-map-1 rm /data/pre-deploy.db

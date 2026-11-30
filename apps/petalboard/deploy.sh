@@ -18,6 +18,8 @@ curl -fsS "https://raw.githubusercontent.com/PetalNet/monorepo/$SHA/apps/petalbo
 up() { MONOREPO_SHA=$1 PETALBOARD_ENV_FILE="$R/runtime.env" docker compose -f "$R/$1/apps/petalboard/compose.yaml" up -d; }
 
 backup="$B/dev-$(date -u +%Y%m%dT%H%M%SZ)-pre-${SHA:0:7}.db"
+# A run that died after VACUUM INTO leaves this file behind, and VACUUM INTO refuses to overwrite it.
+docker exec petalboard-app rm -f /app/data/pre-deploy.db
 docker exec petalboard-app node -e 'const q = String.fromCharCode(39); new (require("node:sqlite").DatabaseSync)("/app/data/dev.db").exec("VACUUM INTO " + q + process.argv[1] + q)' /app/data/pre-deploy.db
 docker cp petalboard-app:/app/data/pre-deploy.db "$backup"
 docker exec petalboard-app rm /app/data/pre-deploy.db
@@ -33,7 +35,9 @@ for _ in $(seq 1 40); do
 	[ "$s" = healthy ] && break
 	sleep 5
 done
-[ "$s" = healthy ] && [ "$(docker inspect -f '{{.Config.Image}}' petalboard-app)" = "petalboard:$SHA" ]
+# Two commands, not an && list: set -e ignores a failure on the left of &&, which would skip the rollback.
+[ "$s" = healthy ]
+[ "$(docker inspect -f '{{.Config.Image}}' petalboard-app)" = "petalboard:$SHA" ]
 ln -sfn "$SHA" current
 trap - EXIT
 echo "deployed petalboard:$SHA (previous $OLD)"
