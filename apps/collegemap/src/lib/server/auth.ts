@@ -51,7 +51,7 @@ function base64(bytes: Buffer): string {
 	return bytes.toString("base64").replace(/=+$/, "");
 }
 
-export async function hashPassword(password: string): Promise<string> {
+async function hashPassword(password: string): Promise<string> {
 	const salt = randomBytes(16);
 	const hash = await argon2Async("argon2id", {
 		message: password,
@@ -109,10 +109,15 @@ export async function verifyPassword(user: User, password: string): Promise<bool
 		: await verifyLegacy(password, stored);
 
 	if (valid && !stored.startsWith(ARGON2_PREFIX)) {
-		await db
-			.update(users)
-			.set({ passwordHash: await hashPassword(password) })
-			.where(eq(users.id, user.id));
+		// A failed rehash must not fail a correct login; the next login tries again.
+		try {
+			await db
+				.update(users)
+				.set({ passwordHash: await hashPassword(password) })
+				.where(eq(users.id, user.id));
+		} catch (error) {
+			console.error("collegemap: password rehash failed", error);
+		}
 	}
 
 	return valid;
