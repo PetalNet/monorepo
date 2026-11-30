@@ -6,6 +6,7 @@
 // call, so the Authentik token never leaves it; Kuma is reached through an ssh port forward.
 
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 
 import { Kuma } from "./kuma.ts";
 import {
@@ -14,6 +15,8 @@ import {
 	managedHost,
 	parseSnapshot,
 	plan,
+	probeTargets,
+	type KumaMonitor,
 	type Config,
 	type Desired,
 } from "./plan.ts";
@@ -109,7 +112,10 @@ async function connect(tries: number): Promise<Kuma> {
 }
 
 function show(d: Desired) {
-	return `${d.name} <${d.host}> ${d.target.type === "docker" ? `container ${d.target.docker_container}` : d.target.url}`;
+	const where =
+		d.target.type === "docker" ? `container ${d.target.docker_container}` : d.target.url;
+
+	return `${d.name} <${d.host}> ${d.target.type === "push" ? `push from kuma-probe: ${where}` : where}`;
 }
 
 let kuma: Kuma | undefined;
@@ -155,22 +161,60 @@ try {
 		}
 
 		const k = kuma;
+		const token = () => randomBytes(24).toString("base64url");
+		// What Kuma holds once the steps below are done, for kuma-probe's target list.
+		const after = new Map<number | string, KumaMonitor & Record<string, unknown>>(
+			monitors.map((m) => [m.id, m]),
+		);
+		const creates = p.create.map((d, i) => {
+			const monitor = { ...created(d, dockerHost, token()), id: 0 };
+
+			after.set(`new-${String(i)}`, monitor);
+
+			return monitor;
+		});
+		const edits = p.update.map((u) => {
+			const monitor = {
+				...edited(k.monitors[u.id] ?? {}, u.desired, dockerHost, token()),
+				id: u.id,
+			};
+
+			after.set(u.id, monitor as KumaMonitor & Record<string, unknown>);
+
+			return monitor;
+		});
+
+		for (const id of p.resume) {
+			const m = after.get(id);
+
+			if (m) {
+				after.set(id, { ...m, active: true });
+			}
+		}
+
+		for (const { id } of p.pause) {
+			const m = after.get(id);
+
+			if (m) {
+				after.set(id, { ...m, active: false });
+			}
+		}
+
 		// One change at a time: Kuma starts each monitor as it saves it, and the lab box has 4 CPUs. Resume comes
 		// after edit, which leaves a paused monitor paused.
 		const steps = [
-			...p.create.map((d) => () => k.call("add", created(d, dockerHost))),
-			...p.update.map(
-				(u) => () =>
-					k.call("editMonitor", {
-						...edited(k.monitors[u.id] ?? {}, u.desired, dockerHost),
-						id: u.id,
-					}),
+			...creates.map(
+				({ id: _, ...monitor }) =>
+					() =>
+						k.call("add", monitor),
 			),
+			...edits.map((monitor) => () => k.call("editMonitor", monitor)),
 			...p.resume.map((id) => () => k.call("resumeMonitor", id)),
 			...p.pause.map((x) => () => k.call("pauseMonitor", x.id)),
 		];
 
 		await steps.reduce<Promise<unknown>>((done, step) => done.then(step), Promise.resolve());
+		writeProbeTargets(probeTargets([...after.values()]));
 		console.log("applied");
 	} else {
 		console.log("dry run; pass --apply to write");
@@ -178,4 +222,29 @@ try {
 } finally {
 	kuma?.close();
 	tunnel.kill();
+}
+
+// kuma-probe on the docker host reads this list every minute. It holds push tokens, so it is written 0600 and
+// travels on stdin, never in an argument.
+function writeProbeTargets(targets: ReturnType<typeof probeTargets>) {
+	const dir = "~/.config/kuma-probe";
+	const written = spawnSync(
+		"ssh",
+		[
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			"ConnectTimeout=10",
+			"--",
+			host,
+			`umask 077 && mkdir -p ${dir} && cat > ${dir}/targets.json.new && mv -f ${dir}/targets.json.new ${dir}/targets.json`,
+		],
+		{ input: `${JSON.stringify(targets, null, 1)}\n`, encoding: "utf8" },
+	);
+
+	if (written.status !== 0) {
+		throw new Error(`writing kuma-probe's targets failed (ssh exit ${String(written.status)})`);
+	}
+
+	console.log(`kuma-probe targets: ${String(targets.length)}`);
 }
