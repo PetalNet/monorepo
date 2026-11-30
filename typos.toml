@@ -48,6 +48,9 @@ mis = "mis"
 # Proper nouns + identifiers that look like typos but aren't.
 Hass = "Hass"
 hass = "hass"
+# Hex fragments in commit references and wasm-bindgen hashes (e.g. ba4f7c3 in apps/clarity).
+BA = "BA"
+ba = "ba"
 # svelte-effect-runtime's acronym, used across the console docs and briefs.
 # Svelte Effect Runtime (deliberate acronym, not a typo for SET).
 SER = "SER"
