@@ -189,8 +189,11 @@ export const lintConfig = {
 			},
 		},
 		{
-			files: ["apps/{petalboard,slide,tasks}/**", "apps/clarity/src/lib/clarity/**/*.ts"],
-			// Clarity, Slide, PetalBoard and Tasks predate the monorepo; their rewrites own the type-safety debt
+			files: [
+				"apps/{design-system,petalboard,slide,tasks}/**",
+				"apps/clarity/src/lib/clarity/**/*.ts",
+			],
+			// Clarity, the design system, Slide, PetalBoard and Tasks predate the monorepo; their rewrites own the type-safety debt
 			// and deprecated framework configuration.
 			rules: {
 				"typescript/no-base-to-string": "off",
@@ -207,8 +210,8 @@ export const lintConfig = {
 			},
 		},
 		{
-			files: ["apps/tasks/**"],
-			// Tasks is untyped JavaScript; ESLint already exempts these type-safety rules for it.
+			files: ["apps/{design-system,tasks}/**"],
+			// Tasks and the design system's QA script are untyped JavaScript; ESLint already exempts these type-safety rules for them.
 			rules: {
 				"typescript/no-confusing-void-expression": "off",
 				"typescript/no-unnecessary-type-conversion": "off",
@@ -233,6 +236,7 @@ export const lintConfig = {
 		"**/coverage/**",
 		"**/.turbo/**",
 		"apps/tasks/static/vendor/**",
+		"apps/design-system/site/vendor/**",
 		"apps/clarity/static/numbat/pkg/**",
 		"apps/relics/static/creatures/draco/**",
 	],

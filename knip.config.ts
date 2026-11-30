@@ -30,6 +30,10 @@ export default (({ strict }) => ({
 					}
 				: {},
 		},
+		"apps/design-system": {
+			// The reference page loads the vendored bundles by URL. The QA script is run by hand against the live site.
+			entry: ["site/vendor/*.js!", "test.mjs"],
+		},
 		"apps/relics": {
 			entry: ["scripts/*.ts!", "static/creatures/draco/*.js!"],
 		},

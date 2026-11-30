@@ -97,6 +97,17 @@ _(populated as repos land — see issue #1 for the live checklist)_
   with per-app lint exceptions like Slide and PetalBoard; the node-script tests run through
   `test`. The Dockerfile builds from the repository root.
 
+- `design-system` → `apps/design-system` — the paper-and-ink design reference: one static
+  page with inline CSS and JS, self-hosted fonts and a vendored ProseMark bundle, served
+  by a Caddy file-server container. Placed under `apps/` because it ships as a site and
+  nothing imports it; apps copy its tokens. Imported from `PetalNet/design-system` main
+  with full history via `git filter-repo --to-subdirectory-filter`; host paths were
+  replaced and author emails rewritten to noreply. The vendored bundle is excluded from
+  fmt, lint, typos and impeccable; the page itself is exempt from impeccable, as the
+  design reference, and from lychee for its root-relative font links. Its oxfmt pass
+  was checked to leave every element, attribute and text node unchanged. The unlinked
+  `_ringtest.html` scratch page was dropped.
+
 ## Excluded
 
 - `petalnet-infra`, `ActionOneHass`, `hassblink`, `PetalPVE`, `serverhost` — deployment/infra, stay separate.

@@ -18,4 +18,6 @@ exclude_path = [
 	"apps/app-store/hub/index.html",
 	"apps/app-store/hub/static/hub.css",
 	"apps/label-studio/src/app.html",
+	# Design reference page: root-relative /fonts/ links resolve against the deployed site.
+	"apps/design-system/site/index.html",
 ]

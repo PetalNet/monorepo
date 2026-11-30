@@ -16,6 +16,8 @@ extend-exclude = [
 	"apps/point/docs/design/**",
 	# Prebuilt ProseMark editor bundle (minified third-party code), vendored as-is.
 	"apps/tasks/static/vendor/**",
+	# The design site's prebuilt ProseMark bundle, vendored as-is.
+	"apps/design-system/site/vendor/**",
 	# Upstream Draco decoder identifiers stay byte-faithful.
 	"apps/relics/static/creatures/draco/*.js",
 	# Voice spec: Parker's design rulings are quoted verbatim, typos included,

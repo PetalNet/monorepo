@@ -1,0 +1,5 @@
+# dev-artifact screenshots (regenerable QA captures)
+*.png
+__pycache__/
+.DS_Store
+node_modules/

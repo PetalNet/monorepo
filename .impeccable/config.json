@@ -4,6 +4,7 @@
 			"**/build/**",
 			"**/storybook-static/**",
 			"apps/tasks/static/vendor/**",
+			"apps/design-system/site/vendor/**",
 			"apps/app-store/hub/static/hub.css",
 			"apps/collegemap/src/lib/components/CollegeSearch.svelte",
 			"apps/collegemap/src/lib/components/Map.svelte",
@@ -28,7 +29,8 @@
 			"apps/slide/src/routes/night/[code]/live/+page.svelte",
 			"apps/tasks/src/app.css",
 			"apps/turbo-cache/src/home.ts",
-			"apps/tasks/src/routes/task/[id]/+page.svelte"
+			"apps/tasks/src/routes/task/[id]/+page.svelte",
+			"apps/design-system/site/index.html"
 		],
 		"ignoreRules": [],
 		"ignoreValues": []

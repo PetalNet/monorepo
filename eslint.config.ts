@@ -30,6 +30,7 @@ export default defineConfig([
 		ignores: [
 			".agents/skills/impeccable/**",
 			"apps/tasks/static/vendor/**",
+			"apps/design-system/site/vendor/**",
 			"apps/clarity/static/numbat/pkg/**",
 			"apps/relics/static/creatures/draco/**",
 		],
@@ -206,9 +207,9 @@ export default defineConfig([
 		extends: [json.configs.recommended],
 	},
 	{
-		// Clarity, Slide, PetalBoard and Tasks predate the monorepo and carry their type-safety debt in place.
+		// Clarity, the design system, Slide, PetalBoard and Tasks predate the monorepo and carry their type-safety debt in place.
 		files: [
-			"apps/{petalboard,slide,tasks}/**",
+			"apps/{design-system,petalboard,slide,tasks}/**",
 			"apps/clarity/src/lib/clarity/**",
 			"apps/clarity/src/routes/{+page,+layout}.svelte",
 		],
