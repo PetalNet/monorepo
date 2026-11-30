@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# code-mode-watch: wake Janet once when Claude Code's Code Mode docs drop the "doesn't yet work with an installed
+# mod" limit (Eli 2026-11-16: "As soon as it supports mods ping parker and I.").
+set -u
+state="${JANET_WATCH_STATE:-$HOME/.local/state/janet-watch}/code-mode-watch.fired"
+mkdir -p "$(dirname "$state")"
+[ -f "$state" ] && exit 0
+page=$(curl -fsS -m 60 -A "Mozilla/5.0" https://code.claude.com/docs/en/code-mode.md) || exit 0
+case "$page" in *"Code Mode"*) ;; *) exit 0 ;; esac
+if ! grep -qi "installed mod" <<<"$page"; then
+	self-note "[code-mode-watch] The Code Mode docs no longer list the installed-mod restriction. Verify at https://code.claude.com/docs/en/code-mode, then ping Parker and Eli." &&
+		touch "$state"
+fi

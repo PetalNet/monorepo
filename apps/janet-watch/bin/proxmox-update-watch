@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# proxmox-update-watch: refresh a Proxmox node's apt index through the API and alert through Shawn once whenever the
+# set of pending updates changes. Someone with a root shell applies them; the API token has none.
+#
+# Needs PROXMOX_API (https://host:8006/api2/json), PROXMOX_NODE, PROXMOX_TOKEN_KEY (the vault key holding
+# user@realm!token=secret) and SHAWN_HOST (ssh host whose ~/.claude/bin/shawn-send delivers the alert).
+set -uo pipefail
+: "${PROXMOX_API:?}" "${PROXMOX_NODE:?}" "${PROXMOX_TOKEN_KEY:?}" "${SHAWN_HOST:?}"
+state="${JANET_WATCH_STATE:-$HOME/.local/state/janet-watch}/proxmox-updates.state"
+mkdir -p "$(dirname "$state")"
+shawn() { timeout 60 ssh -o BatchMode=yes -o ConnectTimeout=10 "$SHAWN_HOST" ".claude/bin/shawn-send $1 proxmox-updates $(printf %q "$2")" </dev/null; }
+tok=$(vault get "$PROXMOX_TOKEN_KEY") || { echo "no token in vault key $PROXMOX_TOKEN_KEY" >&2; exit 1; }
+api() { curl -sk -m 30 -H @- "$@" <<<"Authorization: PVEAPIToken=$tok"; }
+url="$PROXMOX_API/nodes/$PROXMOX_NODE/apt/update"
+api -f -X POST "$url" >/dev/null || { shawn warn "could not refresh the $PROXMOX_NODE apt index"; exit 1; }
+sleep 90
+pending=$(api -f "$url" | jq -r '.data[] | "\(.Package) \(.OldVersion) -> \(.Version)"' | sort) || exit 1
+sum=$(printf %s "$pending" | sha256sum | cut -c1-16)
+[ "$sum" = "$(cat "$state" 2>/dev/null)" ] && exit 0
+if [ -z "$pending" ]; then
+	shawn recovered "$PROXMOX_NODE is fully up to date" || exit 1
+else
+	n=$(printf '%s\n' "$pending" | wc -l)
+	key=$(printf '%s\n' "$pending" | grep -E '^(proxmox-kernel|pve-kernel|zfs|libzfs|zfsutils|pve-manager|pve-qemu|qemu-server|proxmox-ve)[^ ]* ' | head -12)
+	shawn warn "$PROXMOX_NODE has $n pending updates (apt full-upgrade + reboot). Key: ${key:-none}" || exit 1
+fi
+echo "$sum" >"$state"

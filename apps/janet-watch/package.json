@@ -1,0 +1,21 @@
+{
+	"name": "@petalnet/janet-watch",
+	"version": "0.1.0",
+	"private": true,
+	"description": "self-note, which wakes Janet through her Notebook room, and the small watchers that use it.",
+	"bin": {
+		"self-note": "src/self-note.ts"
+	},
+	"type": "module",
+	"scripts": {
+		"typecheck": "effect-tsgo tsrs -b"
+	},
+	"devDependencies": {
+		"@petalnet/tsconfig": "workspace:*",
+		"@types/node": "catalog:types",
+		"typescript": "catalog:dev"
+	},
+	"engines": {
+		"node": ">=22.18"
+	}
+}

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# celld-watch: wake Janet when Cloudflare ships celld officially (Eli 2026-10-24). Signals: a cloudflare/celld repo,
+# denoland/celld moving owner, a celld release of 1.0 or later, or a workerd release note that mentions celld.
+# Posts once per distinct signal set.
+set -u
+state="${JANET_WATCH_STATE:-$HOME/.local/state/janet-watch}/celld-watch.state"
+mkdir -p "$(dirname "$state")"
+api() { curl -fsS -m 30 -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+hits=()
+api repos/cloudflare/celld >/dev/null 2>&1 && hits+=("cloudflare/celld repo exists")
+owner=$(api repos/denoland/celld 2>/dev/null | jq -r .owner.login 2>/dev/null) || owner=""
+[ -n "$owner" ] && [ "$owner" != denoland ] && [ "$owner" != null ] && hits+=("celld repo now owned by $owner")
+tag=$(api repos/denoland/celld/releases/latest 2>/dev/null | jq -r .tag_name 2>/dev/null) || tag=""
+case "$tag" in v0.* | 0.* | "" | null) ;; *) hits+=("celld release $tag") ;; esac
+wd=$(api 'repos/cloudflare/workerd/releases?per_page=10' 2>/dev/null |
+	jq -r '[.[] | select((.body // "") | ascii_downcase | contains("celld")) | .tag_name] | join(" ")' 2>/dev/null) || wd=""
+[ -n "$wd" ] && hits+=("workerd release notes mention celld: $wd")
+[ ${#hits[@]} -eq 0 ] && exit 0
+msg="${hits[*]}"
+[ -f "$state" ] && [ "$(cat "$state")" = "$msg" ] && exit 0
+self-note "[celld-watch] Tell Eli in Homelab: celld official-release signal: $msg. Check https://github.com/denoland/celld and the Cloudflare blog to confirm it's real, then re-evaluate self-hosting skyreader. Disable the celld-watch timer when done." &&
+	echo "$msg" >"$state"
