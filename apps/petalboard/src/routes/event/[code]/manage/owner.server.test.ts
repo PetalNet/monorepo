@@ -197,19 +197,33 @@ describe("manage page owner guard", () => {
 		const run = load as (e: unknown) => Promise<any>;
 
 		await expect(
-			run({ params: { code: publicCode }, locals: { user: stranger }, url: new URL(`http://localhost/event/${publicCode}/manage`) }),
+			run({
+				params: { code: publicCode },
+				locals: { user: stranger },
+				url: new URL(`http://localhost/event/${publicCode}/manage`),
+			}),
 		).rejects.toMatchObject({ status: 403 });
 
 		await expect(
-			run({ params: { code: publicCode }, locals: { user: null }, url: new URL(`http://localhost/event/${publicCode}/manage`) }),
+			run({
+				params: { code: publicCode },
+				locals: { user: null },
+				url: new URL(`http://localhost/event/${publicCode}/manage`),
+			}),
 		).rejects.toMatchObject({
 			status: 303,
 			location: manageLogin(),
 		});
 
-		expect((await run({ params: { code: publicCode }, locals: { user: owner }, url: new URL(`http://localhost/event/${publicCode}/manage`) })).event.id).toBe(
-			eventId,
-		);
+		expect(
+			(
+				await run({
+					params: { code: publicCode },
+					locals: { user: owner },
+					url: new URL(`http://localhost/event/${publicCode}/manage`),
+				})
+			).event.id,
+		).toBe(eventId);
 	});
 });
 

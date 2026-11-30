@@ -89,7 +89,8 @@ export function decodeTransaction(value: string | undefined): OidcTransaction | 
 // Where a host lands after login: a path on this origin, or the dashboard. Parsing against the
 // origin rejects absolute and protocol-relative targets, including `/\evil` and `/.//evil`.
 export function safeRedirectPath(value: unknown, origin: string): string {
-	if (typeof value !== "string" || !value.startsWith("/")) {
+	// The path rides in the oidc_tx cookie; a long one would push it past the browser's 4 KB limit.
+	if (typeof value !== "string" || !value.startsWith("/") || value.length > 512) {
 		return "/dashboard";
 	}
 

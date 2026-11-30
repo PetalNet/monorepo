@@ -88,7 +88,9 @@ describe("OIDC login", () => {
 		["/\\evil.test/event/abc123/manage", "/dashboard"],
 		["/.//evil.test/event/abc123/manage", "/dashboard"],
 		["https://evil.test/event/abc123/manage", "/dashboard"],
+		// oxlint-disable-next-line eslint/no-script-url -- The redirect guard must reject script URLs.
 		["javascript:alert(1)", "/dashboard"],
+		[`/${"a".repeat(600)}`, "/dashboard"],
 		[null, "/dashboard"],
 	])("sends a host who asked for %s back to %s after login", (target, expected) => {
 		expect(safeRedirectPath(target, "https://board.example.test")).toBe(expected);
