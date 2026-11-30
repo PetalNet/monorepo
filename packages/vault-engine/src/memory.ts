@@ -15,7 +15,7 @@ import { secretRules } from "./secrets.ts";
  * nothing here writes to it.
  */
 
-export const memoryDir = (root: string) => path.join(root, "notes", "memory");
+const memoryDir = (root: string) => path.join(root, "notes", "memory");
 
 export interface MemoryCheckout {
 	readonly commit: string;

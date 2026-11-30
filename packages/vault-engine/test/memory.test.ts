@@ -6,9 +6,10 @@ import { describe, expect } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 
 import { Vault } from "../src/engine.ts";
-import { memoryDir } from "../src/memory.ts";
 import { recallClaims, recallPassages, reindexMemory } from "../src/recall.ts";
 import { TOPIC, test, write } from "./tools.ts";
+
+const memoryDir = (root: string) => path.join(root, "notes", "memory");
 
 const git = (dir: string, ...args: string[]) =>
 	execFileSync("git", ["-C", dir, ...args], {
