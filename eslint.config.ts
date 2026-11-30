@@ -30,6 +30,7 @@ export default defineConfig([
 		ignores: [
 			".agents/skills/impeccable/**",
 			"apps/tasks/static/vendor/**",
+			"apps/design-system/site/vendor/**",
 			"apps/clarity/static/numbat/pkg/**",
 			"apps/relics/static/creatures/draco/**",
 		],

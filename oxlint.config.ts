@@ -233,6 +233,7 @@ export const lintConfig = {
 		"**/coverage/**",
 		"**/.turbo/**",
 		"apps/tasks/static/vendor/**",
+		"apps/design-system/site/vendor/**",
 		"apps/clarity/static/numbat/pkg/**",
 		"apps/relics/static/creatures/draco/**",
 	],
