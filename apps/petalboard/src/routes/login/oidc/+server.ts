@@ -1,16 +1,17 @@
 import { error, redirect } from "@sveltejs/kit";
 
-import { beginOidcLogin, getOidcConfig } from "#lib/server/oidc.ts";
+import { beginOidcLogin, getOidcConfig, safeRedirectPath } from "#lib/server/oidc.ts";
 
-export const GET = async ({ cookies }) => {
+export const GET = async ({ cookies, url }) => {
 	if (!getOidcConfig()) {
 		throw error(503, "Host login is unavailable: OIDC is not configured.");
 	}
 
 	try {
-		const { url, transaction } = await beginOidcLogin();
+		const redirectTo = safeRedirectPath(url.searchParams.get("redirectTo"), url.origin);
+		const login = await beginOidcLogin(redirectTo);
 
-		cookies.set("oidc_tx", transaction, {
+		cookies.set("oidc_tx", login.transaction, {
 			path: "/login/oidc",
 			httpOnly: true,
 			sameSite: "lax",
@@ -18,7 +19,7 @@ export const GET = async ({ cookies }) => {
 			maxAge: 10 * 60,
 		});
 
-		throw redirect(302, url, { external: true });
+		throw redirect(302, login.url, { external: true });
 	} catch (cause) {
 		if (cause && typeof cause === "object" && "status" in cause) {
 			throw cause;

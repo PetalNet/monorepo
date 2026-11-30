@@ -76,6 +76,9 @@ const forms: Record<ActionName, () => Record<string, string>> = {
 	deleteEvent: () => ({}),
 };
 
+// Signed out, the manage page sends the host to login and asks to come back here afterwards.
+const manageLogin = () => `/login?redirectTo=${encodeURIComponent(`/event/${publicCode}/manage`)}`;
+
 function call(name: ActionName, user: User | null, code = publicCode) {
 	const body = new FormData();
 
@@ -92,6 +95,7 @@ function call(name: ActionName, user: User | null, code = publicCode) {
 		}),
 		params: { code },
 		locals: { user },
+		url: new URL(`http://localhost/event/${code}/manage`),
 	});
 }
 
@@ -178,7 +182,7 @@ describe("manage page owner guard", () => {
 			// oxlint-disable-next-line eslint/no-await-in-loop -- Each action runs against the same seeded event.
 			await expect(call(name, null), name).rejects.toMatchObject({
 				status: 303,
-				location: "/login",
+				location: manageLogin(),
 			});
 		}
 
@@ -193,17 +197,17 @@ describe("manage page owner guard", () => {
 		const run = load as (e: unknown) => Promise<any>;
 
 		await expect(
-			run({ params: { code: publicCode }, locals: { user: stranger } }),
+			run({ params: { code: publicCode }, locals: { user: stranger }, url: new URL(`http://localhost/event/${publicCode}/manage`) }),
 		).rejects.toMatchObject({ status: 403 });
 
 		await expect(
-			run({ params: { code: publicCode }, locals: { user: null } }),
+			run({ params: { code: publicCode }, locals: { user: null }, url: new URL(`http://localhost/event/${publicCode}/manage`) }),
 		).rejects.toMatchObject({
 			status: 303,
-			location: "/login",
+			location: manageLogin(),
 		});
 
-		expect((await run({ params: { code: publicCode }, locals: { user: owner } })).event.id).toBe(
+		expect((await run({ params: { code: publicCode }, locals: { user: owner }, url: new URL(`http://localhost/event/${publicCode}/manage`) })).event.id).toBe(
 			eventId,
 		);
 	});

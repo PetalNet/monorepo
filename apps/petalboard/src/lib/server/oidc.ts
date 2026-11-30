@@ -16,6 +16,7 @@ interface OidcTransaction {
 	state: string;
 	nonce: string;
 	verifier: string;
+	redirectTo?: string;
 }
 
 interface IdTokenClaims {
@@ -85,6 +86,24 @@ export function decodeTransaction(value: string | undefined): OidcTransaction | 
 	}
 }
 
+// Where a host lands after login: a path on this origin, or the dashboard. Parsing against the
+// origin rejects absolute and protocol-relative targets, including `/\evil` and `/.//evil`.
+export function safeRedirectPath(value: unknown, origin: string): string {
+	if (typeof value !== "string" || !value.startsWith("/")) {
+		return "/dashboard";
+	}
+
+	try {
+		const url = new URL(value, origin);
+
+		return url.origin === origin && !url.pathname.startsWith("//")
+			? url.pathname + url.search + url.hash
+			: "/dashboard";
+	} catch {
+		return "/dashboard";
+	}
+}
+
 export function sameOidcValue(value: string, expected: string): boolean {
 	const actualBuffer = Buffer.from(value);
 	const expectedBuffer = Buffer.from(expected);
@@ -120,7 +139,7 @@ async function discover(issuer: string, fetcher: Fetcher): Promise<Discovery> {
 	return cachedDiscovery.value;
 }
 
-export async function beginOidcLogin(fetcher: Fetcher = fetch) {
+export async function beginOidcLogin(redirectTo: string, fetcher: Fetcher = fetch) {
 	const oidc = config();
 
 	if (!oidc) {
@@ -132,6 +151,7 @@ export async function beginOidcLogin(fetcher: Fetcher = fetch) {
 		state: randomBytes(32).toString("base64url"),
 		nonce: randomBytes(32).toString("base64url"),
 		verifier: randomBytes(32).toString("base64url"),
+		redirectTo,
 	};
 	const url = new URL(discovery.authorization_endpoint);
 

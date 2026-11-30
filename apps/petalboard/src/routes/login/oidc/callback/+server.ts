@@ -6,6 +6,7 @@ import {
 	exchangeOidcCode,
 	findOrCreateOidcUser,
 	getOidcConfig,
+	safeRedirectPath,
 	sameOidcValue,
 } from "#lib/server/oidc.ts";
 import { prisma } from "#lib/server/prisma.ts";
@@ -54,7 +55,8 @@ export const GET = async ({ url, cookies }) => {
 
 		await createSession(user.id, cookies);
 
-		throw redirect(303, "/dashboard");
+		// Checked again here: a sibling subdomain can plant its own oidc_tx cookie.
+		throw redirect(303, safeRedirectPath(transaction.redirectTo, url.origin));
 	} catch (cause) {
 		if (cause && typeof cause === "object" && "status" in cause) {
 			throw cause;
