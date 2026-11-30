@@ -16,7 +16,14 @@ import { CaptureFailed, ScannerUnavailable, SecretFound, WriteRejected } from ".
 import { importLoro, verifyImport } from "./import-loro.ts";
 import { ManifestEntry, migrate } from "./migrate.ts";
 import { loadOutboundScanner } from "./outbound-scan.ts";
-import { indexBuilt, indexPath, reindex, transcriptIndexPath } from "./recall.ts";
+import {
+	indexBuilt,
+	indexPath,
+	memoryIndexPath,
+	reindex,
+	reindexMemory,
+	transcriptIndexPath,
+} from "./recall.ts";
 import { Cite } from "./research.ts";
 import { tiers } from "./schema.ts";
 import {
@@ -52,6 +59,10 @@ const tier = optional(Flag.Literals("tier", tiers));
 const reason = Flag.String("reason");
 const tierArgument = Argument.Literals("tier", tiers);
 const transcripts = Flag.Boolean("transcripts").pipe(Flag.withDefault(false));
+const memory = Flag.Boolean("memory").pipe(Flag.withDefault(false));
+/** The index a command names: the claim index unless --transcripts or --memory. */
+const indexName = (flags: { transcripts: boolean; memory: boolean }) =>
+	flags.memory ? "memory" : flags.transcripts ? "transcripts" : "claims";
 
 const commands = [
 	Command.make(
@@ -145,10 +156,14 @@ const commands = [
 			).pipe(Command.withDescription("Retract a claim. Its ID stays.")),
 		]),
 	),
-	Command.make("reindex", { transcripts }, ({ transcripts: which }) =>
-		(which ? reindexTranscripts : reindex).pipe(Effect.flatMap(print)),
+	Command.make("reindex", { transcripts, memory }, (flags) =>
+		({ claims: reindex, transcripts: reindexTranscripts, memory: reindexMemory })[
+			indexName(flags)
+		].pipe(Effect.flatMap(print)),
 	).pipe(
-		Command.withDescription("Rebuild the claim index, or with --transcripts the transcript index."),
+		Command.withDescription(
+			"Rebuild the claim index, with --transcripts the transcript index, or with --memory the index of the janet-memory checkout at notes/memory (and then the claim index).",
+		),
 	),
 	Command.make("reconcile", {}, () =>
 		Effect.gen(function* () {
@@ -171,22 +186,24 @@ const commands = [
 		({ tier: chosen, time }) =>
 			Effect.flatMap(Vault, (vault) => vault.at(chosen, time)).pipe(Effect.flatMap(print)),
 	).pipe(Command.withDescription("The tier as it stood at that time.")),
-	Command.make("index", { transcripts }, ({ transcripts: which }) =>
+	Command.make("index", { transcripts, memory }, (flags) =>
 		Effect.gen(function* () {
 			const root = (yield* Vault).root;
 			const bytes = yield* (yield* FileSystem.FileSystem).readFile(
-				which ? transcriptIndexPath(root) : indexPath(root),
+				{ claims: indexPath, transcripts: transcriptIndexPath, memory: memoryIndexPath }[
+					indexName(flags)
+				](root),
 			);
 
 			process.stdout.write(bytes);
 		}),
 	).pipe(
 		Command.withDescription(
-			"Write the claim index (or with --transcripts the transcript index) to stdout, for a read replica.",
+			"Write the claim index (or with --transcripts or --memory that index) to stdout, for a read replica.",
 		),
 	),
-	Command.make("index-built", { transcripts }, ({ transcripts: which }) =>
-		Effect.flatMap(indexBuilt(which ? "transcripts" : "claims"), (built) => print(built ?? "")),
+	Command.make("index-built", { transcripts, memory }, (flags) =>
+		Effect.flatMap(indexBuilt(indexName(flags)), (built) => print(built ?? "")),
 	).pipe(Command.withDescription("When an index was last built; empty when there is none.")),
 	Command.make("import-loro", { docs: Argument.String("docs-dir") }, ({ docs }) =>
 		importLoro(docs).pipe(

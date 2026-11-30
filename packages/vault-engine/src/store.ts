@@ -123,9 +123,10 @@ const makeRepo = Effect.fnUntraced(function* (root: string, host: string) {
 	}
 
 	// The repo opens as an Obsidian vault; Obsidian's own state is never vault content, and as
-	// untracked files it would make every write refuse a dirty tree.
+	// untracked files it would make every write refuse a dirty tree. `memory/` is a janet-memory
+	// checkout read in place (memory.ts): beside the tiers in Obsidian, never in this repo.
 	yield* fs
-		.writeFileString(path.join(dir, ".git", "info", "exclude"), ".obsidian/\n.trash/\n")
+		.writeFileString(path.join(dir, ".git", "info", "exclude"), ".obsidian/\n.trash/\n/memory/\n")
 		.pipe(Effect.mapError((error) => new TierUnreadable({ tier: "repo", reason: error.message })));
 
 	const headNow = () => {

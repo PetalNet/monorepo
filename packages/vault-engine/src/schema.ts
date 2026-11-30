@@ -22,6 +22,9 @@ const ClaimId = pattern(/^c-[a-z0-9]{8}$/);
 const SourceId = pattern(/^(?:src|doc)-[a-z0-9]{8,40}$/);
 const TopicId = pattern(/^t-[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const RunId = pattern(/^run-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*$/);
+
+/** A janet-memory note, by its path in the notes tree: `memory/<name>` (see memory.ts). */
+const MemoryRef = pattern(/^memory\/[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const PassageId = pattern(/^[a-z][a-z0-9-]{0,30}$/);
 const Timestamp = pattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/);
 const Url = Schema.String.check(
@@ -35,10 +38,10 @@ const Line = Text.check(
 );
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 
-/** A typed wikilink from a claim to a source passage or to another claim. */
+/** A typed wikilink from a claim to a source passage, a memory note or another claim. */
 export const Link = Schema.Struct({
 	rel: Relation,
-	target: Schema.Union([SourceId, ClaimId]),
+	target: Schema.Union([SourceId, ClaimId, MemoryRef]),
 	passage: Schema.optionalKey(PassageId),
 });
 export type Link = typeof Link.Type;

@@ -211,6 +211,22 @@ written. A source already in the vault is skipped and passages are never rewritt
 nothing; a present source whose passages differ is listed as `changed`. A claim cannot cite a
 transcript; quote what it showed in a `direct` source instead.
 
+## Agent memory, read in place
+
+janet-memory is not copied into the vault. A checkout of it sits in the notes tree at
+`<root>/notes/memory/`, ignored by the vault's repo (which is never pushed anywhere), so Obsidian
+shows memory beside the tiers. Whatever delivers the checkout keeps it on janet-memory master;
+nothing in the engine writes to it. `vault reindex --memory` builds `<root>/memory.sqlite` from it:
+one source per top-level note (`AGENTS.md` aside), each heading section a passage, in the agent
+tier, titled with the note's path and the checkout's short commit; a section the secret scan flags
+is left out. It refuses a checkout whose notes differ from its commit, then rebuilds the claim
+index. Recall searches it beside the claim and transcript indexes.
+
+An agent-tier claim may cite a memory note whole as `[[memory/<name>]]` (`source::`, `supports::`
+or `contradicts::`), which Obsidian resolves in the checkout. The note must be in the checkout when
+the claim is written; once it leaves master the claim stays and recall shows that source as
+retracted.
+
 ## Outbound secret scanning
 
 Run `node packages/vault-engine/src/scan-cli.ts` (installed bin: `vault-scan`) on the agent host

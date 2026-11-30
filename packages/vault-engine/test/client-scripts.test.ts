@@ -137,7 +137,9 @@ describe("client scripts", () => {
 			"index.built",
 			"index.sqlite",
 			"index.sqlite.newnew",
-			// The stand-in answers for the transcript index too, so it is copied beside the claims'.
+			// The stand-in answers for the transcript and memory indexes too, so each is copied.
+			"memory.built",
+			"memory.sqlite",
 			"transcripts.built",
 			"transcripts.sqlite",
 		]);

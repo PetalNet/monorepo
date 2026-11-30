@@ -5,6 +5,8 @@ import { Clock, Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { Vault } from "./engine.ts";
+import { TierUnreadable, WriteRejected } from "./errors.ts";
+import { memoryDir, memorySources, readMemory } from "./memory.ts";
 import {
 	Claim,
 	FreshnessBasis,
@@ -101,12 +103,13 @@ const PassageRow = Schema.Struct({
 
 export const indexPath = (root: string) => path.join(root, "index.sqlite");
 export const transcriptIndexPath = (root: string) => path.join(root, "transcripts.sqlite");
+export const memoryIndexPath = (root: string) => path.join(root, "memory.sqlite");
 
-/** Which index: the claim index, or the transcripts'. */
-export type IndexName = "claims" | "transcripts";
+/** Which index: the claim index, the transcripts' or janet-memory's. */
+export type IndexName = "claims" | "transcripts" | "memory";
 
 const pathOf = (root: string, name: IndexName) =>
-	name === "claims" ? indexPath(root) : transcriptIndexPath(root);
+	({ claims: indexPath, transcripts: transcriptIndexPath, memory: memoryIndexPath })[name](root);
 
 /** When an index was last built, or nothing when there is none yet. */
 export const indexBuilt = Effect.fnUntraced(function* (name: IndexName = "claims") {
@@ -218,6 +221,27 @@ const swapIndex = Effect.fnUntraced(function* <A>(
 	return result;
 });
 
+/** Rebuilds a passage index from these sources, with `meta` beside its build time. */
+const indexPassages = Effect.fnUntraced(function* (
+	target: string,
+	sources: readonly { readonly tier: Tier; readonly source: Source }[],
+	meta: Readonly<Record<string, string>> = {},
+) {
+	return yield* swapIndex(target, PASSAGES, (db, now) => {
+		const inserts = passageInserts(db);
+		const setMeta = db.prepare("INSERT OR REPLACE INTO meta VALUES(?, ?)");
+
+		for (const [key, value] of Object.entries(meta)) {
+			setMeta.run(key, value);
+		}
+
+		return sources.reduce(
+			(sum, { tier, source }) => sum + indexSource(inserts, tier, source, now),
+			0,
+		);
+	});
+});
+
 /** Adds transcript sources to the transcript index. */
 export const indexTranscripts = Effect.fnUntraced(function* (
 	sources: readonly { readonly tier: Tier; readonly source: Source }[],
@@ -244,6 +268,35 @@ export const indexTranscripts = Effect.fnUntraced(function* (
 export const reindex = Effect.gen(function* () {
 	const vault = yield* Vault;
 	const view = yield* vault.view;
+	// A broken checkout must not stop the claim index: its notes then read as gone from master.
+	const checkout = yield* Effect.try({
+		try: () => readMemory(vault.root),
+		catch: (cause) => new TierUnreadable({ tier: "memory", reason: String(cause) }),
+	}).pipe(
+		Effect.catch((error) =>
+			Effect.as(Effect.logWarning(`Memory checkout unreadable: ${error.reason}`), undefined),
+		),
+	);
+	const memory = new Map(
+		(checkout === undefined ? [] : memorySources(checkout, vault.agent)).map((source) => [
+			source.id,
+			source,
+		]),
+	);
+	/** A claim's source: a record, or a memory note; one gone from master counts as retracted. */
+	const sourceOf = (id: string, now: Date): Source | undefined =>
+		id.startsWith("memory/")
+			? (memory.get(id) ?? {
+					id,
+					kind: "memory",
+					title: `${id} (no longer in janet-memory)`,
+					sourceType: "PRIMARY",
+					captured: now.toISOString(),
+					status: "retracted",
+					passages: {},
+					agent: vault.agent,
+				})
+			: view.source(id);
 
 	return yield* swapIndex(indexPath(vault.root), SCHEMA, (db, now) => {
 		const counted = { claims: 0, passages: 0 };
@@ -259,7 +312,7 @@ export const reindex = Effect.gen(function* () {
 				const topic = state.topics[record.topic];
 				const title = topic?.title ?? record.topic;
 				const sources: SourceRef[] = record.links.flatMap((link) => {
-					const source = view.source(link.target);
+					const source = sourceOf(link.target, now);
 
 					const basis = source ? freshnessBasis(source, topic, checks) : undefined;
 
@@ -409,7 +462,7 @@ export const recallPassages = (query: string, options: RecallOptions = {}): Reca
 			 ORDER BY rank LIMIT ?`,
 		PassageRow,
 		options,
-		["claims", "transcripts"],
+		["claims", "transcripts", "memory"],
 	).pipe(
 		Effect.map((rows) => rows.map(({ rank, ...hit }): PassageHit => ({ ...hit, score: -rank }))),
 	);
@@ -451,4 +504,52 @@ export const logRecall = Effect.fnUntraced(function* (query: string, ids: readon
 		`${JSON.stringify({ ts, agent: vault.agent, query: logged, ids })}\n`,
 		{ flag: "a" },
 	);
+});
+
+export interface MemoryIndexReport {
+	commit: string | null;
+	notes: number;
+	passages: number;
+	/** Sections left out because the secret scan flagged them, as `<note> > <heading>`. */
+	refused: string[];
+}
+
+/**
+ * Rebuilds the memory index from the janet-memory checkout in the notes tree (emptied when there is
+ * none), then the claim index, whose claims may cite memory notes.
+ */
+export const reindexMemory = Effect.gen(function* () {
+	const vault = yield* Vault;
+	const checkout = yield* Effect.orDie(
+		Effect.try({
+			try: () => readMemory(vault.root),
+			catch: (cause) => new TierUnreadable({ tier: "memory", reason: String(cause) }),
+		}),
+	);
+
+	// The index cites the checkout's commit; notes that differ from it would be cited wrongly.
+	if (checkout?.dirty === true) {
+		return yield* new WriteRejected({
+			message: `The memory checkout ${memoryDir(vault.root)} has notes that differ from ${checkout.commit.slice(0, 7)}; nothing was indexed`,
+		});
+	}
+
+	const report: MemoryIndexReport = {
+		commit: checkout?.commit ?? null,
+		notes: checkout?.notes.size ?? 0,
+		passages: 0,
+		refused: [],
+	};
+	const sources =
+		checkout === undefined ? [] : memorySources(checkout, vault.agent, report.refused);
+
+	report.passages = yield* indexPassages(
+		memoryIndexPath(vault.root),
+		sources.map((source) => ({ tier: "agent" as const, source })),
+		{ commit: checkout?.commit ?? "" },
+	);
+
+	yield* reindex;
+
+	return report;
 });

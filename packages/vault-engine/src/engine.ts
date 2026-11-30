@@ -241,6 +241,8 @@ function makeTx(
 	now: string,
 	/** Collects `kind/id` of every record this write sets. */
 	dirty: Set<string>,
+	/** Whether the memory checkout holds the note a `memory/<name>` link names. */
+	hasMemory: (ref: string) => boolean,
 ): Tx {
 	const base = committed[tier];
 	const state = {
@@ -287,6 +289,23 @@ function makeTx(
 
 	const checkLinks = Effect.fnUntraced(function* (links: readonly Link[]) {
 		for (const link of links) {
+			// A memory note is read in place, not a record: agent memory, linked whole as evidence.
+			if (link.target.startsWith("memory/")) {
+				if (tier !== "agent") {
+					return yield* reject(`A ${tier} claim cannot link to ${link.target} in agent memory`);
+				}
+
+				if (link.rel === "replaces" || link.passage !== undefined) {
+					return yield* reject(`${link.target} is linked whole, as a source:: or evidence`);
+				}
+
+				if (!hasMemory(link.target)) {
+					return yield* reject(`Memory note ${link.target} is not in the memory checkout`);
+				}
+
+				continue;
+			}
+
 			const found = view.locate(link.target);
 
 			if (!found) {
@@ -547,6 +566,11 @@ function lostOrDuplicated(
 function danglingOrPrivate(tier: Tier, view: VaultView) {
 	const state = view.tiers[tier];
 	const reachable = (id: string) => {
+		// Memory notes come and go with janet-memory master; a link is checked when it is written.
+		if (id.startsWith("memory/")) {
+			return tier === "agent";
+		}
+
 		const found = id.startsWith("t-")
 			? id in state.topics
 				? tier
@@ -713,7 +737,14 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 				const base = yield* loadAll;
 				const millis = yield* Clock.currentTimeMillis;
 				const dirty = new Set<string>();
-				const tx = makeTx(tier, base.states, config.agent, new Date(millis).toISOString(), dirty);
+				const tx = makeTx(
+					tier,
+					base.states,
+					config.agent,
+					new Date(millis).toISOString(),
+					dirty,
+					(ref) => existsSync(path.join(repo.dir, `${ref}.md`)),
+				);
 				const result = yield* body(tx);
 
 				yield* commit(tier, base, tx.state, dirty, message, Math.floor(millis / 1000));
