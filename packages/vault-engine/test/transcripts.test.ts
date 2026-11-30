@@ -273,4 +273,30 @@ describe("transcripts", () => {
 			expect(passages.every((text) => text.length <= 400)).toBe(true);
 			expect(passages.join("\n")).toMatch(/step 0 [\s\S]*step 29 /);
 		}));
+
+	test("drops a passage the scan flags only once its lines are joined", () =>
+		Effect.gen(function* () {
+			const dir = yield* tempDir;
+			const out = path.join(dir, "manifest.jsonl");
+			const said = (uuid: string, minute: string, text: string) =>
+				line({
+					type: "assistant",
+					uuid,
+					timestamp: `2026-11-20T10:${minute}:00.000Z`,
+					message: { content: [{ type: "text", text }] },
+				});
+
+			yield* writeText(
+				path.join(dir, "joined.jsonl"),
+				[said("j1", "00", "first half"), said("j2", "01", "second half")].join("\n"),
+			);
+
+			// Stands in for a known value that spans a line break.
+			const scan = (texts: Iterable<string>) =>
+				[...texts].some((text) => /half\n.*second/.test(text)) ? ["known-secret"] : [];
+			const report = yield* collectTranscripts([dir], out, [], { scan, today: "2026-12-01" });
+
+			expect(report).toMatchObject({ refused: 0, passagesRefused: 1, sources: 0, passages: 0 });
+			expect(yield* readText(out)).toBe("");
+		}));
 });

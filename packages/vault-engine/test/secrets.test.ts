@@ -44,6 +44,7 @@ describe("secret rules", () => {
 		["a claim ID", "key claim c-7f3k2abc supports this"],
 		["an sshpass variable", 'sshpass -p "$PW" ssh root@host'],
 		["a curl user variable", 'curl -u "admin:$PASS" https://host/api'],
+		["a curl -u at the end of a line", "curl -sk https://host -u\n03:04:05 next line"],
 	])("leaves %s alone", (_, text) => {
 		expect(secretRules([text])).toEqual([]);
 	});

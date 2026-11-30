@@ -64,7 +64,7 @@ const rules: Rule[] = [
 	},
 	{
 		id: "curl-user-password",
-		pattern: /\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=)["']?[^\s"':]+:([^\s"'$][^\s"']{3,})/g,
+		pattern: /\bcurl\b[^\n]*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s"':]+:([^\s"'$][^\s"']{3,})/g,
 		group: 1,
 	},
 	{ id: "matrix-synapse-token", pattern: /\bsyt_[\w=-]+_[A-Za-z0-9]{20}_[A-Za-z0-9]{6}\b/g },

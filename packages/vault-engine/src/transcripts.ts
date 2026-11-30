@@ -65,6 +65,8 @@ export interface CollectTranscriptsReport {
 	denied: number;
 	/** Lines dropped because the secret scan flagged them, or the tool call a result answers. */
 	refused: number;
+	/** Passages dropped because the scan flagged them once their lines were joined. */
+	passagesRefused: number;
 	/** Session-days left for a later run because their UTC day has not ended. */
 	open: number;
 	/** Files or lines that could not be read, by origin. Paths only, never content. */
@@ -279,6 +281,7 @@ export const collectTranscripts = (
 			duplicates: 0,
 			denied: 0,
 			refused: 0,
+			passagesRefused: 0,
 			open: 0,
 			unreadable: [],
 		};
@@ -429,6 +432,20 @@ export const collectTranscripts = (
 				if (current !== undefined) {
 					chunks.push(current);
 				}
+
+				// What is written is scanned as written: joined lines can match where no line does.
+				const safe = chunks.filter((chunk) => {
+					const passes = scan([chunk.text]).length === 0;
+
+					if (!passes) {
+						report.passagesRefused++;
+					}
+
+					return passes;
+				});
+
+				chunks.length = 0;
+				chunks.push(...safe);
 
 				for (let part = 0; part * limits.perSource < chunks.length; part++) {
 					const group = chunks.slice(part * limits.perSource, (part + 1) * limits.perSource);
