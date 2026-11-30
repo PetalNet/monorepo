@@ -112,21 +112,21 @@ attacker controlled:
 
 ## Configuration (env)
 
-| Var | Default | Notes |
-| --- | --- | --- |
-| `GH_TOKEN_FILE` | — | **Required** (or `GH_TOKEN`). File with a GitHub PAT: `notifications` scope (classic) + repo read. |
-| `GH_TOKEN` | — | Inline override (prefer the file). |
-| `MATRIX_HOMESERVER` | — | **Required to send.** `https://` base URL with a host; validated at startup. |
-| `MATRIX_TOKEN_FILE` | — | **Required to send** (or `MATRIX_TOKEN`). File with the posting account's access token. |
-| `MATRIX_TOKEN` | — | Inline override (prefer the file). |
-| `MATRIX_ROOM_IDS` | — | **Required to send.** Comma-separated `!room:server` ids, shape-checked at startup (bad config exits 2). The account must be joined to each; rooms must be unencrypted (plain `m.text`). |
-| `STATE_FILE` | `<repo>/state/seen.json` | Dedupe store. |
-| `POLL_INTERVAL_SEC` | `120` | `--loop` mode interval (min 60). |
-| `MAX_PER_POLL` | `10` | Burst cap per cycle; remainder next cycle. |
-| `MAX_REQUESTS_PER_POLL` | `60` | Strict cap on GitHub requests per cycle (5 to 1000), enrichment included. |
-| `PR_CATCHUP_HOURS` | `24` | First-sight PR activity older than this is held back (logged + audit key). |
-| `NOTIFY_REASONS` | all | CSV filter, e.g. `review_requested,mention,team_mention,comment,author`. Merge/close events bypass this filter; other `ci_activity` and `state_change` notifications remain excluded. |
-| `SKIP_MERGED_BY` | `renovate[bot],dependabot[bot]` | CSV of logins. A merged/closed notice by one of them is not posted and is marked seen (counted as `bot_state` in the poll log). Reviews, comments and failures from them still post. Empty disables. |
+| Var                     | Default                         | Notes                                                                                                                                                                                                |
+| ----------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GH_TOKEN_FILE`         | —                               | **Required** (or `GH_TOKEN`). File with a GitHub PAT: `notifications` scope (classic) + repo read.                                                                                                   |
+| `GH_TOKEN`              | —                               | Inline override (prefer the file).                                                                                                                                                                   |
+| `MATRIX_HOMESERVER`     | —                               | **Required to send.** `https://` base URL with a host; validated at startup.                                                                                                                         |
+| `MATRIX_TOKEN_FILE`     | —                               | **Required to send** (or `MATRIX_TOKEN`). File with the posting account's access token.                                                                                                              |
+| `MATRIX_TOKEN`          | —                               | Inline override (prefer the file).                                                                                                                                                                   |
+| `MATRIX_ROOM_IDS`       | —                               | **Required to send.** Comma-separated `!room:server` ids, shape-checked at startup (bad config exits 2). The account must be joined to each; rooms must be unencrypted (plain `m.text`).             |
+| `STATE_FILE`            | `<repo>/state/seen.json`        | Dedupe store.                                                                                                                                                                                        |
+| `POLL_INTERVAL_SEC`     | `120`                           | `--loop` mode interval (min 60).                                                                                                                                                                     |
+| `MAX_PER_POLL`          | `10`                            | Burst cap per cycle; remainder next cycle.                                                                                                                                                           |
+| `MAX_REQUESTS_PER_POLL` | `60`                            | Strict cap on GitHub requests per cycle (5 to 1000), enrichment included.                                                                                                                            |
+| `PR_CATCHUP_HOURS`      | `24`                            | First-sight PR activity older than this is held back (logged + audit key).                                                                                                                           |
+| `NOTIFY_REASONS`        | all                             | CSV filter, e.g. `review_requested,mention,team_mention,comment,author`. Merge/close events bypass this filter; other `ci_activity` and `state_change` notifications remain excluded.                |
+| `SKIP_MERGED_BY`        | `renovate[bot],dependabot[bot]` | CSV of logins. A merged/closed notice by one of them is not posted and is marked seen (counted as `bot_state` in the poll log). Reviews, comments and failures from them still post. Empty disables. |
 
 No secret is ever committed, hardcoded, or logged. Deployment values live in an
 env file outside the repo (see `deploy/gh-matrix-notify.env.example`).
