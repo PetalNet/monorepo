@@ -1,7 +1,7 @@
 # Vendored PetalNet design tokens (paper/ink)
 
 **This is a COPY of the token/theme CSS only.** The canonical design system is
-`PetalNet/design-system` (design.petalcat.dev) — the paper/ink tokens and daisyUI
+`apps/design-system` in this monorepo (design.petalcat.dev) — the paper/ink tokens and daisyUI
 themes here mirror it; re-sync if the canonical values move, and consume it as a
 package if one ever ships.
 

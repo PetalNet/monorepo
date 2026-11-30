@@ -1,6 +1,6 @@
 /*
  * Clarity design-system entry — vendored paper/ink token + theme CSS (see
- * README.md; canonical source is PetalNet/design-system, design.petalcat.dev).
+ * README.md; canonical source is apps/design-system, design.petalcat.dev).
  * Tailwind's @tailwindcss/vite plugin compiles this at build time.
  */
 @import "tailwindcss";
