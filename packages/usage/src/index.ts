@@ -69,8 +69,10 @@ export async function readAllServices(
 		sources.map(async ([service, read]): Promise<ServiceReport> => {
 			try {
 				return await read();
-			} catch {
-				const error = "source failed";
+			} catch (thrown) {
+				// Only an errno-style code such as ENOEXEC: a message can carry command arguments.
+				const code = (thrown as { code?: unknown } | null)?.code;
+				const error = typeof code === "string" ? `source failed (${code})` : "source failed";
 
 				return { service, status: "error", summary: error, limits: [], error };
 			}

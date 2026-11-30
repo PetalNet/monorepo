@@ -552,7 +552,9 @@ describe("report formatting", () => {
 			now: () => NOW,
 			exec: (command) =>
 				command.endsWith("claude-usage")
-					? Promise.reject(new Error("spawn ENOEXEC"))
+					? Promise.reject(
+							Object.assign(new Error("spawn ENOEXEC /secret/arg"), { code: "ENOEXEC" }),
+						)
 					: Promise.resolve({ code: 1, stdout: "", stderr: "" }),
 			http: () => Promise.resolve({ status: 500, ok: false, text: "" }),
 			readFile: () => {
@@ -573,7 +575,18 @@ describe("report formatting", () => {
 			"meta",
 		]);
 
-		expect(reports[0]).toMatchObject({ status: "error", health: "error", error: "source failed" });
-		expect(reports[8]?.service).toBe("meta");
+		// Only the source that threw is replaced; the rest are their readers' own reports.
+		expect(
+			reports.filter((r) => r.error?.startsWith("source failed")).map((r) => r.service),
+		).toEqual(["claude"]);
+
+		expect(reports[0]).toMatchObject({
+			status: "error",
+			health: "error",
+			error: "source failed (ENOEXEC)",
+		});
+
+		expect(JSON.stringify(reports)).not.toContain("/secret/arg");
+		expect(reports[8]).toMatchObject({ service: "meta", status: "signed-out", plan: "free" });
 	});
 });
