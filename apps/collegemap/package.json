@@ -2,6 +2,7 @@
 	"name": "@petalnet/collegemap",
 	"version": "0.0.1",
 	"private": true,
+	"description": "Map of where friends are at school, with a break calendar that shows when everyone is free.",
 	"type": "module",
 	"imports": {
 		"#lib/*": "./src/lib/*"
