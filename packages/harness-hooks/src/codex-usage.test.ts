@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -58,38 +58,41 @@ interface Seen {
 /** A local stand-in for chatgpt.com and auth.openai.com that answers each path with `answers`. */
 const openai = async (answers: Record<string, unknown>, onRequest?: (url: string) => void) => {
 	const seen: Seen[] = [];
-	const read = async (request: IncomingMessage) => {
-		let body = "";
+	const answer = (request: IncomingMessage, response: ServerResponse, body: string) => {
+		const url = request.url ?? "";
 
-		for await (const chunk of request) {
-			body += String(chunk);
-		}
+		seen.push({
+			path: url,
+			authorization: request.headers.authorization,
+			account: request.headers["chatgpt-account-id"]?.toString(),
+			body,
+		});
 
-		return body;
+		onRequest?.(url);
+
+		const reply = answers[url];
+
+		response.writeHead(reply === undefined ? 404 : 200, { "Content-Type": "application/json" });
+		response.end(JSON.stringify(reply ?? {}));
 	};
 
 	const server = createServer((request, response) => {
-		void read(request).then((body) => {
-			const url = request.url ?? "";
+		let body = "";
 
-			seen.push({
-				path: url,
-				authorization: request.headers.authorization,
-				account: request.headers["chatgpt-account-id"]?.toString(),
-				body,
-			});
+		request.on("data", (chunk) => {
+			body += String(chunk);
+		});
 
-			onRequest?.(url);
-
-			const answer = answers[url];
-
-			response.writeHead(answer === undefined ? 404 : 200, { "Content-Type": "application/json" });
-			response.end(JSON.stringify(answer ?? {}));
+		request.on("end", () => {
+			answer(request, response, body);
 		});
 	});
 
 	server.listen(0, "127.0.0.1");
-	await new Promise((resolve) => server.once("listening", resolve));
+
+	await new Promise((resolve) => {
+		server.once("listening", resolve);
+	});
 
 	onTestFinished(() => {
 		server.close();

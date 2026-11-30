@@ -169,15 +169,18 @@ const jwtExpiry = (token: string): number | null => {
 
 const readAuth = (file: string): JsonRecord => recordOf(JSON.parse(readFileSync(file, "utf8")));
 
+/** A field that should be text, or "" when it is anything else. */
+const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+
 const needsRefresh = (auth: JsonRecord): boolean => {
 	const tokens = recordOf(auth["tokens"]);
-	const expiry = jwtExpiry(String(tokens["access_token"] ?? ""));
+	const expiry = jwtExpiry(textOf(tokens["access_token"]));
 
 	if (expiry !== null) {
 		return expiry <= nowSeconds() + REFRESH_BEFORE_EXPIRY_SECONDS;
 	}
 
-	const lastRefresh = Date.parse(String(auth["last_refresh"] ?? "")) / 1000;
+	const lastRefresh = Date.parse(textOf(auth["last_refresh"])) / 1000;
 
 	return Number.isFinite(lastRefresh) && lastRefresh < nowSeconds() - REFRESH_INTERVAL_SECONDS;
 };
@@ -217,6 +220,7 @@ const refreshAuth = async (file: string, expected: JsonRecord): Promise<JsonReco
 				throw new Error("another refresh holds the lock");
 			}
 
+			// oxlint-disable-next-line no-await-in-loop -- waiting for the lock is the point of this loop.
 			await sleep(500);
 		}
 	}
@@ -298,8 +302,8 @@ const refreshAuth = async (file: string, expected: JsonRecord): Promise<JsonReco
 const askUsage = (tokens: JsonRecord) =>
 	fetch(USAGE_URL, {
 		headers: {
-			Authorization: `Bearer ${String(tokens["access_token"])}`,
-			"ChatGPT-Account-Id": String(tokens["account_id"] ?? ""),
+			Authorization: `Bearer ${textOf(tokens["access_token"])}`,
+			"ChatGPT-Account-Id": textOf(tokens["account_id"]),
 			"User-Agent": "codex-cli",
 			Accept: "application/json",
 		},
@@ -396,7 +400,7 @@ const allWindows = (report: JsonRecord): JsonRecord[] => {
 	const visit = (value: unknown, at: string) => {
 		if (Array.isArray(value)) {
 			value.forEach((item, index) => {
-				visit(item, `${at}.${(isRecord(item) && limitName(item)) || String(index)}`);
+				visit(item, `${at}.${(isRecord(item) ? limitName(item) : null) ?? String(index)}`);
 			});
 		} else if (isWindow(value)) {
 			const window = rolloutWindow(value) ?? {};

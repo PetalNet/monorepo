@@ -924,15 +924,15 @@ printf '%s | %s\\n' "$*" "$body" >> "${injectLog}"`,
 			expect(statusOut).toContain("amp             [credits] individual credits $6.72");
 			expect(statusOut).toContain("local-llm       [local] up · load unknown");
 
-			const logged: unknown = JSON.parse(readFileSync(log, "utf8"));
+			const logged = JSON.parse(readFileSync(log, "utf8")) as {
+				at: unknown;
+				services: { service: string; health?: string; plan?: string }[];
+			};
+			const logLine = (service: string) => logged.services.find((r) => r.service === service);
 
-			expect(logged).toMatchObject({
-				at: expect.any(String),
-				services: expect.arrayContaining([
-					expect.objectContaining({ service: "codex", health: "ok", plan: "plus" }),
-					expect.objectContaining({ service: "meta", health: "error" }),
-				]),
-			});
+			expect(typeof logged.at).toBe("string");
+			expect(logLine("codex")).toMatchObject({ health: "ok", plan: "plus" });
+			expect(logLine("meta")?.health).toBe("error");
 
 			// 2. First `quota check` at 90% injects exactly once, silent on stdout.
 			const { stdout: check1 } = await execFileAsync(

@@ -67,6 +67,9 @@ export interface SourceConfig {
 	timeZone: string;
 	claudeUsageCmd: string;
 	agyCmd: string;
+	/** The Codex CLI and its session rollouts, which the router's Codex builder uses. */
+	codexCmd: string;
+	codexSessionsDir: string;
 	/** The Codex usage reader, run with Node. */
 	codexUsageScript: string;
 	ampCmd: string;
@@ -175,10 +178,12 @@ export function sourceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sourc
 		timeZone: envOr(env, "QUOTA_TZ", "America/Chicago"),
 		claudeUsageCmd: envOr(env, "QUOTA_CLAUDE_USAGE_CMD", `${home}/.claude/bin/claude-usage`),
 		agyCmd: envOr(env, "QUOTA_AGY_CMD", "agy"),
+		codexCmd: envOr(env, "QUOTA_CODEX_CMD", "codex"),
+		codexSessionsDir: envOr(env, "QUOTA_CODEX_SESSIONS_DIR", `${home}/.codex/sessions`),
 		codexUsageScript: envOr(
 			env,
 			"QUOTA_CODEX_USAGE_SCRIPT",
-			fileURLToPath(new URL("./codex-usage.ts", import.meta.url)),
+			fileURLToPath(new URL("codex-usage.ts", import.meta.url)),
 		),
 		ampCmd: envOr(env, "QUOTA_AMP_CMD", "amp"),
 		localLlmUrl: envOr(env, "QUOTA_LOCAL_LLM_URL", "http://10.10.10.152:8080"),
@@ -1629,7 +1634,7 @@ export function withHealth(report: ServiceReport, nowMs: number): ServiceReport 
 		(report.observedAtMs !== undefined && nowMs - report.observedAtMs > STALE_MS) ||
 		/\bstale\s+\d+m\b/u.test(report.summary);
 
-	return { ...report, health: report.status !== "ok" ? "error" : stale ? "stale" : "ok" };
+	return { ...report, health: report.status === "ok" ? (stale ? "stale" : "ok") : "error" };
 }
 
 /** Reads every lab usage source concurrently. */
