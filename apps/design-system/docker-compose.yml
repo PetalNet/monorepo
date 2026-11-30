@@ -1,0 +1,12 @@
+services:
+  design-site:
+    mem_limit: 256m
+    memswap_limit: 256m
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: design-site
+    restart: unless-stopped
+    command: caddy file-server --root /srv --listen :80
+    volumes:
+      - ./site:/srv:ro
+    ports:
+      - "127.0.0.1:8772:80"
