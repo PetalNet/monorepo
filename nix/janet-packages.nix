@@ -167,6 +167,13 @@ rec {
     '';
   };
 
+  kuma-sync = nodeScripts {
+    name = "kuma-sync";
+    runtimeInputs = [ pkgs.openssh ];
+    files = [ ../apps/kuma-sync/src/kuma.ts ../apps/kuma-sync/src/main.ts ../apps/kuma-sync/src/plan.ts ];
+    commands.kuma-sync = "apps/kuma-sync/src/main.ts";
+  };
+
   astrolabe-quota = nodeScripts {
     name = "astrolabe-quota";
     runtimeInputs = [ pkgs.openssh ];
