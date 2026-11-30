@@ -128,8 +128,10 @@ describe("Spotify search", () => {
 
 		vi.stubGlobal("fetch", fetch);
 
-		const searches = Array.from({ length: 20 }, async () =>
-			await request("https://board.example.test/api/spotify/search?q=Satellite&eventCode=party"),
+		const searches = Array.from(
+			{ length: 20 },
+			async () =>
+				await request("https://board.example.test/api/spotify/search?q=Satellite&eventCode=party"),
 		);
 
 		resolveToken(Response.json({ access_token: "app-token", expires_in: 3600 }));
