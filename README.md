@@ -18,7 +18,7 @@ docs/         repository architecture, migration history, and design specs for
 
 ### Applications
 
-- Web and Node: `chaos`, `clarity`, `clarity-mcp`, `collegemap`, `grove`, `petalboard`, `slide`, and `tasks`
+- Web and Node: `chaos`, `clarity`, `clarity-mcp`, `collegemap`, `gh-matrix-notify`, `grove`, `petalboard`, `slide`, and `tasks`
 - Static sites: `design-system`, the paper-and-ink reference served as files
 - Rust: `box-agent`, `control-plane`, `courier`, `dispatcher`, `manager`, and the
   Point server
