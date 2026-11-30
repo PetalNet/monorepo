@@ -2,6 +2,7 @@
 	"name": "@petalnet/clarity",
 	"version": "0.0.0",
 	"private": true,
+	"description": "SearXNG search frontend with grounded, source-checked AI answers.",
 	"type": "module",
 	"imports": {
 		"#lib/*": "./src/lib/*"
