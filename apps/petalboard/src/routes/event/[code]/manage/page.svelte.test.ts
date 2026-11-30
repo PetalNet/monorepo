@@ -133,7 +133,7 @@ describe("manage page: add question", () => {
 				type: "success",
 				status: 200,
 				data: { success: true, question: added },
-				location: "/event/manage/token",
+				location: "/event/pc1/manage",
 			},
 			// SvelteKit's update() reruns load and hands the page fresh data.
 			update: async () => {
