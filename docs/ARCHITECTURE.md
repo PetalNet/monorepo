@@ -18,8 +18,8 @@ flowchart TD
 JavaScript and TypeScript apps depend on packages, and packages depend on other
 packages sparingly. They should not depend directly on another app; extract shared
 code to a package. The root Cargo workspace uses path dependencies between app
-crates where they form one Rust subsystem—for example, Box Agent and Control Plane
-reuse Dispatcher contracts.
+crates where they form one Rust subsystem—for example, the Courier crates share
+`courier-core`.
 
 `pnpm-workspace.yaml` includes `apps/*` and `packages/*`. Directories without a
 `package.json` (including the Rust applications and Point's Flutter client)

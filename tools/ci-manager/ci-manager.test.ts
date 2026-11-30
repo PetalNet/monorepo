@@ -234,8 +234,8 @@ test.for([
 	[
 		"affected package consumers",
 		["apps/courier/crates/courier-core/src/lib.rs"],
-		["", "apps/courier/crates/courier-core", "apps/point/server"],
-		["courier-rust", "point", "rust"],
+		["", "apps/courier/crates/courier-core", "apps/courier/crates/courier"],
+		["courier-rust", "rust"],
 	],
 	["root Cargo", ["Cargo.lock"], [], [...appJobs, "rust"]],
 	["Cargo configuration", [".cargo/config.toml"], [], [...appJobs, "rust"]],
