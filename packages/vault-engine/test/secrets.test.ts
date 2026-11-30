@@ -31,6 +31,8 @@ describe("secret rules", () => {
 		],
 		["a TOTP seed", ["otpauth://totp/Lab:janet?sec", "ret=JBSWY3DPEHPK3PXP"].join("")],
 		["a passphrase", `passphrase: ${["correct7", "horse9battery"].join("-")}`],
+		["an sshpass password", `sshpass -p '${["hunter", "2box"].join("")}' ssh root@host`],
+		["a curl user password", `curl -sk -u admin:${["pl41n", "text"].join("")} https://host/api`],
 	])("flags %s", (_, text) => {
 		expect(secretRules([text])).not.toEqual([]);
 	});
@@ -40,6 +42,8 @@ describe("secret rules", () => {
 		["a URL after a keyword", "api key: https://example.org/docs/v2/keys"],
 		["prose about keys", "The retrieval key: per-claim indexing, see section 3."],
 		["a claim ID", "key claim c-7f3k2abc supports this"],
+		["an sshpass variable", 'sshpass -p "$PW" ssh root@host'],
+		["a curl user variable", 'curl -u "admin:$PASS" https://host/api'],
 	])("leaves %s alone", (_, text) => {
 		expect(secretRules([text])).toEqual([]);
 	});

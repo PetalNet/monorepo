@@ -296,19 +296,30 @@ const commands = [
 				{
 					out: Argument.String("out"),
 					roots: Argument.String("dir").pipe(Argument.variadic({ min: 1 })),
-					deny: optional(Flag.String("deny")),
+					// Required: without it nothing private would be kept out.
+					deny: Flag.String("deny"),
 				},
 				({ out: target, roots, deny }) =>
 					Effect.gen(function* () {
 						const fs = yield* FileSystem.FileSystem;
-						const keywords = Option.isSome(deny)
-							? yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))(
-									yield* fs.readFileString(deny.value),
-								)
-							: [];
+						const keywords = yield* Schema.decodeEffect(
+							Schema.fromJsonString(Schema.Array(Schema.String)),
+						)(yield* fs.readFileString(deny));
+						// Transcripts leave this host, so the known-value scan is not optional.
+						const scan = yield* Effect.tryPromise({
+							try: () => loadOutboundScanner(),
+							catch: () => new ScannerUnavailable(),
+						});
 
-						yield* print(yield* collectTranscripts(roots, target, keywords));
-					}),
+						yield* print(yield* collectTranscripts(roots, target, keywords, { scan }));
+					}).pipe(
+						Effect.catchTag("ScannerUnavailable", () =>
+							Effect.sync(() => {
+								process.stderr.write('{"error":"scanner-unavailable"}\n');
+								process.exitCode = 2;
+							}),
+						),
+					),
 			).pipe(
 				Command.withDescription(
 					"Read Claude Code .jsonl transcripts under the folders into a redacted manifest.",

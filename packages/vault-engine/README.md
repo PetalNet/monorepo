@@ -111,23 +111,23 @@ passage is a visible block, and that every generated link resolves to a note and
 serves them over MCP (Streamable HTTP at `/mcp`, bound to `127.0.0.1:7411` by default). The CLI
 runs the same operations, decoding its flags with each operation's input schema.
 
-| Command                                                                     | Behavior                                                                            |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `recall <query> [--k N] [--passages] [--json]`                              | Claims matching the query, each with its sources and freshness.                     |
-| `remember --topic T [--source REF] [--direct W --quote Q] <text>`           | Store one sourced claim; an unsaved reference is captured first.                    |
-| `research-check <question>`                                                 | What the vault holds on a question, and which sources to re-check.                  |
-| `research-run [file]`                                                       | Write a research run tree from JSON (a file or stdin); prints the run note.         |
-| `source add\|replace\|retract`                                              | Capture a source through vault-cite; replace or retract one, flagging its claims.   |
-| `claim retract <id> --reason R`                                             | Retract a claim. Its ID stays.                                                      |
-| `reconcile`                                                                 | Flag claims whose sources were retired.                                             |
-| `project [dir]`, `lint [dir]`, `reindex`                                    | Regenerate and check the read side.                                                 |
-| `history <tier>`, `at <tier> <time>`, `status`                              | The op log, time travel and counts.                                                 |
-| `index`, `snapshot <tier>`                                                  | The claim index, or a tier's Loro snapshot, on stdout.                              |
-| `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations.  |
-| `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.        |
-| `transcripts collect <out.jsonl> <dir>... [--deny file]`                    | Read Claude Code transcripts into a redacted manifest, on the host that holds them. |
-| `transcripts ingest <manifest.jsonl> [--tier personal\|agent]`              | Write a transcript manifest into a private tier; a rerun adds nothing.              |
-| `serve [--host H] [--port P]`                                               | Serve the agent operations over MCP.                                                |
+| Command                                                                     | Behavior                                                                           |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `recall <query> [--k N] [--passages] [--json]`                              | Claims matching the query, each with its sources and freshness.                    |
+| `remember --topic T [--source REF] [--direct W --quote Q] <text>`           | Store one sourced claim; an unsaved reference is captured first.                   |
+| `research-check <question>`                                                 | What the vault holds on a question, and which sources to re-check.                 |
+| `research-run [file]`                                                       | Write a research run tree from JSON (a file or stdin); prints the run note.        |
+| `source add\|replace\|retract`                                              | Capture a source through vault-cite; replace or retract one, flagging its claims.  |
+| `claim retract <id> --reason R`                                             | Retract a claim. Its ID stays.                                                     |
+| `reconcile`                                                                 | Flag claims whose sources were retired.                                            |
+| `project [dir]`, `lint [dir]`, `reindex`                                    | Regenerate and check the read side.                                                |
+| `history <tier>`, `at <tier> <time>`, `status`                              | The op log, time travel and counts.                                                |
+| `index`, `snapshot <tier>`                                                  | The claim index, or a tier's Loro snapshot, on stdout.                             |
+| `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations. |
+| `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.       |
+| `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code transcripts into a scanned manifest, on the host that holds them. |
+| `transcripts ingest <manifest.jsonl> [--tier personal\|agent]`              | Write a transcript manifest into a private tier; a rerun adds nothing.             |
+| `serve [--host H] [--port P]`                                               | Serve the agent operations over MCP.                                               |
 
 Run `pnpm --filter @petalnet/vault-engine vault <command>`, or `node src/cli.ts`. Environment:
 
@@ -197,21 +197,30 @@ An emptied existing document gets a version with no passages; a new empty docume
 ## Transcripts
 
 Agent session transcripts are the vault's episodes: `recall` with `passages: true` finds what an
-agent did and said, by its own words. `vault transcripts collect` reads every `.jsonl` file under
-the folders it is given (Claude Code's `~/.claude/projects`) and writes one source per session and
-UTC day, split into parts of 250 passages. A passage is about 1 500 characters of consecutive
-lines, each prefixed with its time; its heading is the session and the time it starts. User and
-assistant text, tool calls (the command, message or query) and the text of tool results are kept;
-thinking, images, compaction summaries, inline data and long base64 or hex runs are not. User text
-is cut at 4 000 characters, a tool call at 1 200 and a tool result at 1 000. A message seen in an
-earlier file (a fork or resumed session copies its parent's) is kept only there. Each line is
-secret-scanned; a found secret is replaced with `[secret]`, and a line the scan still flags is
-dropped. A deny-list keyword in the file's path, the message's working directory or the line drops
-it. Collection runs where the transcripts are, so only filtered text leaves that host.
+agent did and said, by its own words. `vault transcripts collect <out.jsonl> <dir>... --deny file`
+reads every `.jsonl` file under the folders it is given (Claude Code's `~/.claude/projects`) and
+writes one source per session and UTC day, split into parts of 250 passages. A passage is about
+1 500 characters of consecutive lines, each prefixed with its time; its heading is the session and
+the time it starts. User and assistant text, tool calls (the command, message or query) and the
+text of tool results are kept; thinking, images, compaction summaries, inline data and long base64
+or hex runs are not. User text is cut at 4 000 characters, a tool call at 1 200 and a tool result at
+1 000.
+
+Every filter reads a line whole, before it is cut. A line the outbound scanner (rules and the lab's
+known secrets, below) flags is dropped whole: never redacted, because what a pattern misses of a
+secret it half-matched would survive. A deny-list keyword in the file's path, the message's working
+directory or the line drops the line. Either way the result of a dropped tool call goes too: a
+denied Read's result need not name the denied subject, and a refused `vault get`'s result is the
+secret. `--deny` is required, and collection exits 2 when the scanner is unavailable. A message
+copied into a later file (forks and resumed sessions copy their parent's) is kept only in the
+oldest file. A day that has not ended in UTC is left for a later run. Collection runs where the
+transcripts are, so only filtered text leaves that host.
 
 `vault transcripts ingest` writes the manifest into the `personal` tier (or `agent`; never
-`shared`), a few megabytes per transaction. A source already in the vault is skipped: transcripts
-are frozen once a session ends, so a rerun adds nothing.
+`shared`), a few megabytes per transaction. A source already in the vault is skipped and passages
+are never rewritten, so a rerun adds nothing; a present source whose passages differ is listed as
+`changed`. Transcript sources are left out of the Obsidian projection; recall reads them from the
+index.
 
 ## Outbound secret scanning
 

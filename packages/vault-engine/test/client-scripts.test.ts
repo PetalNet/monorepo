@@ -91,7 +91,7 @@ describe("client scripts", () => {
 			stdio: "ignore",
 		});
 		const exited = once(pull, "exit");
-		const partials = () => readdirSync(replica).filter((name) => name !== "index.sqlite");
+		const partials = () => readdirSync(replica).filter((name) => name.startsWith("index.sqlite."));
 
 		// Wait until the partial copy is on disk and the stand-in is stalled.
 		await vi.waitFor(
@@ -132,11 +132,13 @@ describe("client scripts", () => {
 		});
 
 		expect(ran.status).toBe(0);
+
 		expect(readdirSync(replica).toSorted()).toEqual([
 			"index.built",
 			"index.sqlite",
 			"index.sqlite.newnew",
 		]);
+
 		expect(readFileSync(path.join(replica, "index.sqlite"), "utf8")).toBe("a new index");
 	});
 
@@ -159,6 +161,7 @@ describe("client scripts", () => {
 			path.join(dir, "env"),
 			`VAULT_HOST=vault-host\nVAULT_REMOTE=/vault.sh\nVAULT_REPLICA=${replica}\n`,
 		);
+
 		writeFileSync(path.join(dir, "built"), "2026-11-30T01:00:00.000Z\n");
 		writeFileSync(path.join(dir, "index"), "first");
 

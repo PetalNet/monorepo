@@ -56,6 +56,17 @@ const rules: Rule[] = [
 		group: 1,
 		entropy: 3.5,
 	},
+	{
+		// A literal password on a command line; `sshpass -p "$PW"` names a variable instead.
+		id: "sshpass-password",
+		pattern: /\bsshpass\s+-p\s*["']?([^\s"'$][^\s"']{3,})/g,
+		group: 1,
+	},
+	{
+		id: "curl-user-password",
+		pattern: /\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=)["']?[^\s"':]+:([^\s"'$][^\s"']{3,})/g,
+		group: 1,
+	},
 	{ id: "matrix-synapse-token", pattern: /\bsyt_[\w=-]+_[A-Za-z0-9]{20}_[A-Za-z0-9]{6}\b/g },
 	{ id: "otp-seed", pattern: /\botpauth:\/\/\S+/gi },
 	{ id: "huggingface-token", pattern: /\bhf_[a-zA-Z0-9]{30,}\b/g },
@@ -124,29 +135,6 @@ function scanSecrets(text: string): SecretFinding[] {
 	}
 
 	return findings;
-}
-
-/** The text with each secret the scan finds replaced by `[secret]`; the rest of the text stays. */
-export function redactSecrets(text: string): string {
-	let result = text;
-
-	for (const rule of rules) {
-		result = result.replaceAll(rule.pattern, (...args: unknown[]) => {
-			const match = String(args[0]);
-			const candidate = rule.group === undefined ? match : args[rule.group];
-
-			if (
-				typeof candidate !== "string" ||
-				(rule.entropy !== undefined && !plausibleSecret(candidate, rule.entropy))
-			) {
-				return match;
-			}
-
-			return rule.group === undefined ? "[secret]" : match.replace(candidate, "[secret]");
-		});
-	}
-
-	return result;
 }
 
 /** The IDs of the rules a text matches; empty when it is clean. */

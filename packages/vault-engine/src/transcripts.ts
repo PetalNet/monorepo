@@ -1,25 +1,29 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 
 import { Effect, Schema } from "effect";
 
 import { Vault } from "./engine.ts";
 import type { NewSource } from "./engine.ts";
+import type { OutboundScanner } from "./outbound-scan.ts";
 import { Source } from "./schema.ts";
 import type { Tier } from "./schema.ts";
-import { redactSecrets, secretRules } from "./secrets.ts";
+import { secretRules } from "./secrets.ts";
 
 /**
  * Agent session transcripts (Claude Code `.jsonl` files) as recallable episodes. `collect` runs on
  * the host that holds the transcripts and writes a manifest with one source per session and UTC
- * day, already redacted and filtered, so unfiltered text never leaves that host. `ingest` writes
- * the manifest into a private tier on the vault host; sources already in the vault are left alone,
- * so a rerun over the same (frozen) transcripts adds nothing.
+ * day, already filtered, so unfiltered text never leaves that host. A line the secret scan flags is
+ * dropped whole, never redacted: what a pattern misses of a secret it half-matched would survive a
+ * redaction. `ingest` writes the manifest into a private tier on the vault host; sources already in
+ * the vault are left alone, so a rerun adds nothing. Days still being written are left for a later
+ * run, because a passage, once written, can never be completed.
  */
 
 const {
@@ -29,6 +33,7 @@ const {
 	reason: _reason,
 	...fields
 } = Source.fields;
+
 /** One line of a transcript manifest: a source as `ingest` writes it. */
 export const TranscriptSource = Schema.Struct(fields);
 
@@ -56,12 +61,12 @@ export interface CollectTranscriptsReport {
 	passages: number;
 	/** Messages seen again in a forked or resumed session's file. */
 	duplicates: number;
-	/** Blocks left out because they named a denied subject. */
+	/** Lines left out because they, or the tool call a result answers, named a denied subject. */
 	denied: number;
-	/** Blocks with a secret replaced by `[secret]`. */
-	redacted: number;
-	/** Blocks dropped because redaction did not clear the scan. */
+	/** Lines dropped because the secret scan flagged them, or the tool call a result answers. */
 	refused: number;
+	/** Session-days left for a later run because their UTC day has not ended. */
+	open: number;
 	/** Files or lines that could not be read, by origin. Paths only, never content. */
 	unreadable: string[];
 }
@@ -113,7 +118,11 @@ function callText(name: string, input: unknown): string {
 
 interface Line {
 	readonly ts: string;
+	/** The whole line; filters read this, and only `max` characters of it are kept. */
 	readonly text: string;
+	readonly max: number;
+	/** The tool call a call line makes or a result line answers. */
+	readonly call?: { readonly id: string; readonly result: boolean };
 }
 
 /** The searchable lines of one transcript record, in order; empty for anything else. */
@@ -133,9 +142,10 @@ function recordLines(record: Record<string, unknown>, limits: TranscriptLimits):
 
 	const who = record["type"] === "user" ? "user" : "assistant";
 	const content = message.content;
+	const said = who === "user" ? limits.userChars : Infinity;
 
 	if (typeof content === "string") {
-		return [{ ts, text: `${who}: ${cap(clean(content), limits.userChars)}` }];
+		return [{ ts, text: `${who}: ${clean(content)}`, max: said }];
 	}
 
 	if (!Array.isArray(content)) {
@@ -143,23 +153,33 @@ function recordLines(record: Record<string, unknown>, limits: TranscriptLimits):
 	}
 
 	return content.flatMap((block: Record<string, unknown>): Line[] => {
+		const id = typeof block["id"] === "string" ? block["id"] : block["tool_use_id"];
+		const call = (result: boolean) => (typeof id === "string" ? { call: { id, result } } : {});
+
 		switch (block["type"]) {
 			case "text": {
 				const text = clean(typeof block["text"] === "string" ? block["text"] : "");
 
-				return [{ ts, text: `${who}: ${who === "user" ? cap(text, limits.userChars) : text}` }];
+				return [{ ts, text: `${who}: ${text}`, max: said }];
 			}
 			case "tool_use": {
 				return [
 					{
 						ts,
-						text: cap(clean(callText(String(block["name"]), block["input"])), limits.callChars),
+						text: clean(callText(String(block["name"]), block["input"])),
+						max: limits.callChars,
+						...call(false),
 					},
 				];
 			}
 			case "tool_result": {
 				return [
-					{ ts, text: `result: ${cap(clean(resultText(block["content"])), limits.resultChars)}` },
+					{
+						ts,
+						text: `result: ${clean(resultText(block["content"]))}`,
+						max: limits.resultChars,
+						...call(true),
+					},
 				];
 			}
 			default: {
@@ -208,39 +228,48 @@ async function transcriptFiles(roots: readonly string[]): Promise<string[]> {
 		}
 	}
 
-	// Folder by folder, so `-home-agent/` sorts before `-home-agent--fork/`: a fork copies its
-	// parent's messages, and the parent session should keep them.
-	const segments = (file: string) => file.split(path.sep);
+	// Oldest file first, so the session a message was first written in keeps it: forks and resumed
+	// sessions copy their parent's history under the same message IDs. Path breaks ties.
+	const files = [...new Set(found)];
+	const born = new Map(
+		await Promise.all(
+			files.map(async (file) => {
+				const info = await stat(file);
 
-	return [...new Set(found)].toSorted((a, b) => {
-		const [left, right] = [segments(a), segments(b)];
+				// A copy keeps its original modification time and gets a new birth time: the earlier wins.
+				return [file, Math.min(info.birthtimeMs || Infinity, info.mtimeMs)] as const;
+			}),
+		),
+	);
 
-		for (let index = 0; index < Math.min(left.length, right.length); index++) {
-			const order = (left[index] ?? "").localeCompare(right[index] ?? "", "en");
-
-			if (order !== 0) {
-				return order;
-			}
-		}
-
-		return left.length - right.length;
-	});
+	return files.toSorted(
+		(a, b) => (born.get(a) ?? 0) - (born.get(b) ?? 0) || a.localeCompare(b, "en"),
+	);
 }
 
 const home = os.homedir();
 const originOf = (file: string) =>
 	file.startsWith(`${home}/`) ? `~/${path.relative(home, file)}` : file;
 
+export interface CollectOptions {
+	readonly limits?: TranscriptLimits;
+	/** The secret scan; the CLI passes the outbound scanner, which also knows the lab's secrets. */
+	readonly scan?: OutboundScanner;
+	/** Today's UTC date (`YYYY-MM-DD`); days from this one on are still open. */
+	readonly today?: string;
+}
+
 /**
  * Reads every transcript under `roots` and writes the manifest to `out`, one source per line.
  * `denyKeywords` names out-of-scope subjects: a file whose path names one is skipped, and so is any
- * message whose working directory or text names one.
+ * line whose working directory or text names one, and the result of a tool call that was left out.
+ * Filters read a line whole, before it is cut to its cap.
  */
 export const collectTranscripts = (
 	roots: readonly string[],
 	out: string,
 	denyKeywords: readonly string[],
-	limits: TranscriptLimits = LIMITS,
+	options: CollectOptions = {},
 ) =>
 	Effect.promise(async () => {
 		const report: CollectTranscriptsReport = {
@@ -249,16 +278,22 @@ export const collectTranscripts = (
 			passages: 0,
 			duplicates: 0,
 			denied: 0,
-			redacted: 0,
 			refused: 0,
+			open: 0,
 			unreadable: [],
 		};
+		const limits = options.limits ?? LIMITS;
+		const scan = options.scan ?? secretRules;
+		const today = options.today ?? new Date().toISOString().slice(0, 10);
+		/** Tool calls left out, and why; their results go too, counted the same way. */
+		const dropped = new Map<string, "denied" | "refused">();
 		const denied = denyKeywords.map(fold).filter(Boolean);
 		const outOfScope = (text: string) => {
 			const folded = fold(text);
 
 			return denied.some((keyword) => folded.includes(keyword));
 		};
+
 		const seen = new Set<string>();
 		const sink = createWriteStream(out);
 
@@ -276,6 +311,7 @@ export const collectTranscripts = (
 
 			if (outOfScope(origin)) {
 				report.denied++;
+
 				continue;
 			}
 
@@ -288,7 +324,7 @@ export const collectTranscripts = (
 			try {
 				const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
 
-				// oxlint-disable-next-line no-await-in-loop -- one file at a time keeps memory flat and dedup in path order.
+				// oxlint-disable-next-line no-await-in-loop -- one file at a time keeps memory flat and dedup in age order.
 				for await (const raw of lines) {
 					let record: Record<string, unknown>;
 
@@ -303,6 +339,7 @@ export const collectTranscripts = (
 					if (typeof uuid === "string") {
 						if (seen.has(uuid)) {
 							report.duplicates++;
+
 							continue;
 						}
 
@@ -312,37 +349,58 @@ export const collectTranscripts = (
 					const cwd = typeof record["cwd"] === "string" ? record["cwd"] : "";
 
 					for (const line of recordLines(record, limits)) {
-						if (outOfScope(`${cwd}\n${line.text}`)) {
-							report.denied++;
+						const leave = (counter: "denied" | "refused") => {
+							report[counter]++;
+
+							if (line.call?.result === false) {
+								dropped.set(line.call.id, counter);
+							}
+						};
+
+						const call = line.call?.result === true ? dropped.get(line.call.id) : undefined;
+
+						// A denied Read's result names nothing denied itself; a refused `vault get`'s is the secret.
+						if (call !== undefined) {
+							report[call]++;
+
 							continue;
 						}
 
-						let text = line.text;
+						if (outOfScope(`${cwd}\n${line.text}`)) {
+							leave("denied");
 
-						if (secretRules([text]).length > 0) {
-							text = redactSecrets(text);
+							continue;
+						}
 
-							if (secretRules([text]).length > 0) {
-								report.refused++;
-								continue;
-							}
+						const text = cap(line.text, line.max);
 
-							report.redacted++;
+						// Cutting a line can end a token where no pattern sees it, so both forms are scanned.
+						if (scan([line.text, text]).length > 0) {
+							leave("refused");
+
+							continue;
 						}
 
 						const day = line.ts.slice(0, 10);
 						const list = days.get(day) ?? [];
 
-						list.push({ ts: line.ts, text });
+						list.push({ ts: line.ts, text, max: line.max });
 						days.set(day, list);
 					}
 				}
 			} catch {
 				report.unreadable.push(origin);
+
 				continue;
 			}
 
 			for (const [day, lines] of [...days].toSorted(([a], [b]) => a.localeCompare(b))) {
+				if (day >= today) {
+					report.open++;
+
+					continue;
+				}
+
 				const chunks: { ts: string; text: string }[] = [];
 				let current: { ts: string; text: string } | undefined;
 
@@ -409,6 +467,8 @@ export interface IngestTranscriptsReport {
 	passages: number;
 	/** Already in the vault from an earlier run. */
 	present: number;
+	/** Present sources whose manifest passages differ from the vault's: never rewritten, only named. */
+	changed: string[];
 	/** Refused by the write checks, by source ID and reason. Never content. */
 	refused: { id: string; reason: string }[];
 }
@@ -420,13 +480,26 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 ) {
 	const vault = yield* Vault;
 	const view = yield* vault.view;
-	const report: IngestTranscriptsReport = { sources: 0, passages: 0, present: 0, refused: [] };
+	const report: IngestTranscriptsReport = {
+		sources: 0,
+		passages: 0,
+		present: 0,
+		changed: [],
+		refused: [],
+	};
 	const batches: NewSource[][] = [];
 	let size = Infinity;
 
 	for (const source of sources) {
-		if (view.locate(source.id) !== undefined) {
+		const present = view.source(source.id);
+
+		if (present !== undefined) {
 			report.present++;
+
+			if (!isDeepStrictEqual(present.passages, source.passages)) {
+				report.changed.push(source.id);
+			}
+
 			continue;
 		}
 
