@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# dessa-watch: wake Janet once when Block's Dessa waitlist opens. Today the form posts to an empty endpoint and
+# the page says "coming soon"; when either goes away the waitlist may be open.
+set -u
+state="${JANET_WATCH_STATE:-$HOME/.local/state/janet-watch}/dessa-watch.fired"
+mkdir -p "$(dirname "$state")"
+[ -f "$state" ] && exit 0
+page=$(curl -fsL -m 60 -A "Mozilla/5.0" https://block.xyz/dessa) || exit 0
+if ! grep -q 'fetch("",{method:"POST"' <<<"$page" || ! grep -qi 'coming soon' <<<"$page"; then
+	self-note "[dessa-watch] Block's Dessa page changed: the waitlist may be open (empty form endpoint or 'coming soon' gone). Check https://block.xyz/dessa and act on the 10-25 waitlist ask, then disable the dessa-watch timer." &&
+		touch "$state"
+fi

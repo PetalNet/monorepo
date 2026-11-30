@@ -174,6 +174,20 @@ rec {
     commands.kuma-sync = "apps/kuma-sync/src/main.ts";
   };
 
+  janet-watch = nodeScripts {
+    name = "janet-watch";
+    runtimeInputs = [ pkgs.bash pkgs.coreutils pkgs.curl pkgs.gnugrep pkgs.jq pkgs.openssh ];
+    files = [ ../apps/janet-watch/src/self-note.ts ../apps/janet-watch/bin ];
+    commands.self-note = "apps/janet-watch/src/self-note.ts";
+    extraInstall = ''
+      for watcher in celld-watch code-mode-watch dessa-watch proxmox-update-watch; do
+        makeWrapper ${pkgs.bash}/bin/bash "$out/bin/$watcher" \
+          --add-flags "$out/lib/apps/janet-watch/bin/$watcher" \
+          --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.curl pkgs.gnugrep pkgs.jq pkgs.openssh ]}"
+      done
+    '';
+  };
+
   astrolabe-quota = nodeScripts {
     name = "astrolabe-quota";
     runtimeInputs = [ pkgs.openssh ];
