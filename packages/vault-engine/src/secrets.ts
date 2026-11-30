@@ -56,6 +56,17 @@ const rules: Rule[] = [
 		group: 1,
 		entropy: 3.5,
 	},
+	{
+		// A literal password on a command line; `sshpass -p "$PW"` names a variable instead.
+		id: "sshpass-password",
+		pattern: /\bsshpass\s+-p\s*["']?([^\s"'$][^\s"']{3,})/g,
+		group: 1,
+	},
+	{
+		id: "curl-user-password",
+		pattern: /\bcurl\b[^\n]*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s"':]+:([^\s"'$][^\s"']{3,})/g,
+		group: 1,
+	},
 	{ id: "matrix-synapse-token", pattern: /\bsyt_[\w=-]+_[A-Za-z0-9]{20}_[A-Za-z0-9]{6}\b/g },
 	{ id: "otp-seed", pattern: /\botpauth:\/\/\S+/gi },
 	{ id: "huggingface-token", pattern: /\bhf_[a-zA-Z0-9]{30,}\b/g },

@@ -98,6 +98,30 @@ const PassageRow = Schema.Struct({
 
 export const indexPath = (root: string) => path.join(root, "index.sqlite");
 
+/** When the index was last rebuilt, or nothing when there is no index yet. */
+export const indexBuilt = Effect.gen(function* () {
+	const vault = yield* Vault;
+	const fs = yield* FileSystem.FileSystem;
+
+	if (!(yield* fs.exists(indexPath(vault.root)))) {
+		return undefined;
+	}
+
+	return yield* Effect.acquireUseRelease(
+		Effect.sync(() => new DatabaseSync(indexPath(vault.root), { readOnly: true })),
+		(db) =>
+			Effect.sync(() => {
+				const row = db.prepare("SELECT value FROM meta WHERE key = 'built'").get();
+
+				return typeof row?.["value"] === "string" ? row["value"] : undefined;
+			}),
+		(db) =>
+			Effect.sync(() => {
+				db.close();
+			}),
+	);
+});
+
 /** Rebuilds the claim index from the documents and swaps it in with one rename. */
 export const reindex = Effect.gen(function* () {
 	const vault = yield* Vault;

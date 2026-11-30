@@ -410,8 +410,12 @@ function render(view: VaultView, now: Date): Map<string, string> {
 			topicFile(tier, topic);
 		}
 
+		// Transcripts are tens of thousands of passages that recall reads from the index; as notes they
+		// would make every write rewrite a hundred megabytes.
 		for (const source of Object.values(state.sources)) {
-			sourceFile(tier, source);
+			if (source.kind !== "transcript") {
+				sourceFile(tier, source);
+			}
 		}
 
 		for (const run of Object.values(state.runs)) {

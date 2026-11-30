@@ -16,9 +16,10 @@ import { CaptureFailed, ScannerUnavailable, SecretFound, WriteRejected } from ".
 import { ManifestEntry, migrate } from "./migrate.ts";
 import { loadOutboundScanner } from "./outbound-scan.ts";
 import { lint, project } from "./project.ts";
-import { indexPath, reindex } from "./recall.ts";
+import { indexBuilt, indexPath, reindex } from "./recall.ts";
 import { Cite } from "./research.ts";
 import { tiers } from "./schema.ts";
+import { TranscriptSource, collectTranscripts, ingestTranscripts } from "./transcripts.ts";
 
 const print = (value: unknown) =>
 	Console.log(typeof value === "string" ? value : JSON.stringify(value, null, 1));
@@ -195,6 +196,11 @@ const commands = [
 			process.stdout.write(bytes);
 		}),
 	).pipe(Command.withDescription("Write the claim index to stdout, for a read replica.")),
+	Command.make("index-built", {}, () =>
+		Effect.flatMap(indexBuilt, (built) => print(built ?? "")),
+	).pipe(
+		Command.withDescription("When the claim index was last rebuilt; empty when there is none."),
+	),
 	Command.make("snapshot", { tier: tierArgument }, ({ tier: chosen }) =>
 		Effect.gen(function* () {
 			process.stdout.write(yield* (yield* Vault).snapshot(chosen));
@@ -281,6 +287,71 @@ const commands = [
 		Command.withDescription(
 			"Build a migration manifest from a gallery database, note folders and a vault-cite index.",
 		),
+	),
+	Command.make("transcripts").pipe(
+		Command.withDescription("Agent session transcripts as recallable episodes."),
+		Command.withSubcommands([
+			Command.make(
+				"collect",
+				{
+					out: Argument.String("out"),
+					roots: Argument.String("dir").pipe(Argument.variadic({ min: 1 })),
+					// Required: without it nothing private would be kept out.
+					deny: Flag.String("deny"),
+				},
+				({ out: target, roots, deny }) =>
+					Effect.gen(function* () {
+						const fs = yield* FileSystem.FileSystem;
+						const keywords = yield* Schema.decodeEffect(
+							Schema.fromJsonString(Schema.Array(Schema.String)),
+						)(yield* fs.readFileString(deny));
+						// Transcripts leave this host, so the known-value scan is not optional.
+						const scan = yield* Effect.tryPromise({
+							try: () => loadOutboundScanner(),
+							catch: () => new ScannerUnavailable(),
+						});
+
+						yield* print(yield* collectTranscripts(roots, target, keywords, { scan }));
+					}).pipe(
+						Effect.catchTag("ScannerUnavailable", () =>
+							Effect.sync(() => {
+								process.stderr.write('{"error":"scanner-unavailable"}\n');
+								process.exitCode = 2;
+							}),
+						),
+					),
+			).pipe(
+				Command.withDescription(
+					"Read Claude Code .jsonl transcripts under the folders into a redacted manifest.",
+				),
+			),
+			Command.make(
+				"ingest",
+				{
+					manifest: Argument.String("manifest"),
+					// Transcripts are private: never the shared tier.
+					tier: optional(Flag.Literals("tier", ["personal", "agent"] as const)),
+				},
+				({ manifest, tier: chosen }) =>
+					Effect.gen(function* () {
+						const fs = yield* FileSystem.FileSystem;
+						const sources = yield* Schema.decodeEffect(
+							Schema.Array(Schema.fromJsonString(TranscriptSource)),
+						)((yield* fs.readFileString(manifest)).split("\n").filter(Boolean));
+						const result = yield* ingestTranscripts(
+							sources,
+							Option.getOrElse(chosen, () => "personal" as const),
+						);
+
+						yield* refresh;
+						yield* print(result);
+					}),
+			).pipe(
+				Command.withDescription(
+					"Write a transcript manifest into a private tier (default personal); a rerun adds nothing.",
+				),
+			),
+		]),
 	),
 	Command.make("status", {}, () =>
 		Effect.gen(function* () {

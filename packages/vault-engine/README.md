@@ -125,6 +125,8 @@ runs the same operations, decoding its flags with each operation's input schema.
 | `index`, `snapshot <tier>`                                                  | The claim index, or a tier's Loro snapshot, on stdout.                             |
 | `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations. |
 | `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.       |
+| `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code transcripts into a scanned manifest, on the host that holds them. |
+| `transcripts ingest <manifest.jsonl> [--tier personal\|agent]`              | Write a transcript manifest into a private tier; a rerun adds nothing.             |
 | `serve [--host H] [--port P]`                                               | Serve the agent operations over MCP.                                               |
 
 Run `pnpm --filter @petalnet/vault-engine vault <command>`, or `node src/cli.ts`. Environment:
@@ -191,6 +193,36 @@ flags claims in other tiers. Old passages stay intact. Reverting to an older tex
 version. A refused replacement leaves the previous source active. Changes to the capture timestamp
 alone do not create a version. A retracted, broken, cyclic or foreign replacement chain is excluded.
 An emptied existing document gets a version with no passages; a new empty document is excluded.
+
+## Transcripts
+
+Agent session transcripts are the vault's episodes: `recall` with `passages: true` finds what an
+agent did and said, by its own words. `vault transcripts collect <out.jsonl> <dir>... --deny file`
+reads every `.jsonl` file under the folders it is given (Claude Code's `~/.claude/projects`) and
+writes one source per session and UTC day, split into parts of 250 passages. A passage is about
+1 500 characters of consecutive lines, each prefixed with its time; its heading is the session and
+the time it starts. User and assistant text, tool calls (the command, message or query) and the
+text of tool results are kept; thinking, images, compaction summaries, inline data and long base64
+or hex runs are not. User text is cut at 4 000 characters, a tool call at 1 200 and a tool result at
+1 000.
+
+Every filter reads a line whole, before it is cut. A line the outbound scanner (rules and the lab's
+known secrets, below) flags is dropped whole: never redacted, because what a pattern misses of a
+secret it half-matched would survive. A deny-list keyword in the file's path, the message's working
+directory or the line drops the line. Either way the result of a dropped tool call goes too: a
+denied Read's result need not name the denied subject, and a refused `vault get`'s result is the
+secret. `--deny` is required, and collection exits 2 when the scanner is unavailable. A message
+copied into a later file (forks and resumed sessions copy their parent's) is kept only in the
+oldest file, so always collect the same roots: a source is named by its file, and a fork whose
+parent is no longer read would emit that history again under new names. A day that has not ended in
+UTC is left for a later run. The manifest is written mode 600. Collection runs where the
+transcripts are, so only filtered text leaves that host.
+
+`vault transcripts ingest` writes the manifest into the `personal` tier (or `agent`; never
+`shared`), a few megabytes per transaction. A source already in the vault is skipped and passages
+are never rewritten, so a rerun adds nothing; a present source whose passages differ is listed as
+`changed`. Transcript sources are left out of the Obsidian projection; recall reads them from the
+index.
 
 ## Outbound secret scanning
 

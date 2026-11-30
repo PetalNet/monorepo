@@ -82,6 +82,7 @@ const SourceKind = Schema.Literals([
 	"memory",
 	"gallery",
 	"context",
+	"transcript",
 ]);
 
 export const Source = Schema.Struct({
