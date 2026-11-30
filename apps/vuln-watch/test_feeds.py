@@ -139,6 +139,23 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(record['kev'])
         self.assertIn('2.0', record['fix'])
 
+    def test_tracked_osv_bindings_do_not_grow_across_runs(self):
+        assets = [asset(service='widget', exposure='internal'), asset('two', service='widget', exposure='internal')]
+        for a in assets:
+            a['packages'] = [dict(ecosystem='PyPI', name='widget', version='1.2.3')]
+        vuln = {'vulns': [dict(id='GHSA-2345-6789-abcd', aliases=[CID], summary='Test')]}
+        at = watcher.now()
+        inv = dict(collected_at=at, assets=assets, gaps=[])
+        db = watcher.database(self.path / 'growth.sqlite')
+        self.addCleanup(db.close)
+        config = {}
+        for _ in range(3):
+            result, _ = self.run_ingest(assets, osv=vuln, config=config)
+            watcher.reconcile(db, inv, result, at, emit_digest=False)
+            config = {'_tracked_advisories': [json.loads(r[0]) for r in db.execute('SELECT payload FROM advisories')],
+                      '_tracked_osv': [dict(r) for r in db.execute('SELECT * FROM osv_tracking')]}
+        self.assertEqual(['one', 'two'], sorted(b['asset_id'] for b in config['_tracked_advisories'][0]['osv_bindings']))
+
     def test_vendor_bounds_require_explicit_package_binding(self):
         advisory = dict(ghsa_id='GHSA-2345-6789-abcd', vulnerabilities=[dict(
             package=dict(ecosystem='pip', name='widget'), vulnerable_version_range='>= 1, < 2',
