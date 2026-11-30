@@ -65,14 +65,13 @@
 					/>
 				</div>
 				<div class="form-group">
-					<label for="password" class="form-label">Password (4-8 characters)</label>
+					<label for="password" class="form-label">Password (at least 8 characters)</label>
 					<input
 						type="password"
 						id="password"
 						name="password"
 						required
-						minlength="4"
-						maxlength="8"
+						minlength="8"
 						class="form-input"
 					/>
 				</div>

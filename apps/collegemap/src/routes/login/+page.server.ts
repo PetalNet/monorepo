@@ -46,7 +46,7 @@ export const actions: Actions = {
 		}
 
 		// Verify password
-		const valid = await verifyPassword(password, user.passwordHash);
+		const valid = await verifyPassword(user, password);
 
 		if (!valid) {
 			return fail(400, {
