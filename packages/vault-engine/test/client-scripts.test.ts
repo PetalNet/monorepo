@@ -187,6 +187,7 @@ describe("client scripts", () => {
 			path.join(dir, "env"),
 			`VAULT_HOST=vault-host\nVAULT_REMOTE=/vault.sh\nVAULT_REPLICA=${replica}\n`,
 		);
+
 		stops.push(() => {
 			if (existsSync(path.join(dir, "ssh.pid"))) {
 				try {
@@ -209,6 +210,7 @@ describe("client scripts", () => {
 			},
 			{ timeout: 10_000, interval: 25 },
 		);
+
 		expect(existsSync(path.join(replica, "pull.lock"))).toBe(true);
 
 		pull.kill("SIGTERM");
