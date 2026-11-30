@@ -40,7 +40,9 @@ const out = spawnSync(
 		maxBuffer: 64 << 20,
 	},
 );
-if (out.status !== 0) throw new Error(`reading the docker host failed (ssh exit ${out.status})`);
+if (out.status !== 0) {
+	throw new Error(`reading the docker host failed (ssh exit ${out.status})`);
+}
 const lines = out.stdout
 	.split("\n")
 	.filter(Boolean)
@@ -52,12 +54,16 @@ const routers = lines.at(-4);
 const apps = lines.slice(0, -4).flatMap((page) => page.results);
 
 const listeners: Listeners = { containers: new Map(), lanPorts: new Set() };
-for (const { Names, Ports } of ps)
-	for (const m of Ports.matchAll(/(?:[\d.]+|\[::\]):(\d+)->\d+\/tcp/g))
+for (const { Names, Ports } of ps) {
+	for (const m of Ports.matchAll(/(?:[\d.]+|\[::\]):(\d+)->\d+\/tcp/g)) {
 		listeners.containers.set(Number(m[1]), Names);
+	}
+}
 for (const addr of ss) {
 	const m = /^(0\.0\.0\.0|\*|\[::\]):(\d+)$/.exec(addr);
-	if (m) listeners.lanPorts.add(Number(m[2]));
+	if (m) {
+		listeners.lanPorts.add(Number(m[2]));
+	}
 }
 
 const port = 30000 + Math.floor(Math.random() * 20000);
@@ -75,55 +81,75 @@ const tunnel = spawn(
 	],
 	{ stdio: "ignore" },
 );
+const sleep = (ms: number) =>
+	new Promise((resolve) => {
+		setTimeout(resolve, ms);
+	});
+
+// The forward takes a moment to listen; try for about ten seconds.
+async function connect(tries: number): Promise<Kuma> {
+	await sleep(500);
+	return Kuma.connect(`http://127.0.0.1:${port}`).catch((error: unknown) => {
+		if (tries <= 1) {
+			throw error;
+		}
+		return connect(tries - 1);
+	});
+}
+
 let kuma: Kuma | undefined;
 try {
-	for (let i = 0; !kuma; i++) {
-		await new Promise((r) => setTimeout(r, 500));
-		kuma = await Kuma.connect(`http://127.0.0.1:${port}`).catch((e) => {
-			if (i > 20) throw e;
-			return undefined;
-		});
-	}
+	kuma = await connect(20);
 	const p = plan(apps, routers, services, listeners, Object.values(kuma.monitors), config);
-
-	const show = (d: Desired) =>
-		`${d.name} <${d.host}> ${d.target.type === "docker" ? `container ${d.target.docker_container}` : d.target.url}`;
-	console.log(
+	const report: string[] = [
 		`${p.desired.length} apps to monitor: ${p.create.length} new, ${p.update.length} changed, ${p.pause.length} to pause`,
-	);
-	for (const d of p.create) console.log(`  + ${show(d)}`);
-	for (const u of p.update) console.log(`  ~ #${u.id} ${show(u.desired)}`);
-	for (const x of p.pause) console.log(`  - #${x.id} ${x.host} (no longer an Authentik app)`);
-	console.log(`${p.skipped.length} hosts skipped:`);
-	for (const s of p.skipped) console.log(`  . ${s.host} (${s.slugs.join(", ")}): ${s.reason}`);
-	if (p.overlaps.length) console.log(`hand-made monitors on a managed host, left as they are:`);
-	for (const o of p.overlaps) console.log(`  = #${o.id} ${o.name} <${o.host}>`);
+		...p.create.map((d) => `  + ${show(d)}`),
+		...p.update.map((u) => `  ~ #${u.id} ${show(u.desired)}`),
+		...p.pause.map((x) => `  - #${x.id} ${x.host} (no longer an Authentik app)`),
+		`${p.skipped.length} hosts skipped:`,
+		...p.skipped.map((s) => `  . ${s.host} (${s.slugs.join(", ")}): ${s.reason}`),
+		...(p.overlaps.length > 0 ? ["hand-made monitors on a managed host, left as they are:"] : []),
+		...p.overlaps.map((o) => `  = #${o.id} ${o.name} <${o.host}>`),
+	];
+	console.log(report.join("\n"));
 
-	if (!apply) {
-		console.log("dry run; pass --apply to write");
-	} else {
-		let dockerHost = kuma.dockerHosts.find((h) => h.dockerDaemon === "/var/run/docker.sock")?.id;
-		if (!dockerHost && p.desired.some((d) => d.target.type === "docker"))
-			dockerHost = (
-				await kuma.call(
-					"addDockerHost",
-					{ name: "rackbaby (.14)", dockerType: "socket", dockerDaemon: "/var/run/docker.sock" },
-					null,
-				)
-			).id;
-		for (const d of p.create) await kuma.call("add", monitor(d, dockerHost ?? null));
-		for (const u of p.update)
-			await kuma.call("editMonitor", {
-				...kuma.monitors[u.id],
-				...monitor(u.desired, dockerHost ?? null),
-				id: u.id,
-			});
-		for (const x of p.pause) await kuma.call("pauseMonitor", x.id);
+	if (apply) {
+		let dockerHost =
+			kuma.dockerHosts.find((h) => h.dockerDaemon === "/var/run/docker.sock")?.id ?? null;
+		if (dockerHost === null && p.desired.some((d) => d.target.type === "docker")) {
+			const added = await kuma.call(
+				"addDockerHost",
+				{ name: "rackbaby (.14)", dockerType: "socket", dockerDaemon: "/var/run/docker.sock" },
+				null,
+			);
+			dockerHost = added.id ?? null;
+		}
+		const k = kuma;
+		// One change at a time: Kuma starts each monitor as it saves it, and the lab box has 4 CPUs.
+		const steps = [
+			...p.create.map((d) => () => k.call("add", monitor(d, dockerHost))),
+			...p.update.map(
+				(u) => () =>
+					k.call("editMonitor", {
+						...k.monitors[u.id],
+						...monitor(u.desired, dockerHost),
+						id: u.id,
+					}),
+			),
+			...p.pause.map((x) => () => k.call("pauseMonitor", x.id)),
+		];
+		await steps.reduce<Promise<unknown>>((done, step) => done.then(step), Promise.resolve());
 		console.log("applied");
+	} else {
+		console.log("dry run; pass --apply to write");
 	}
 } finally {
 	kuma?.close();
 	tunnel.kill();
+}
+
+function show(d: Desired) {
+	return `${d.name} <${d.host}> ${d.target.type === "docker" ? `container ${d.target.docker_container}` : d.target.url}`;
 }
 
 // A new monitor, from Kuma's own form defaults. A backend that answers at all (even 401 or a redirect to its
