@@ -1,4 +1,4 @@
-import { env } from "$env/dynamic/private";
+import { SESSION_SECRET } from "$app/env/private";
 import type { Cookies } from "@sveltejs/kit";
 import { eq, and } from "drizzle-orm";
 
@@ -10,10 +10,10 @@ const SESSION_COOKIE = "session";
 
 // Signs the session cookie. Read from the environment with no default: this repo is public, so
 // any literal here is a published signing key, and a known key plus a user id (the ids are on
-// the public calendar page) is a valid session. Read on use, not at import, so the build's
+// the public calendar page) is a valid session. Checked on use, not at import, so the build's
 // postbuild analyse can load this module without a secret; every sign and verify fails closed.
 function sessionSecret(): string {
-	const secret = env.SESSION_SECRET;
+	const secret = SESSION_SECRET;
 
 	if (!secret) {
 		throw new Error(
