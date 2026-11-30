@@ -1,11 +1,10 @@
 // Configuration. All secrets come from files or env — never hardcoded.
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import nodePath from "node:path";
 
 import { parseHomeserver, ROOM_ID_RE } from "./matrix.js";
 
-const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PROJECT_ROOT = nodePath.join(import.meta.dirname, "..");
 
 function readSecretFile(path) {
 	return readFileSync(path, "utf8").trim();
@@ -23,32 +22,52 @@ function readSecretFile(path) {
  */
 export function loadConfig(env, { requireMatrix = true } = {}) {
 	let githubToken = env.GH_TOKEN || null;
-	if (!githubToken && env.GH_TOKEN_FILE) githubToken = readSecretFile(env.GH_TOKEN_FILE);
-	if (!githubToken) throw new Error("no GitHub token: set GH_TOKEN_FILE (preferred) or GH_TOKEN");
+
+	if (!githubToken && env.GH_TOKEN_FILE) {
+		githubToken = readSecretFile(env.GH_TOKEN_FILE);
+	}
+
+	if (!githubToken) {
+		throw new Error("no GitHub token: set GH_TOKEN_FILE (preferred) or GH_TOKEN");
+	}
 
 	let matrixToken = env.MATRIX_TOKEN || null;
+
 	if (!matrixToken && env.MATRIX_TOKEN_FILE) {
 		matrixToken = readSecretFile(env.MATRIX_TOKEN_FILE);
 	}
+
 	const matrixHomeserver = env.MATRIX_HOMESERVER ? parseHomeserver(env.MATRIX_HOMESERVER) : null;
-	if (env.MATRIX_HOMESERVER && !matrixHomeserver)
+
+	if (env.MATRIX_HOMESERVER && !matrixHomeserver) {
 		throw new Error("MATRIX_HOMESERVER must be an https:// URL with a host");
+	}
+
 	const matrixRoomIds = (env.MATRIX_ROOM_IDS || "")
 		.split(",")
 		.map((r) => r.trim())
 		.filter(Boolean);
+
 	if (requireMatrix) {
-		if (!matrixHomeserver)
+		if (!matrixHomeserver) {
 			throw new Error("MATRIX_HOMESERVER must be set to an https:// URL with a host");
-		if (!matrixToken)
+		}
+
+		if (!matrixToken) {
 			throw new Error("no Matrix token: set MATRIX_TOKEN_FILE (preferred) or MATRIX_TOKEN");
-		if (!matrixRoomIds.length)
+		}
+
+		if (matrixRoomIds.length === 0) {
 			throw new Error("MATRIX_ROOM_IDS must list at least one !room:server id");
+		}
 	}
+
 	// Validate room shapes whenever given, even in dry-run, so a typo fails at
 	// startup instead of on the first event.
 	for (const r of matrixRoomIds) {
-		if (!ROOM_ID_RE.test(r)) throw new Error(`MATRIX_ROOM_IDS: not a !room:server id: ${r}`);
+		if (!ROOM_ID_RE.test(r)) {
+			throw new Error(`MATRIX_ROOM_IDS: not a !room:server id: ${r}`);
+		}
 	}
 
 	return {
@@ -56,7 +75,7 @@ export function loadConfig(env, { requireMatrix = true } = {}) {
 		matrixHomeserver,
 		matrixToken,
 		matrixRoomIds,
-		stateFile: env.STATE_FILE || join(PROJECT_ROOT, "state", "seen.json"),
+		stateFile: env.STATE_FILE || nodePath.join(PROJECT_ROOT, "state", "seen.json"),
 		pollIntervalSec: clampInt(env.POLL_INTERVAL_SEC, 60, 3600, 120),
 		maxPerPoll: clampInt(env.MAX_PER_POLL, 1, 50, 10),
 		// Strict cap on GitHub requests per cycle, enrichment included.
@@ -81,6 +100,10 @@ export const DEFAULT_SKIP_MERGED_BY = ["renovate[bot]", "dependabot[bot]"];
 
 function clampInt(raw, min, max, dflt) {
 	const n = Number.parseInt(raw ?? "", 10);
-	if (!Number.isFinite(n)) return dflt;
+
+	if (!Number.isFinite(n)) {
+		return dflt;
+	}
+
 	return Math.min(max, Math.max(min, n));
 }

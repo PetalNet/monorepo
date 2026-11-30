@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+
+import { test } from "vitest";
 
 import { apiToHtmlUrl, getViewerLogin, listNotifications, enrich } from "../src/github.js";
 
@@ -8,10 +9,12 @@ test("apiToHtmlUrl converts pulls and issues", () => {
 		apiToHtmlUrl("https://api.github.com/repos/PetalNet/tasks/pulls/42"),
 		"https://github.com/PetalNet/tasks/pull/42",
 	);
+
 	assert.equal(
 		apiToHtmlUrl("https://api.github.com/repos/o/r/issues/7"),
 		"https://github.com/o/r/issues/7",
 	);
+
 	assert.equal(apiToHtmlUrl("https://evil.com/repos/o/r/pulls/1"), "");
 	assert.equal(apiToHtmlUrl(null), "");
 });
@@ -20,9 +23,12 @@ test("listNotifications sends auth header and parses array", async () => {
 	const calls = [];
 	const fetchImpl = async (url, init) => {
 		calls.push({ url, init });
-		return new Response(JSON.stringify([{ id: "1" }]), { status: 200 });
+
+		return Response.json([{ id: "1" }], { status: 200 });
 	};
+
 	const out = await listNotifications({ token: "tok", fetchImpl });
+
 	assert.equal(out.length, 1);
 	assert.ok(calls[0].url.startsWith("https://api.github.com/notifications"));
 	assert.equal(calls[0].init.headers.Authorization, "Bearer tok");
@@ -32,15 +38,21 @@ test("listNotifications sends auth header and parses array", async () => {
 
 test("no outward-facing header leaks an internal task id", async () => {
 	let headers;
+
 	await getViewerLogin({
 		token: "t",
 		fetchImpl: async (_u, init) => {
 			headers = init.headers;
-			return new Response(JSON.stringify({ login: "x" }), { status: 200 });
+
+			return Response.json({ login: "x" }, { status: 200 });
 		},
 	});
+
 	for (const [k, v] of Object.entries(headers)) {
-		if (k === "Authorization") continue;
+		if (k === "Authorization") {
+			continue;
+		}
+
 		assert.equal(/task-\d+/i.test(String(v)), false, `${k}: ${v}`);
 	}
 });
@@ -51,6 +63,7 @@ test("listNotifications: bare 304 and 401 both throw (never a silent empty list)
 			listNotifications({ token: "t", fetchImpl: async () => new Response(null, { status: 304 }) }),
 		/304/,
 	);
+
 	await assert.rejects(
 		() =>
 			listNotifications({ token: "t", fetchImpl: async () => new Response("{}", { status: 401 }) }),
@@ -61,8 +74,9 @@ test("listNotifications: bare 304 and 401 both throw (never a silent empty list)
 test("getViewerLogin returns the authenticated user's login", async () => {
 	const login = await getViewerLogin({
 		token: "t",
-		fetchImpl: async () => new Response(JSON.stringify({ login: "octo-viewer" }), { status: 200 }),
+		fetchImpl: async () => Response.json({ login: "octo-viewer" }, { status: 200 }),
 	});
+
 	assert.equal(login, "octo-viewer");
 });
 
@@ -70,12 +84,15 @@ test("enrich only fetches api.github.com URLs", async () => {
 	let fetched = false;
 	const fetchImpl = async () => {
 		fetched = true;
+
 		return new Response("{}", { status: 200 });
 	};
+
 	const out = await enrich(
 		{ subject: { latest_comment_url: "https://evil.com/steal-token" } },
 		{ token: "t", fetchImpl },
 	);
+
 	assert.equal(fetched, false);
 	assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
 });
@@ -90,6 +107,7 @@ test("enrich returns nulls without fetching when there is no comment URL", async
 			},
 		},
 	);
+
 	assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
 });
 
@@ -100,20 +118,23 @@ test("enrich fails closed when latest_comment_url is the subject PR/issue URL (n
 	let fetched = false;
 	const fetchImpl = async () => {
 		fetched = true;
-		return new Response(
-			JSON.stringify({
+
+		return Response.json(
+			{
 				user: { login: "lishaduck" },
 				body: "the PR body text",
 				html_url: "https://github.com/PetalNet/monorepo/pull/350",
-			}),
+			},
 			{ status: 200 },
 		);
 	};
+
 	const prUrl = "https://api.github.com/repos/PetalNet/monorepo/pulls/350";
 	const out = await enrich(
 		{ subject: { url: prUrl, latest_comment_url: prUrl } },
 		{ token: "t", fetchImpl },
 	);
+
 	assert.equal(fetched, false, "must not fetch the PR itself as if it were a comment");
 	assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
 });
@@ -133,10 +154,12 @@ test("enrich fails closed when latest_comment_url is a bare PR/issue URL != subj
 			token: "t",
 			fetchImpl: async () => {
 				fetched = true;
+
 				return new Response("{}", { status: 200 });
 			},
 		},
 	);
+
 	assert.equal(fetched, false);
 	assert.deepEqual(out, { author: null, body: null, htmlUrl: null });
 });
@@ -144,15 +167,17 @@ test("enrich fails closed when latest_comment_url is a bare PR/issue URL != subj
 test("enrich follows a genuine comment/review endpoint", async () => {
 	const fetchImpl = async (url) => {
 		assert.ok(String(url).includes("/comments/"));
-		return new Response(
-			JSON.stringify({
+
+		return Response.json(
+			{
 				user: { login: "codexbot" },
 				body: "a real review comment",
 				html_url: "https://github.com/o/r/pull/1#issuecomment-1",
-			}),
+			},
 			{ status: 200 },
 		);
 	};
+
 	const out = await enrich(
 		{
 			subject: {
@@ -162,6 +187,7 @@ test("enrich follows a genuine comment/review endpoint", async () => {
 		},
 		{ token: "t", fetchImpl },
 	);
+
 	assert.equal(out.author, "codexbot");
 	assert.equal(out.body, "a real review comment");
 });

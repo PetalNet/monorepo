@@ -1,3 +1,4 @@
+/* oxlint-disable eslint/no-await-in-loop -- GitHub requests are sequential by design: they share one per-cycle request budget and rate-limit state. */
 // GitHub REST client: notifications list + best-effort enrichment.
 // Read-only except markThreadRead: after a thread is delivered we mark it read
 // (PATCH /notifications/threads/{id}), which makes last_read_at a real watermark.
@@ -7,8 +8,8 @@ const API = "https://api.github.com";
 // Latest REST API version (GET /versions -> ["2026-03-10","2022-11-28"]).
 // Its breaking changes (merge_commit_sha, singular assignee, has_downloads, ...)
 // touch no field this client reads.
-export const GITHUB_API_VERSION = "2026-03-10";
-export const USER_AGENT = "PetalNet/gh-matrix-notify";
+const GITHUB_API_VERSION = "2026-03-10";
+const USER_AGENT = "PetalNet/gh-matrix-notify";
 
 function ghHeaders(token) {
 	return {
@@ -29,24 +30,36 @@ export async function listNotifications({ token, fetchImpl = fetch }) {
 	const res = await fetchImpl(`${API}/notifications?all=false&per_page=50`, {
 		headers: ghHeaders(token),
 	});
+
 	// A bare 304 means a conditional request was made without a cached body to
 	// replay; treating it as "no notifications" would silently skip work.
 	if (!res.ok) {
 		throw new Error(`GitHub /notifications failed: ${res.status}`);
 	}
+
 	const body = await res.json();
-	if (!Array.isArray(body)) throw new Error("GitHub /notifications: non-array body");
+
+	if (!Array.isArray(body)) {
+		throw new TypeError("GitHub /notifications: non-array body");
+	}
+
 	return body;
 }
 
 /** Resolve the authenticated GitHub user's login. */
 export async function getViewerLogin({ token, fetchImpl = fetch }) {
 	const res = await fetchImpl(`${API}/user`, { headers: ghHeaders(token) });
-	if (!res.ok) throw new Error(`GitHub /user failed: ${res.status}`);
+
+	if (!res.ok) {
+		throw new Error(`GitHub /user failed: ${res.status}`);
+	}
+
 	const body = await res.json();
+
 	if (typeof body?.login !== "string" || !body.login.trim()) {
 		throw new Error("GitHub /user: missing login");
 	}
+
 	return body.login.trim();
 }
 
@@ -56,11 +69,19 @@ export async function getViewerLogin({ token, fetchImpl = fetch }) {
  * https://github.com/o/r/issues/7 Returns "" when the shape is unrecognized.
  */
 export function apiToHtmlUrl(apiUrl) {
-	if (typeof apiUrl !== "string") return "";
-	const m = apiUrl.match(
-		/^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/(pulls|issues|releases|commits)\/(.+)$/,
-	);
-	if (!m) return "";
+	if (typeof apiUrl !== "string") {
+		return "";
+	}
+
+	const m =
+		/^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/(pulls|issues|releases|commits)\/(.+)$/.exec(
+			apiUrl,
+		);
+
+	if (!m) {
+		return "";
+	}
+
 	const [, owner, repo, kind, rest] = m;
 	const webKind =
 		kind === "pulls"
@@ -70,6 +91,7 @@ export function apiToHtmlUrl(apiUrl) {
 				: kind === "commits"
 					? "commit"
 					: "issues";
+
 	return `https://github.com/${owner}/${repo}/${webKind}/${rest}`;
 }
 
@@ -84,7 +106,8 @@ export function apiToHtmlUrl(apiUrl) {
  */
 const COMMENT_URL_RE = /\/(?:comments|reviews)\/\d+(?:$|[?#])/;
 
-export class TransientGithubError extends Error {
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Zero-dependency Node service with no Effect failure channel.
+class TransientGithubError extends Error {
 	constructor(msg, status) {
 		super(msg);
 		this.name = "TransientGithubError";
@@ -92,7 +115,8 @@ export class TransientGithubError extends Error {
 	}
 }
 
-export class IncompletePaginationError extends Error {
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Zero-dependency Node service with no Effect failure channel.
+class IncompletePaginationError extends Error {
 	constructor(msg) {
 		super(msg);
 		this.name = "IncompletePaginationError";
@@ -120,6 +144,7 @@ export async function enrich(n, { token, fetchImpl = fetch }) {
 	const NONE = { author: null, body: null, htmlUrl: null };
 	const detailUrl = n?.subject?.latest_comment_url;
 	const subjectUrl = n?.subject?.url;
+
 	if (
 		!detailUrl ||
 		typeof detailUrl !== "string" ||
@@ -131,17 +156,30 @@ export async function enrich(n, { token, fetchImpl = fetch }) {
 	) {
 		return NONE;
 	}
+
 	const res = await fetchImpl(detailUrl, { headers: ghHeaders(token) });
-	if (res.status === 404 || res.status === 410) return NONE; // comment deleted
-	if (!res.ok) throw new TransientGithubError(`GitHub comment fetch failed: ${res.status}`);
+
+	// Comment deleted.
+	if (res.status === 404 || res.status === 410) {
+		return NONE;
+	}
+
+	if (!res.ok) {
+		throw new TransientGithubError(`GitHub comment fetch failed: ${res.status}`);
+	}
+
 	let d;
+
 	try {
 		d = await res.json();
 	} catch {
 		throw new TransientGithubError("GitHub comment fetch: unparseable body");
 	}
-	if (!d || typeof d !== "object")
+
+	if (!d || typeof d !== "object") {
 		throw new TransientGithubError("GitHub comment fetch: non-object body");
+	}
+
 	return {
 		author: d?.user?.login ?? d?.author?.login ?? null,
 		body: typeof d?.body === "string" ? d.body : null,
@@ -159,13 +197,29 @@ const THREAD_URL_RE = /^https:\/\/api\.github\.com\/notifications\/threads\/\d+$
  */
 export async function markThreadRead(n, { token, fetchImpl = fetch }) {
 	const url = n?.url;
-	if (typeof url !== "string" || !THREAD_URL_RE.test(url)) return "no-url";
+
+	if (typeof url !== "string" || !THREAD_URL_RE.test(url)) {
+		return "no-url";
+	}
+
 	const get = await fetchImpl(url, { headers: ghHeaders(token) });
-	if (!get.ok) throw new TransientGithubError(`GitHub thread re-read failed: ${get.status}`);
+
+	if (!get.ok) {
+		throw new TransientGithubError(`GitHub thread re-read failed: ${get.status}`);
+	}
+
 	const fresh = await get.json();
-	if (fresh?.updated_at !== n.updated_at) return "changed";
+
+	if (fresh?.updated_at !== n.updated_at) {
+		return "changed";
+	}
+
 	const res = await fetchImpl(url, { method: "PATCH", headers: ghHeaders(token) });
-	if (!res.ok) throw new TransientGithubError(`GitHub mark-read failed: ${res.status}`);
+
+	if (!res.ok) {
+		throw new TransientGithubError(`GitHub mark-read failed: ${res.status}`);
+	}
+
 	return "read";
 }
 
@@ -174,36 +228,58 @@ export async function fetchSubjectTransition(n, { token, fetchImpl = fetch, sinc
 	const type = n?.subject?.type;
 	const url = n?.subject?.url;
 	const kind = type === "PullRequest" ? "pulls" : type === "Issue" ? "issues" : null;
+
 	if (
 		!kind ||
 		typeof url !== "string" ||
 		!new RegExp(`^https://api\\.github\\.com/repos/[^/]+/[^/]+/${kind}/\\d+$`).test(url)
-	)
+	) {
 		return null;
+	}
 
 	const read = async (endpoint) => {
 		const res = await fetchImpl(endpoint, { headers: ghHeaders(token) });
-		if (res.status === 404 || res.status === 410) return null;
-		if (!res.ok) throw new TransientGithubError(`GitHub subject fetch failed: ${res.status}`);
+
+		if (res.status === 404 || res.status === 410) {
+			return null;
+		}
+
+		if (!res.ok) {
+			throw new TransientGithubError(`GitHub subject fetch failed: ${res.status}`);
+		}
+
 		const body = await res.json();
+
 		if (!body || typeof body !== "object" || Array.isArray(body)) {
 			throw new TransientGithubError("GitHub subject fetch: non-object body");
 		}
+
 		return body;
 	};
+
 	const subject = await read(url);
-	if (!subject || subject.state !== "closed") return null;
+
+	if (subject?.state !== "closed") {
+		return null;
+	}
+
 	const merged = type === "PullRequest" && subject.merged_at != null;
 	const at = ms(merged ? subject.merged_at : subject.closed_at);
-	if (at == null || at <= since) return null;
+
+	if (at == null || at <= since) {
+		return null;
+	}
+
 	const action = merged ? "merged" : "closed";
 	// The pulls endpoint has merged_by; the issues endpoint has closed_by.
 	const actorSource =
 		!merged && type === "PullRequest" ? await read(url.replace("/pulls/", "/issues/")) : subject;
 	const actor = merged ? actorSource?.merged_by?.login : actorSource?.closed_by?.login;
+
 	if (typeof actor !== "string" || !actor.trim()) {
 		throw new TransientGithubError(`GitHub ${action} subject: missing actor`);
 	}
+
 	return { action, actor: actor.trim(), at };
 }
 
@@ -232,8 +308,9 @@ export function hasListableActivity(n) {
 }
 
 /** True when subject.latest_comment_url is a genuine comment/review endpoint. */
-export function hasGenuineCommentUrl(n) {
+function hasGenuineCommentUrl(n) {
 	const u = n?.subject?.latest_comment_url;
+
 	return (
 		typeof u === "string" &&
 		u.startsWith("https://api.github.com/") &&
@@ -256,26 +333,36 @@ export function needsPullActivity(n) {
 	);
 }
 
-export const MAX_PAGES = 5;
+const MAX_PAGES = 5;
 const MAX_INLINE = 5;
 
 async function getPage(url, { token, fetchImpl }) {
 	const res = await fetchImpl(url, { headers: ghHeaders(token) });
 	const path = new URL(url).pathname;
-	if (!res.ok)
+
+	if (!res.ok) {
 		throw new TransientGithubError(`GitHub GET ${path} failed: ${res.status}`, res.status);
+	}
+
 	let body;
+
 	try {
 		body = await res.json();
 	} catch {
 		throw new TransientGithubError(`GitHub GET ${path}: unparseable body`);
 	}
-	if (!Array.isArray(body)) throw new TransientGithubError(`GitHub GET ${path}: non-array body`);
+
+	if (!Array.isArray(body)) {
+		throw new TransientGithubError(`GitHub GET ${path}: non-array body`);
+	}
+
 	const link = res.headers?.get?.("link") ?? "";
 	const rel = (name) => {
 		const m = link.match(new RegExp(`<(https://api\\.github\\.com/[^>]+)>;\\s*rel="${name}"`));
+
 		return m ? m[1] : null;
 	};
+
 	return { body, next: rel("next"), last: rel("last") };
 }
 
@@ -286,16 +373,20 @@ async function getPage(url, { token, fetchImpl }) {
 async function getSinceList(url, opts, maxPages) {
 	const out = [];
 	let next = url;
+
 	for (let page = 0; next; page++) {
 		if (page >= maxPages) {
 			throw new IncompletePaginationError(
 				`more than ${maxPages} pages at ${new URL(url).pathname}`,
 			);
 		}
+
 		const p = await getPage(next, opts);
+
 		out.push(...p.body);
 		next = p.next;
 	}
+
 	return out;
 }
 
@@ -306,40 +397,57 @@ async function getSinceList(url, opts, maxPages) {
  */
 async function getRecentReviews(url, opts, since, maxPages) {
 	const first = await getPage(url, opts);
-	if (!first.last) return first.body;
+
+	if (!first.last) {
+		return first.body;
+	}
+
 	const lastUrl = new URL(first.last);
 	const lastPage = Number.parseInt(lastUrl.searchParams.get("page") ?? "", 10);
+
 	if (!Number.isInteger(lastPage) || lastPage < 2) {
 		throw new IncompletePaginationError(`unexpected Link rel=last at ${new URL(url).pathname}`);
 	}
+
 	const out = [];
 	let fetched = 1;
+
 	for (let p = lastPage; p >= 2; p--) {
 		if (fetched >= maxPages) {
 			throw new IncompletePaginationError(
 				`could not reach ${new Date(since).toISOString()} within ${maxPages} pages at ${new URL(url).pathname}`,
 			);
 		}
+
 		lastUrl.searchParams.set("page", String(p));
 		const page = await getPage(lastUrl.href, opts);
+
 		fetched++;
 		out.unshift(...page.body);
+
 		const reachesSince = page.body.some((r) => {
 			const t = Date.parse(r?.submitted_at ?? "");
+
 			return Number.isFinite(t) && t <= since;
 		});
-		if (reachesSince) return out;
+
+		if (reachesSince) {
+			return out;
+		}
 	}
+
 	return [...first.body, ...out];
 }
 
 function ms(ts) {
 	const t = Date.parse(ts ?? "");
+
 	return Number.isFinite(t) ? t : null;
 }
 
 function login(obj) {
 	const l = obj?.user?.login;
+
 	return typeof l === "string" && l.trim() ? l.trim() : null;
 }
 
@@ -410,24 +518,41 @@ export async function fetchPullActivity(
 	);
 
 	const byReview = new Map();
+
 	for (const c of reviewComments) {
 		const rid = c?.pull_request_review_id;
-		if (rid == null) continue;
-		if (!byReview.has(rid)) byReview.set(rid, []);
+
+		if (rid == null) {
+			continue;
+		}
+
+		if (!byReview.has(rid)) {
+			byReview.set(rid, []);
+		}
+
 		byReview.get(rid).push(c);
 	}
 
 	const items = [];
 	const reviewIds = new Set();
+
 	for (const r of reviews) {
-		if (r?.state === "PENDING" || r?.id == null) continue;
+		if (r?.state === "PENDING" || r?.id == null) {
+			continue;
+		}
+
 		reviewIds.add(r.id);
 		const at = ms(r.submitted_at);
-		if (at == null || at <= since) continue;
+
+		if (at == null || at <= since) {
+			continue;
+		}
+
 		const author = login(r);
 		const own = (byReview.get(r.id) ?? [])
 			.filter((c) => sameLogin(login(c), author))
-			.sort((a, b) => (ms(a.created_at) ?? 0) - (ms(b.created_at) ?? 0));
+			.toSorted((a, b) => (ms(a.created_at) ?? 0) - (ms(b.created_at) ?? 0));
+
 		items.push({
 			key: `review:${r.id}`,
 			apiUrl: `${base}/pulls/${num}/reviews/${r.id}`,
@@ -445,14 +570,24 @@ export async function fetchPullActivity(
 			inlineTotal: own.length,
 		});
 	}
+
 	// Review comments not covered by a listed review, or written by someone
 	// other than that review's author: each is its own item under its own author.
 	const reviewAuthor = new Map(reviews.map((r) => [r?.id, login(r)]));
+
 	for (const c of reviewComments) {
 		const rid = c?.pull_request_review_id;
-		if (rid != null && reviewIds.has(rid) && sameLogin(login(c), reviewAuthor.get(rid))) continue;
+
+		if (rid != null && reviewIds.has(rid) && sameLogin(login(c), reviewAuthor.get(rid))) {
+			continue;
+		}
+
 		const at = ms(c?.created_at);
-		if (at == null || at <= since || c?.id == null) continue;
+
+		if (at == null || at <= since || c?.id == null) {
+			continue;
+		}
+
 		items.push({
 			key: `review-comment:${c.id}`,
 			apiUrl: `${base}/pulls/comments/${c.id}`,
@@ -466,9 +601,14 @@ export async function fetchPullActivity(
 			inlineTotal: 1,
 		});
 	}
+
 	for (const c of issueComments) {
 		const at = ms(c?.created_at);
-		if (at == null || at <= since || c?.id == null) continue;
+
+		if (at == null || at <= since || c?.id == null) {
+			continue;
+		}
+
 		items.push({
 			key: `issue-comment:${c.id}`,
 			apiUrl: `${base}/issues/comments/${c.id}`,
@@ -482,6 +622,7 @@ export async function fetchPullActivity(
 			inlineTotal: 0,
 		});
 	}
+
 	return items;
 }
 
@@ -500,17 +641,32 @@ export async function fetchPullActivity(
  */
 export function selectActivity(items, { viewerLogin, cutoff }) {
 	let newestAt = null;
-	for (const it of items) if (newestAt == null || it.at > newestAt) newestAt = it.at;
+
+	for (const it of items) {
+		if (newestAt == null || it.at > newestAt) {
+			newestAt = it.at;
+		}
+	}
+
 	const capped = items.filter(
 		(it) => it.at <= cutoff && it.author && !sameLogin(it.author, viewerLogin),
 	);
 	const live = items.filter((it) => it.at > cutoff);
-	if (!live.length) return { kind: "none", capped, newestAt };
+
+	if (live.length === 0) {
+		return { kind: "none", capped, newestAt };
+	}
+
 	const newest = live.reduce((a, b) => (b.at > a.at ? b : a));
-	if (!newest.author) return { kind: "unknown", capped, newestAt };
+
+	if (!newest.author) {
+		return { kind: "unknown", capped, newestAt };
+	}
+
 	const others = live
 		.filter((it) => it.author && !sameLogin(it.author, viewerLogin))
-		.sort((a, b) => a.at - b.at);
+		.toSorted((a, b) => a.at - b.at);
+
 	return {
 		kind: sameLogin(newest.author, viewerLogin) ? "viewer" : "pick",
 		others,

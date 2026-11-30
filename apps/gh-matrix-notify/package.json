@@ -10,10 +10,11 @@
 	"scripts": {
 		"dry-run": "node bin/gh-matrix-notify.js --once --dry-run",
 		"once": "node bin/gh-matrix-notify.js --once",
-		"test": "node --test test/*.test.js"
+		"test": "vitest run"
 	},
 	"devDependencies": {
 		"@petalnet/tsconfig": "workspace:*",
-		"@types/node": "catalog:types"
+		"@types/node": "catalog:types",
+		"vitest": "catalog:dev"
 	}
 }

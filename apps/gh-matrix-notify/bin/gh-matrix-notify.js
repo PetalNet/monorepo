@@ -14,6 +14,7 @@ const loop = args.has("--loop");
 const log = (msg) => console.error(`[gh-matrix-notify] ${new Date().toISOString()} ${msg}`);
 
 let config;
+
 try {
 	config = loadConfig(process.env, { requireMatrix: !dryRun });
 } catch (err) {
@@ -32,21 +33,23 @@ const sender = dryRun
 const deps = { sender, log, dryRun };
 
 if (loop) {
-	runLoop(config, deps); // never resolves
+	await runLoop(config, deps); // never resolves
 } else {
-	runOnce(config, deps)
-		.then((stats) => {
-			log(
-				`done: fetched=${stats.fetched} sent=${stats.sent} ` +
-					`seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
-					`actor_filtered=${stats.skippedActor} no_content=${stats.skippedNoContent} ` +
-					`capped=${stats.skippedCapped} errors=${stats.errors} requests=${stats.requests}` +
-					(stats.deferred ? ` deferred="${stats.deferred}"` : ""),
-			);
-			process.exit(stats.errors > 0 ? 1 : 0);
-		})
-		.catch((err) => {
-			log(`fatal: ${err?.message ?? err}`);
-			process.exit(1);
-		});
+	try {
+		const stats = await runOnce(config, deps);
+
+		log(
+			`done: fetched=${stats.fetched} sent=${stats.sent} ` +
+				`seen=${stats.skippedSeen} filtered=${stats.skippedReason} ` +
+				`actor_filtered=${stats.skippedActor} no_content=${stats.skippedNoContent} ` +
+				`capped=${stats.skippedCapped} errors=${stats.errors} requests=${stats.requests}${
+					stats.deferred ? ` deferred="${stats.deferred}"` : ""
+				}`,
+		);
+
+		process.exit(stats.errors > 0 ? 1 : 0);
+	} catch (err) {
+		log(`fatal: ${err?.message ?? err}`);
+		process.exit(1);
+	}
 }

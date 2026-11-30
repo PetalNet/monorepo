@@ -7,6 +7,7 @@
 // downstream ever interprets it as an instruction.
 
 // C0/C1 control chars (except \n, which is normalized separately) + DEL.
+// oxlint-disable-next-line eslint/no-control-regex -- Stripping control characters is the point.
 const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
 // Zero-width, bidi-override, and other invisible formatting characters that can
@@ -44,11 +45,14 @@ export function sanitize(input, { maxLen = 400, oneLine = false } = {}) {
 	s = s.replace(/\n{3,}/g, "\n\n");
 	s = s.trim();
 
-	if (oneLine) s = s.replace(/\s*\n\s*/g, " ");
+	if (oneLine) {
+		s = s.replace(/\s*\n\s*/g, " ");
+	}
 
 	if (s.length > maxLen) {
-		s = s.slice(0, Math.max(0, maxLen - 1)).trimEnd() + "…";
+		s = `${s.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
 	}
+
 	return s;
 }
 
@@ -65,15 +69,29 @@ export function sanitizeLine(input, maxLen = 120) {
  * @returns {string}
  */
 export function safeGithubUrl(url) {
-	if (typeof url !== "string" || url.length > 500) return "";
+	if (typeof url !== "string" || url.length > 500) {
+		return "";
+	}
+
 	let u;
+
 	try {
 		u = new URL(url);
 	} catch {
 		return "";
 	}
-	if (u.protocol !== "https:") return "";
-	if (u.hostname !== "github.com") return "";
-	if (u.username || u.password) return "";
+
+	if (u.protocol !== "https:") {
+		return "";
+	}
+
+	if (u.hostname !== "github.com") {
+		return "";
+	}
+
+	if (u.username || u.password) {
+		return "";
+	}
+
 	return u.href;
 }

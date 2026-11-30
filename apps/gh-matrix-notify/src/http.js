@@ -10,16 +10,18 @@
 //     cacheable list/identity URLs, replaying the cached body on 304.
 // The wrapper is fetch-compatible, so callers keep using plain fetch semantics.
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
-import { dirname } from "node:path";
+import nodePath from "node:path";
 
-export class BudgetExhaustedError extends Error {
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Zero-dependency Node service with no Effect failure channel.
+class BudgetExhaustedError extends Error {
 	constructor(limit) {
 		super(`GitHub request budget for this cycle exhausted (${limit})`);
 		this.name = "BudgetExhaustedError";
 	}
 }
 
-export class RateLimitedError extends Error {
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Zero-dependency Node service with no Effect failure channel.
+class RateLimitedError extends Error {
 	constructor(untilMs) {
 		super(`GitHub rate limited until ${new Date(untilMs).toISOString()}`);
 		this.name = "RateLimitedError";
@@ -37,9 +39,14 @@ export class HttpCache {
 	constructor(path) {
 		this.path = path;
 		this.data = { version: 1, entries: {}, notBefore: 0 };
-		if (!path) return;
+
+		if (!path) {
+			return;
+		}
+
 		try {
 			const raw = JSON.parse(readFileSync(path, "utf8"));
+
 			if (raw && typeof raw === "object" && raw.entries && typeof raw.entries === "object") {
 				this.data.entries = raw.entries;
 				this.data.notBefore = Number.isFinite(raw.notBefore) ? raw.notBefore : 0;
@@ -66,9 +73,13 @@ export class HttpCache {
 	}
 
 	save() {
-		if (!this.path) return;
-		mkdirSync(dirname(this.path), { recursive: true });
+		if (!this.path) {
+			return;
+		}
+
+		mkdirSync(nodePath.dirname(this.path), { recursive: true });
 		const tmp = `${this.path}.tmp`;
+
 		writeFileSync(tmp, JSON.stringify(this.data));
 		renameSync(tmp, this.path);
 	}
@@ -87,21 +98,39 @@ const DEFAULT_LIMIT_WAIT_MS = 60_000;
 
 function limitWaitMs(res, now) {
 	const retryAfter = res.headers.get("retry-after");
+
 	if (retryAfter != null) {
-		if (/^\d+$/.test(retryAfter)) return Number(retryAfter) * 1000;
+		if (/^\d+$/.test(retryAfter)) {
+			return Number(retryAfter) * 1000;
+		}
+
 		const retryAt = Date.parse(retryAfter);
-		if (Number.isFinite(retryAt)) return Math.max(0, retryAt - now);
+
+		if (Number.isFinite(retryAt)) {
+			return Math.max(0, retryAt - now);
+		}
 	}
+
 	if (res.headers.get("x-ratelimit-remaining") === "0") {
 		const reset = Number.parseInt(res.headers.get("x-ratelimit-reset") ?? "", 10);
-		if (Number.isFinite(reset)) return Math.max(0, reset * 1000 - now + 1000);
+
+		if (Number.isFinite(reset)) {
+			return Math.max(0, reset * 1000 - now + 1000);
+		}
 	}
+
 	return DEFAULT_LIMIT_WAIT_MS;
 }
 
 function isRateLimited(res) {
-	if (res.status === 429) return true;
-	if (res.status !== 403) return false;
+	if (res.status === 429) {
+		return true;
+	}
+
+	if (res.status !== 403) {
+		return false;
+	}
+
 	return res.headers.get("retry-after") != null || res.headers.get("x-ratelimit-remaining") === "0";
 }
 
@@ -122,18 +151,28 @@ export function makeGithubFetch(
 	{
 		budget,
 		cache = new HttpCache(null),
-		sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+		sleep = (ms) =>
+			new Promise((resolve) => {
+				setTimeout(resolve, ms);
+			}),
 		now = Date.now,
 		maxWaitMs = 30_000,
-		log = () => {},
+		log = () => undefined,
 	},
 ) {
 	let used = 0;
 
 	const once = async (url, init) => {
-		if (cache.notBefore > now()) throw new RateLimitedError(cache.notBefore);
-		if (used >= budget) throw new BudgetExhaustedError(budget);
+		if (cache.notBefore > now()) {
+			throw new RateLimitedError(cache.notBefore);
+		}
+
+		if (used >= budget) {
+			throw new BudgetExhaustedError(budget);
+		}
+
 		used++;
+
 		return fetchImpl(url, init);
 	};
 
@@ -142,28 +181,42 @@ export function makeGithubFetch(
 		const method = (init.method ?? "GET").toUpperCase();
 		const cacheable = method === "GET" && CACHEABLE.some((re) => re.test(u));
 		const cached = cacheable ? cache.get(u) : null;
-		const headers = { ...(init.headers ?? {}) };
-		if (cached?.etag) headers["If-None-Match"] = cached.etag;
-		if (cached?.lastModified) headers["If-Modified-Since"] = cached.lastModified;
+		const headers = { ...init.headers };
+
+		if (cached?.etag) {
+			headers["If-None-Match"] = cached.etag;
+		}
+
+		if (cached?.lastModified) {
+			headers["If-Modified-Since"] = cached.lastModified;
+		}
+
 		const req = { ...init, headers };
 
 		let res = await once(u, req);
+
 		if (isRateLimited(res)) {
 			const wait = limitWaitMs(res, now());
+
 			if (wait > maxWaitMs) {
 				cache.notBefore = now() + wait;
 				cache.save();
 				log(`GitHub rate limited (HTTP ${res.status}); backing off ${Math.ceil(wait / 1000)}s`);
+
 				throw new RateLimitedError(cache.notBefore);
 			}
+
 			log(
 				`GitHub rate limited (HTTP ${res.status}); waiting ${Math.ceil(wait / 1000)}s then retrying once`,
 			);
+
 			await sleep(wait);
 			res = await once(u, req);
+
 			if (isRateLimited(res)) {
 				cache.notBefore = now() + Math.max(limitWaitMs(res, now()), DEFAULT_LIMIT_WAIT_MS);
 				cache.save();
+
 				throw new RateLimitedError(cache.notBefore);
 			}
 		}
@@ -174,18 +227,25 @@ export function makeGithubFetch(
 				headers: { "content-type": "application/json" },
 			});
 		}
+
 		if (cacheable && res.status === 200) {
 			const etag = res.headers.get("etag");
 			const lastModified = res.headers.get("last-modified");
+
 			if (etag || lastModified) {
 				const body = await res.text();
+
 				cache.set(u, { etag, lastModified, body });
 				cache.save();
+
 				return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
 			}
 		}
+
 		return res;
 	};
+
 	wrapped.used = () => used;
+
 	return wrapped;
 }

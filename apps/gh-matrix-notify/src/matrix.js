@@ -2,7 +2,7 @@
 // one or more rooms as whichever account the access token belongs to. The
 // homeserver, token and room list all come from config; nothing is hardcoded.
 // The token is never logged.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 
 // Full Matrix room ID shape: !opaque:server, server = hostname, IPv4 or
 // [IPv6], optional :port.
@@ -10,16 +10,22 @@ export const ROOM_ID_RE = /^![^:\s]+:(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d
 
 /** Parse an https homeserver base URL with a real host, or return null. */
 export function parseHomeserver(raw) {
-	if (typeof raw !== "string") return null;
+	if (typeof raw !== "string") {
+		return null;
+	}
+
 	let u;
+
 	try {
 		u = new URL(raw.trim());
 	} catch {
 		return null;
 	}
+
 	if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
 		return null;
 	}
+
 	return u.href.replace(/\/+$/, "");
 }
 
@@ -27,6 +33,8 @@ export function parseHomeserver(raw) {
  * Stable Matrix transaction id for a logical delivery (item + room). Reusing the same txnId on
  * retry makes the homeserver treat it as a retransmission, so an ambiguous send (accepted, response
  * lost) never posts twice.
+ *
+ * @internal Exported for its tests; MatrixSender is the module's interface.
  */
 export function txnIdFor(key) {
 	return `ghnotify-${createHash("sha256").update(String(key)).digest("hex").slice(0, 40)}`;
@@ -36,16 +44,25 @@ export class MatrixSender {
 	/** @param {{ homeserver: string; token: string; roomIds: string[]; fetchImpl?: typeof fetch }} opts */
 	constructor({ homeserver, token, roomIds, fetchImpl = fetch }) {
 		const hs = parseHomeserver(homeserver);
-		if (!hs) throw new Error("homeserver must be an https:// URL with a host");
-		if (!token) throw new Error("missing Matrix token");
+
+		if (!hs) {
+			throw new Error("homeserver must be an https:// URL with a host");
+		}
+
+		if (!token) {
+			throw new Error("missing Matrix token");
+		}
+
 		if (!Array.isArray(roomIds) || roomIds.length === 0) {
 			throw new Error("at least one room id is required");
 		}
+
 		for (const r of roomIds) {
 			if (typeof r !== "string" || !ROOM_ID_RE.test(r)) {
 				throw new Error("room ids must be !room:server ids");
 			}
 		}
+
 		this.homeserver = hs;
 		this.token = token;
 		this.roomIds = [...new Set(roomIds)];
@@ -62,8 +79,11 @@ export class MatrixSender {
 	 * @returns {Promise<string>}
 	 */
 	async sendText(text, roomId, txnKey) {
-		if (!this.roomIds.includes(roomId)) throw new Error("room is not a configured target");
-		const txnId = txnKey != null ? txnIdFor(txnKey) : `ghnotify-${randomUUID()}`;
+		if (!this.roomIds.includes(roomId)) {
+			throw new Error("room is not a configured target");
+		}
+
+		const txnId = txnKey == null ? `ghnotify-${crypto.randomUUID()}` : txnIdFor(txnKey);
 		const url =
 			`${this.homeserver}/_matrix/client/v3/rooms/` +
 			`${encodeURIComponent(roomId)}/send/m.room.message/${encodeURIComponent(txnId)}`;
@@ -75,13 +95,19 @@ export class MatrixSender {
 			},
 			body: JSON.stringify({ msgtype: "m.text", body: text }),
 		});
+
 		if (!res.ok) {
 			// Do not include the response body (may echo token-adjacent details);
 			// the status code is enough to debug.
 			throw new Error(`Matrix send failed: HTTP ${res.status}`);
 		}
+
 		const data = await res.json();
-		if (!data?.event_id) throw new Error("Matrix send: no event_id in response");
+
+		if (!data?.event_id) {
+			throw new Error("Matrix send: no event_id in response");
+		}
+
 		return data.event_id;
 	}
 }

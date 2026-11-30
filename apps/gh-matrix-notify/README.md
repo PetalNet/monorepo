@@ -26,7 +26,7 @@ Zero runtime dependencies. Node >= 20 (built-in `fetch` + `node:test`).
 
 ## Architecture
 
-```
+```text
 GitHub REST (read-only, + mark-read)  Matrix C-S API
 GET /notifications ──► poller ──► dedupe ──► format ──► MatrixSender
                          │        (state file)            └─ PUT rooms/{id}/send  (each configured room)
@@ -137,7 +137,7 @@ env file outside the repo (see `deploy/gh-matrix-notify.env.example`).
 node bin/gh-matrix-notify.js --once --dry-run   # formats + prints, no Matrix config needed
 node bin/gh-matrix-notify.js --once             # one cycle, exit 0/1
 node bin/gh-matrix-notify.js --loop             # daemon mode
-node --test test/*.test.js                      # unit + integration tests
+pnpm test                                       # unit + integration tests (Vitest)
 ```
 
 `--dry-run` still records what it printed in the state file; point
