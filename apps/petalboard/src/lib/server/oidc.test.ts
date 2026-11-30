@@ -8,7 +8,13 @@ import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PrismaClient } from "./generated/prisma/client";
-import { beginOidcLogin, exchangeOidcCode, findOrCreateOidcUser, sameOidcValue } from "./oidc";
+import {
+	beginOidcLogin,
+	exchangeOidcCode,
+	findOrCreateOidcUser,
+	safeRedirectPath,
+	sameOidcValue,
+} from "./oidc";
 
 process.env.ORIGIN = "https://board.example.test";
 process.env.OIDC_ISSUER = "https://auth.example.test/application/o/petalboard/";
@@ -55,7 +61,7 @@ const validClaims = {
 describe("OIDC login", () => {
 	it("uses an S256 challenge and redirects with all authorization parameters", async () => {
 		const fetcher = oidcFetch();
-		const result = await beginOidcLogin(fetcher);
+		const result = await beginOidcLogin("/event/abc123/manage", fetcher);
 		const url = new URL(result.url);
 		const transaction = JSON.parse(Buffer.from(result.transaction, "base64url").toString("utf8"));
 
@@ -71,6 +77,23 @@ describe("OIDC login", () => {
 			code_challenge_method: "S256",
 			code_challenge: expectedChallenge,
 		});
+
+		expect(transaction.redirectTo).toBe("/event/abc123/manage");
+	});
+
+	it.each([
+		["/event/abc123/manage", "/event/abc123/manage"],
+		["/event/abc123/manage?tab=rsvps#top", "/event/abc123/manage?tab=rsvps#top"],
+		["//evil.test/event/abc123/manage", "/dashboard"],
+		["/\\evil.test/event/abc123/manage", "/dashboard"],
+		["/.//evil.test/event/abc123/manage", "/dashboard"],
+		["https://evil.test/event/abc123/manage", "/dashboard"],
+		// oxlint-disable-next-line eslint/no-script-url -- The redirect guard must reject script URLs.
+		["javascript:alert(1)", "/dashboard"],
+		[`/${"a".repeat(600)}`, "/dashboard"],
+		[null, "/dashboard"],
+	])("sends a host who asked for %s back to %s after login", (target, expected) => {
+		expect(safeRedirectPath(target, "https://board.example.test")).toBe(expected);
 	});
 
 	it.each([

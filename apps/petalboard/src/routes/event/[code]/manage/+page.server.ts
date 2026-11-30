@@ -46,9 +46,13 @@ function parsePotluckField(type: string, raw: string | undefined, previous: stri
 	return { ok: true, value: JSON.stringify(keepOverrides(stored, parsed.data)) } as const;
 }
 
-async function requireOwnedEvent({ params, locals }: Pick<RequestEvent, "params" | "locals">) {
+async function requireOwnedEvent({
+	params,
+	locals,
+	url,
+}: Pick<RequestEvent, "params" | "locals" | "url">) {
 	if (!locals.user) {
-		throw redirect(303, "/login");
+		throw redirect(303, `/login?redirectTo=${encodeURIComponent(url.pathname)}`);
 	}
 
 	const event = await prisma.event.findUnique({
