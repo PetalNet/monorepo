@@ -57,6 +57,18 @@
 			locationValue = values.location;
 		}
 	});
+
+	// A rejected submit reopens the section when it was posted open or holds an error, so the host
+	// sees its errors and a resubmit keeps the appearance they picked.
+	$effect(() => {
+		if (
+			["emoji", "primaryColor", "secondaryColor", "backgroundImage"].some(
+				(field) => errors[field] || field in values,
+			)
+		) {
+			showCustomization = true;
+		}
+	});
 </script>
 
 <h1 class="mb-2">Create an event</h1>
