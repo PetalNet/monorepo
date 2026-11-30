@@ -386,6 +386,9 @@ describe("token safety and reader behavior", () => {
 
 		expect(calls[0]?.slice(1)).toEqual([baseConfig.codexUsageScript, "--json"]);
 
+		// The collector republishes the reader's own snapshot instead of asking OpenAI again.
+		expect(report.raw).toEqual(snapshot);
+
 		expect(report).toMatchObject({
 			status: "ok",
 			plan: "prolite",
@@ -405,6 +408,7 @@ describe("token safety and reader behavior", () => {
 
 		expect(failed.status).toBe("error");
 		expect(failed.limits).toEqual([]);
+		expect(failed.raw).toBeUndefined();
 	});
 
 	it("counts only the Amp row of `amp usage --details`, never linked subscriptions", async () => {

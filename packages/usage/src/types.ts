@@ -50,6 +50,8 @@ export interface ServiceReport {
 	 * its reading is older than `STALE_MS`. `readAllServices` sets it.
 	 */
 	health?: "ok" | "stale" | "error" | undefined;
+	/** The source's own snapshot, for a consumer that reads its native shape. Only `codex` sets it. */
+	raw?: unknown;
 }
 
 export interface SourceConfig {

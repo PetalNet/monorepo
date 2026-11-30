@@ -203,5 +203,8 @@ export async function readCodex(config: SourceConfig, deps: SourceDeps): Promise
 		raw = undefined;
 	}
 
-	return parseCodexSnapshot(raw, deps.now(), config.timeZone);
+	const report = parseCodexSnapshot(raw, deps.now(), config.timeZone);
+
+	// The collector publishes this as Astrolabe's codex-usage.json, so nothing asks OpenAI twice.
+	return raw === undefined ? report : { ...report, raw };
 }
