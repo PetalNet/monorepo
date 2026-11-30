@@ -108,7 +108,7 @@ describe("plan", () => {
 		expect(by("board.example.dev")).toEqual({
 			host: "board.example.dev",
 			name: "Board",
-			slugs: ["board-oidc", "board"],
+			slugs: ["board", "board-oidc"],
 			target: { type: "docker", docker_container: "board-app" },
 		});
 	});
@@ -203,6 +203,12 @@ describe("reconcile", () => {
 
 	const all = () => first.desired.map((d, i) => as(i + 1, d.host));
 	const unchanged = (p: ReturnType<typeof plan>) => [p.create, p.update, p.resume, p.pause];
+
+	it("doesn't rewrite a monitor when Authentik returns the same apps in another order", () => {
+		const reordered = { ...snapshot, apps: snapshot.apps.toReversed() };
+
+		expect(unchanged(plan(reordered, all(), config))).toEqual([[], [], [], []]);
+	});
 
 	it("creates everything on an empty Kuma and nothing on a second run", () => {
 		expect(first.create).toHaveLength(5);

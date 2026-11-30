@@ -240,7 +240,13 @@ export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config
 		const named =
 			live.find((a) => a.provider_obj?.component === "ak-provider-proxy-form") ?? live[0];
 
-		desired.push({ host, name: named?.name ?? host, slugs: live.map((a) => a.slug), target: t });
+		// Sorted: Authentik orders apps with the same name differently from run to run.
+		desired.push({
+			host,
+			name: named?.name ?? host,
+			slugs: live.map((a) => a.slug).toSorted(),
+			target: t,
+		});
 	}
 
 	const managed = new Map<string, KumaMonitor>();
