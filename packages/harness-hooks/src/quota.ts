@@ -1,14 +1,18 @@
-// quota: show current usage across every limited service the lab uses, and check thresholds.
+// quota: show current usage across every limited service and account the lab uses, log it, and check
+// thresholds. The status command is @petalnet/usage's `usage` CLI.
 //
-//   quota [--json]           print one line per service (or JSON with --json)
-//   quota check [--dry-run]  check limits against 88% / 98% and inject once per limit per reset window
+//   quota [--json] [--log FILE]  print one line per source (or JSON with --json); with --log, also
+//                                append {"at", "services"} as one line to FILE
+//   quota check [--dry-run]      check limits against 88% / 98% and inject once per limit per reset window
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import { defaultSourceDeps, readAllServices } from "./quota-sources.ts";
-import { formatReport, runCheck, watchConfigFromEnv, watchDepsFromEnv } from "./quota-watch.ts";
+import { formatReport } from "@petalnet/usage";
+import { runStatus } from "@petalnet/usage/cli";
 
-const USAGE = ["usage: quota [--json]", "       quota check [--dry-run]"].join("\n");
+import { runCheck, watchConfigFromEnv, watchDepsFromEnv } from "./quota-watch.ts";
+
+const USAGE = ["usage: quota [--json] [--log FILE]", "       quota check [--dry-run]"].join("\n");
 
 async function main(argv: string[]): Promise<void> {
 	const [first, ...rest] = argv;
@@ -67,29 +71,8 @@ async function main(argv: string[]): Promise<void> {
 		return;
 	}
 
-	if (first === undefined || first === "status" || first === "--json") {
-		const args = first === "status" ? rest : argv;
-		const asJson = args.includes("--json");
-		const unknown = args.filter((arg) => arg !== "--json");
-
-		if (unknown.length > 0) {
-			process.stderr.write(`quota: unknown option ${unknown.join(" ")}\n${USAGE}\n`);
-			process.exitCode = 2;
-
-			return;
-		}
-
-		const reports = await readAllServices(config.source, defaultSourceDeps());
-
-		if (asJson) {
-			process.stdout.write(`${JSON.stringify(reports, null, 2)}\n`);
-		} else {
-			process.stdout.write(`${formatReport(reports)}\n`);
-		}
-
-		if (reports.some((r) => r.status === "error")) {
-			process.exitCode = 1;
-		}
+	if (first === undefined || first === "status" || first === "--json" || first === "--log") {
+		await runStatus(first === "status" ? rest : argv, "quota", USAGE);
 
 		return;
 	}

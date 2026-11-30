@@ -5,12 +5,14 @@
 	"type": "module",
 	"exports": {
 		"./message-source": "./src/message-source.ts",
-		"./promise-ledger": "./src/promise-ledger.ts",
-		"./quota-sources": "./src/quota-sources.ts"
+		"./promise-ledger": "./src/promise-ledger.ts"
 	},
 	"scripts": {
 		"typecheck": "effect-tsgo tsrs -b",
 		"test": "vitest run --testTimeout=30000"
+	},
+	"dependencies": {
+		"@petalnet/usage": "workspace:*"
 	},
 	"devDependencies": {
 		"@petalnet/tsconfig": "workspace:*",

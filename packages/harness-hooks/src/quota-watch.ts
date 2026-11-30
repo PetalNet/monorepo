@@ -1,4 +1,4 @@
-// Quota threshold checker, formatting, and per-limit per-reset-window alert deduplication.
+// Quota threshold checker and per-limit per-reset-window alert deduplication.
 //
 // Each watched limit is checked against sorted percentage thresholds (default: 88%, 98%).
 // When a limit crosses a threshold for the first time in its current reset window, one prompt
@@ -8,8 +8,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import type { QuotaLimit, ServiceName, ServiceReport, SourceConfig } from "./quota-sources.ts";
-import { defaultSourceDeps, readAllServices, sourceConfigFromEnv } from "./quota-sources.ts";
+import type { QuotaLimit, ServiceName, ServiceReport, SourceConfig } from "@petalnet/usage";
+import { defaultSourceDeps, readAllServices, sourceConfigFromEnv } from "@petalnet/usage";
 
 export const DEFAULT_THRESHOLDS = [88, 98] as const;
 export const WINDOW_TOLERANCE_MS = 30 * 60_000;
@@ -249,24 +249,6 @@ export function formatAlertPrompt(
 			: "Run `quota` for all services and throttle or shift work off this service if needed.";
 
 	return `[quota-watch] ${severity}${limit.label} (${service}) crossed ${String(threshold)}% used (${fmtPct(limit.usedPct)}%${detail}${reset}). ${action}`;
-}
-
-const SERVICE_LABEL_WIDTH = 15;
-
-/** Formats one service report as a single aligned terminal line. */
-export function formatServiceLine(report: ServiceReport): string {
-	const name = report.service.padEnd(SERVICE_LABEL_WIDTH);
-
-	if (report.status === "error") {
-		return `${name} error: ${report.error ?? report.summary}`;
-	}
-
-	return `${name} ${report.summary}`;
-}
-
-/** Formats all service reports, one line per service. */
-export function formatReport(reports: readonly ServiceReport[]): string {
-	return reports.map(formatServiceLine).join("\n");
 }
 
 /**

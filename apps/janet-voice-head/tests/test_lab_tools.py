@@ -234,7 +234,7 @@ class LabToolsTest(unittest.TestCase):
                             "assert sys.argv[1:4] == ['--no-warnings', '--input-type=module', '--eval']\n"
                             "assert 'parseClaudeUsageJson' in sys.argv[4] and 'readCodex(config, deps)' in sys.argv[4]\n"
                             "assert 'readAllServices' not in sys.argv[4]\n"
-                            "assert len(sys.argv) == 6 and sys.argv[5].endswith('/packages/harness-hooks/src/quota-sources.ts')\n"
+                            "assert len(sys.argv) == 6 and sys.argv[5].endswith('/packages/usage/src/index.ts')\n"
                             "assert not any(k in os.environ for k in ('QUOTA_CODEX_CMD', 'QUOTA_CLAUDE_USAGE_CMD', 'NODE_OPTIONS', 'OBJECTIVES_LEDGER'))\n"
                             f"print({json.dumps(reports)!r})\n")
             node.chmod(0o700)

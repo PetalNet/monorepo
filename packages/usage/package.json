@@ -1,0 +1,23 @@
+{
+	"name": "@petalnet/usage",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./cli": "./src/cli.ts"
+	},
+	"scripts": {
+		"typecheck": "effect-tsgo tsrs -b",
+		"test": "vitest run --testTimeout=30000"
+	},
+	"devDependencies": {
+		"@petalnet/tsconfig": "workspace:*",
+		"@types/node": "catalog:types",
+		"typescript": "catalog:dev",
+		"vitest": "catalog:dev"
+	},
+	"engines": {
+		"node": ">=22.18"
+	}
+}

@@ -152,6 +152,10 @@ export default (({ strict }) => ({
 			// The tests import the bin's helpers, which production-mode Knip does not read.
 			ignoreIssues: { "src/**": ["exports"] },
 		},
+		"packages/usage": {
+			// The Codex source and the router run it with Node by path.
+			entry: ["src/codex-usage.ts!"],
+		},
 		"packages/vault-engine": {
 			entry: ["test/**/*.ts"],
 		},

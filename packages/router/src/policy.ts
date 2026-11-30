@@ -1,4 +1,4 @@
-import type { ServiceName } from "@petalnet/harness-hooks/quota-sources";
+import type { ServiceName } from "@petalnet/usage";
 
 import { hasCredentials } from "./adapters.ts";
 

@@ -4,7 +4,7 @@ import { mkdir, stat, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
 
 import { tagMessage, type MessageSource } from "@petalnet/harness-hooks/message-source";
-import type { ServiceName, ServiceReport } from "@petalnet/harness-hooks/quota-sources";
+import type { ServiceName, ServiceReport } from "@petalnet/usage";
 
 import { classify, execute, launch, redact, type Execution } from "./adapters.ts";
 import type { Target } from "./policy.ts";

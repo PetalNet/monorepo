@@ -6,7 +6,7 @@ import {
 	readCloudflareAi,
 	readGitHubActions,
 	sourceConfigFromEnv,
-} from "./quota-sources.ts";
+} from "./index.ts";
 
 const secret = "dummy-secret\nAuthorization: Bearer dummy-key";
 const config = sourceConfigFromEnv({ HOME: "/tmp/quota-security" });

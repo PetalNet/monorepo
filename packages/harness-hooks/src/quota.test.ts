@@ -17,26 +17,12 @@ import { afterAll, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
 
-import type { ServiceReport, SourceConfig, SourceDeps } from "./quota-sources.ts";
-import {
-	parseAgyQuota,
-	parseClaudeUsageJson,
-	parseClaudeUsageText,
-	parseCloudflareNeurons,
-	parseCodexLoginStatus,
-	parseCodexRateLimits,
-	parseGitHubActionsUsage,
-	parseResetTimestamp,
-	parseTMobileBudget,
-	readCloudflareAi,
-	readCodex,
-	readGitHubActions,
-	sourceConfigFromEnv,
-} from "./quota-sources.ts";
+import type { ServiceReport } from "@petalnet/usage";
+import { sourceConfigFromEnv } from "@petalnet/usage";
+
 import type { WatchConfig, WatchDeps, WatchState } from "./quota-watch.ts";
 import {
 	DEFAULT_THRESHOLDS,
-	formatReport,
 	highestCrossedThreshold,
 	isSameWindow,
 	loadState,
@@ -45,7 +31,6 @@ import {
 } from "./quota-watch.ts";
 
 const NOW = Date.parse("2026-11-19T20:15:00Z");
-const TZ = "America/Chicago";
 const QUOTA_CLI = path.join(import.meta.dirname, "quota.ts");
 const tempDirs: string[] = [];
 
@@ -61,349 +46,6 @@ afterAll(() => {
 	for (const dir of tempDirs) {
 		rmSync(dir, { recursive: true, force: true });
 	}
-});
-
-describe("quota source parsers", () => {
-	it("parses Claude usage JSON with 7d and Fable limits", () => {
-		const payload = JSON.stringify({
-			five_hour_pct: 0,
-			five_hour_resets_at: 0,
-			five_hour_resets_at_iso: null,
-			seven_day_pct: 63,
-			seven_day_resets_at_iso: "2026-11-24T10:00:00.675071+00:00",
-			scraped_at: Math.floor(NOW / 1_000) - 60,
-			raw: {
-				limits: [
-					{
-						kind: "weekly_all",
-						percent: 63,
-						resets_at: "2026-11-24T10:00:00.675071+00:00",
-					},
-					{
-						kind: "weekly_scoped",
-						percent: 6,
-						resets_at: "2026-11-24T09:59:59.675194+00:00",
-						scope: { model: { display_name: "Fable" } },
-					},
-				],
-			},
-		});
-		const report = parseClaudeUsageJson(payload, NOW, TZ);
-
-		expect(report.status).toBe("ok");
-		expect(report.summary).toContain("5h idle · 7d 63% · Fable 6%");
-		expect(report.limits).toHaveLength(2);
-		expect(report.limits[0]?.id).toBe("claude:7d");
-		expect(report.limits[0]?.usedPct).toBe(63);
-		expect(report.limits[0]?.windowId).toBe("2026-11-24T10:00Z");
-		expect(report.limits[1]?.id).toBe("claude:fable");
-		expect(report.limits[1]?.usedPct).toBe(6);
-		expect(report.limits[1]?.windowId).toBe("2026-11-24T10:00Z");
-	});
-
-	it("parses Claude plain-text fallback output", () => {
-		const report = parseClaudeUsageText("🟢 5h idle · 7d 89% · Fable 98%", NOW);
-
-		expect(report.status).toBe("ok");
-
-		expect(report.limits.map((l) => [l.id, l.usedPct])).toEqual([
-			["claude:7d", 89],
-			["claude:fable", 98],
-		]);
-	});
-
-	it("parses agy -p /quota in both non-TTY TSV and TTY aligned formats", () => {
-		const tsv = [
-			"Gemini Models\tWeekly Limit Remaining\t87%\t2026-11-25T21:20:29Z",
-			"Gemini Models\tFive Hour Limit Remaining\t64%\t2026-11-19T23:34:51Z",
-			"Claude and GPT models\tWeekly Limit Remaining\t5%\t2026-11-26T07:01:27Z",
-			"Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-11-19T23:35:28Z",
-			"Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t77%\t2026-11-25T18:58:44Z",
-		].join("\n");
-		const fromTsv = parseAgyQuota(tsv, NOW, TZ);
-
-		expect(fromTsv.status).toBe("ok");
-
-		expect(fromTsv.limits.map((l) => [l.id, l.usedPct])).toEqual([
-			["google-ai:gemini-models:7d", 13],
-			["google-ai:gemini-models:5h", 36],
-			["google-ai:claude-and-gpt-models:7d", 95],
-			["google-ai:claude-and-gpt-models:5h", 100],
-			["google-ai:gemini-4-argon:7d", 23],
-		]);
-
-		expect(fromTsv.limits[0]?.resetAtMs).toBe(Date.parse("2026-11-25T21:20:29Z"));
-
-		const tty = [
-			"Quota:",
-			"Gemini Models          Weekly Limit Remaining       94%  2026-11-25 15:20 CST",
-			"Claude and GPT models  Five Hour Limit Remaining    0%   2026-11-19 17:35 CST",
-		].join("\n");
-		const fromTty = parseAgyQuota(tty, NOW, TZ);
-
-		expect(fromTty.status).toBe("ok");
-
-		expect(fromTty.limits.map((l) => [l.id, l.usedPct])).toEqual([
-			["google-ai:gemini-models:7d", 6],
-			["google-ai:claude-and-gpt-models:5h", 100],
-		]);
-
-		expect(fromTty.limits[0]?.resetAtMs).toBe(Date.parse("2026-11-25T21:20:00Z"));
-	});
-
-	it("parses reset timestamps in both CST and UTC ISO formats", () => {
-		expect(parseResetTimestamp("2026-11-25 15:20 CST")).toBe(Date.parse("2026-11-25T21:20:00Z"));
-		expect(parseResetTimestamp("2026-11-25T21:20:29Z")).toBe(Date.parse("2026-11-25T21:20:29Z"));
-		expect(parseResetTimestamp("N/A")).toBeUndefined();
-	});
-
-	it("interprets Codex login status and session rate limits", () => {
-		expect(parseCodexLoginStatus(1, "Not logged in\n", "").signedIn).toBe(false);
-		expect(parseCodexLoginStatus(0, "Logged in using ChatGPT\n", "").signedIn).toBe(true);
-
-		const report = parseCodexRateLimits(
-			{
-				primary: { used_percent: 42, resets_at: Math.floor(NOW / 1_000) + 3_600 },
-				secondary: { used_percent: 91, resets_at: Math.floor(NOW / 1_000) + 86_400 },
-			},
-			NOW,
-			TZ,
-		);
-
-		expect(report.status).toBe("ok");
-
-		expect(report.limits.map((l) => [l.id, l.usedPct])).toEqual([
-			["codex:5h", 42],
-			["codex:7d", 91],
-		]);
-	});
-
-	it("uses the duration of a single Codex weekly window even in the primary slot", () => {
-		const report = parseCodexRateLimits(
-			{ primary: { used_percent: 83, window_minutes: 10_080, resets_at: NOW / 1_000 + 86_400 } },
-			NOW,
-			TZ,
-		);
-
-		expect(report.limits.map(({ id, usedPct }) => [id, usedPct])).toEqual([["codex:7d", 83]]);
-	});
-
-	it("distinguishes a disabled agy window from an unreported limit", () => {
-		const report = parseAgyQuota(
-			"Claude and GPT models\tWeekly Limit Remaining\t1%\t2026-11-26T07:01:27Z\n" +
-				"Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t",
-			NOW,
-		);
-
-		expect(report.inactiveLimits).toEqual(["google-ai:claude-and-gpt-models:5h"]);
-		expect(report.limits).toHaveLength(1);
-	});
-
-	it("parses Cloudflare Workers AI neurons and 4006 cap hits", () => {
-		const raw = {
-			data: {
-				viewer: {
-					accounts: [
-						{
-							aiInferenceAdaptiveGroups: [
-								{
-									count: 347,
-									dimensions: { errorCode: 0, modelId: "@cf/cloudflare/clef" },
-									sum: { totalNeurons: 32_115.85 },
-								},
-								{
-									count: 30,
-									dimensions: { errorCode: 4006, modelId: "@cf/cloudflare/clef" },
-									sum: { totalNeurons: 0 },
-								},
-								{
-									count: 378,
-									dimensions: { errorCode: 0, modelId: "@cf/cloudflare/clef-flash" },
-									sum: { totalNeurons: 5_953.49 },
-								},
-							],
-						},
-					],
-				},
-			},
-			errors: null,
-		};
-		const report = parseCloudflareNeurons(raw, "2026-11-19", 10_000);
-
-		expect(report.status).toBe("ok");
-		expect(report.summary).toContain("38,069/10,000 neurons (380.7%)");
-		expect(report.summary).toContain("30 cap hits (4006)");
-		expect(report.limits[0]?.id).toBe("cloudflare-ai:daily");
-		expect(report.limits[0]?.usedPct).toBe(380.7);
-		expect(report.limits[0]?.windowId).toBe("2026-11-19");
-	});
-
-	it("parses GitHub Actions private-repo compute costs and excludes public repos", () => {
-		const raw = {
-			usageItems: [
-				{
-					product: "actions",
-					sku: "Actions Linux",
-					quantity: 74_634,
-					unitType: "Minutes",
-					repositoryName: "monorepo",
-				},
-				{
-					product: "actions",
-					sku: "Actions Linux",
-					quantity: 177,
-					pricePerUnit: 0.006,
-					unitType: "Minutes",
-					repositoryName: "hermes-cc-link",
-				},
-				{
-					product: "actions",
-					sku: "Actions Windows",
-					quantity: 50,
-					pricePerUnit: 0.01,
-					unitType: "Minutes",
-					repositoryName: "private-win",
-				},
-				{
-					product: "actions",
-					sku: "Actions storage",
-					quantity: 35,
-					unitType: "GigabyteHours",
-					repositoryName: "hermes-cc-link",
-				},
-			],
-		};
-		const report = parseGitHubActionsUsage(raw, new Set(["monorepo"]), 2026, 11, 12, "PetalNet");
-
-		expect(report.status).toBe("ok");
-		// $1.062 Linux + $0.50 Windows = 13% of the $12 allowance.
-		expect(report.limits[0]?.usedPct).toBe(13);
-		expect(report.limits[0]?.windowId).toBe("2026-11");
-		expect(report.summary).toContain("$1.56/$12.00 private compute");
-		expect(report.summary).toContain("public 74,634 min");
-	});
-
-	it("parses T-Mobile data budget cycle and priority week", () => {
-		const raw = {
-			cycle: "2026-11-13",
-			last: {
-				t: "2026-11-19T14:15:01-06:00",
-				total_gb: 496.05,
-				pct: 41.34,
-				budget_gb: 1200,
-				cycle_start: "2026-11-13T00:00:00-06:00",
-				cycle_end: "2026-12-13T00:00:00-06:00",
-				week_start: "2026-11-16T00:00:00-06:00",
-				priority_week_gb: 271.14,
-				priority_week_budget_gb: 200,
-				priority_week_pct: 135.57,
-			},
-		};
-		const report = parseTMobileBudget(raw, NOW, TZ);
-
-		expect(report.status).toBe("ok");
-
-		expect(report.limits.map((l) => [l.id, l.usedPct, l.windowId])).toEqual([
-			["tmobile:cycle", 41.3, "cycle:2026-11-13"],
-			["tmobile:priority-week", 135.6, "week:2026-11-16"],
-		]);
-
-		expect(report.summary).toContain("496.1/1,200 GB (41.3%");
-		expect(report.summary).toContain("priority wk 271.1/200 GB (135.6%)");
-	});
-});
-
-describe("token safety and reader behavior", () => {
-	const baseConfig: SourceConfig = sourceConfigFromEnv({ HOME: "/nonexistent" });
-
-	it("reads Cloudflare token once from vault and never exposes it on error", async () => {
-		const secret = "cf-super-secret-token-value-12345";
-		let vaultCalls = 0;
-		const deps: SourceDeps = {
-			now: () => NOW,
-			exec: (cmd, args) => {
-				expect(cmd).toBe("vault");
-				expect(args).toEqual(["get", "cf-janet-full-token"]);
-				vaultCalls += 1;
-
-				return Promise.resolve({ code: 0, stdout: `${secret}\n`, stderr: "" });
-			},
-			http: (_url, init) => {
-				expect(init.headers?.["Authorization"]).toBe(`Bearer ${secret}`);
-
-				return Promise.resolve({ status: 500, ok: false, text: "internal error" });
-			},
-			readFile: () => "",
-		};
-
-		const report = await readCloudflareAi(baseConfig, deps);
-
-		expect(vaultCalls).toBe(1);
-		expect(report.status).toBe("error");
-		expect(JSON.stringify(report)).not.toContain(secret);
-	});
-
-	it("reads GitHub PAT once and never exposes it in output", async () => {
-		const secret = "ghp_superSecretPat987654321";
-		let readCalls = 0;
-		const deps: SourceDeps = {
-			now: () => NOW,
-			exec: () => Promise.resolve({ code: 0, stdout: "", stderr: "" }),
-			http: (url, init) => {
-				expect(init.headers?.["Authorization"]).toBe(`Bearer ${secret}`);
-
-				if (url.includes("/repos?")) {
-					return Promise.resolve({
-						status: 200,
-						ok: true,
-						text: JSON.stringify([{ name: "monorepo" }]),
-					});
-				}
-
-				if (url.includes("/billing/usage")) {
-					return Promise.resolve({ status: 403, ok: false, text: "forbidden" });
-				}
-
-				return Promise.resolve({
-					status: 200,
-					ok: true,
-					text: JSON.stringify({ plan: { name: "free" } }),
-				});
-			},
-			readFile: () => {
-				readCalls += 1;
-
-				return `${secret}\n`;
-			},
-		};
-
-		const report = await readGitHubActions(baseConfig, deps);
-
-		expect(readCalls).toBe(1);
-		expect(report.status).toBe("error");
-		expect(JSON.stringify(report)).not.toContain(secret);
-	});
-
-	it("reports Codex as signed-out without reading session files", async () => {
-		let readCalled = false;
-		const deps: SourceDeps = {
-			now: () => NOW,
-			exec: () => Promise.resolve({ code: 1, stdout: "Not logged in\n", stderr: "" }),
-			http: () => Promise.resolve({ status: 200, ok: true, text: "" }),
-			readFile: () => {
-				readCalled = true;
-
-				return "";
-			},
-		};
-
-		const report = await readCodex(baseConfig, deps);
-
-		expect(report.status).toBe("signed-out");
-		expect(report.summary).toBe("signed out");
-		expect(report.limits).toEqual([]);
-		expect(readCalled).toBe(false);
-	});
 });
 
 describe("threshold watcher and state deduplication", () => {
@@ -640,19 +282,6 @@ describe("threshold watcher and state deduplication", () => {
 		expect(existsSync(stateFile)).toBe(true);
 		expect(loadState(stateFile).limits["claude:7d"]?.alertedThreshold).toBe(88);
 	});
-
-	it("formats one line per service", () => {
-		const text = formatReport([
-			{ service: "claude", status: "ok", summary: "5h idle · 7d 63%", limits: [] },
-			{ service: "codex", status: "signed-out", summary: "signed out", limits: [] },
-			{ service: "tmobile", status: "error", summary: "down", limits: [], error: "ssh failed" },
-		]);
-
-		expect(text.split("\n")).toHaveLength(3);
-		expect(text).toContain("claude          5h idle · 7d 63%");
-		expect(text).toContain("codex           signed out");
-		expect(text).toContain("tmobile         error: ssh failed");
-	});
 });
 
 describe("quota CLI end-to-end simulation", () => {
@@ -707,7 +336,18 @@ printf '{"five_hour_pct":0,"five_hour_resets_at":0,"seven_day_pct":%s,"seven_day
 			"agy",
 			`printf 'Gemini Models\\tWeekly Limit Remaining\\t90%%\\t2026-11-25T21:20:00Z\\n'`,
 		);
-		const codexCmd = writeScript("codex", `echo "Not logged in"; exit 1`);
+		const codexScript = path.join(dir, "codex-usage.mjs");
+
+		writeFileSync(
+			codexScript,
+			`console.log(JSON.stringify({ awaiting: false, plan: "plus", seven_day_pct: 12, five_hour_pct: null, scraped_at: Math.floor(Date.now() / 1000), snapshot_age_sec: 0 }))`,
+		);
+
+		const ampCmd = writeScript(
+			"amp",
+			`[ "$*" = "usage --details" ] || exit 1
+echo '**Individual credits:** $6.72 remaining'`,
+		);
 		const vaultCmd = writeScript("vault", `echo "cf_test_token"`);
 		const injectCmd = writeScript(
 			"cc-link-inject",
@@ -717,6 +357,12 @@ printf '%s | %s\\n' "$*" "$body" >> "${injectLog}"`,
 
 		const server = http.createServer((req, res) => {
 			res.setHeader("Content-Type", "application/json");
+
+			if (req.url === "/llm/health") {
+				res.end(JSON.stringify({ status: "ok" }));
+
+				return;
+			}
 
 			if (req.url === "/graphql") {
 				res.end(
@@ -785,7 +431,9 @@ printf '%s | %s\\n' "$*" "$body" >> "${injectLog}"`,
 			QUOTA_INJECT: injectCmd,
 			QUOTA_CLAUDE_USAGE_CMD: claudeCmd,
 			QUOTA_AGY_CMD: agyCmd,
-			QUOTA_CODEX_CMD: codexCmd,
+			QUOTA_CODEX_USAGE_SCRIPT: codexScript,
+			QUOTA_AMP_CMD: ampCmd,
+			QUOTA_LOCAL_LLM_URL: `http://127.0.0.1:${String(port)}/llm`,
 			QUOTA_VAULT_CMD: vaultCmd,
 			QUOTA_CF_GRAPHQL_URL: `http://127.0.0.1:${String(port)}/graphql`,
 			QUOTA_GITHUB_TOKEN_FILE: tokenFile,
@@ -794,16 +442,29 @@ printf '%s | %s\\n' "$*" "$body" >> "${injectLog}"`,
 		};
 
 		try {
-			// 1. `quota` prints 6 lines, one per service.
+			// 1. `quota` prints one line per source, and with --log appends the same reading as one line.
+			const log = path.join(dir, "logs", "usage.jsonl");
 			const { stdout: statusOut } = await execFileAsync(
 				process.execPath,
-				["--no-warnings", QUOTA_CLI],
+				["--no-warnings", QUOTA_CLI, "--log", log],
 				{ env, encoding: "utf8" },
-			);
+			).catch((error: unknown) => error as { stdout: string });
 
-			expect(statusOut.trim().split("\n")).toHaveLength(6);
+			expect(statusOut.trim().split("\n")).toHaveLength(9);
 			expect(statusOut).toContain("claude          5h idle · 7d 90%");
-			expect(statusOut).toContain("codex           signed out");
+			expect(statusOut).toContain("codex           [plus] 7d 12%");
+			expect(statusOut).toContain("amp             [credits] individual credits $6.72");
+			expect(statusOut).toContain("local-llm       [local] up · load unknown");
+
+			const logged = JSON.parse(readFileSync(log, "utf8")) as {
+				at: unknown;
+				services: { service: string; health?: string; plan?: string }[];
+			};
+			const logLine = (service: string) => logged.services.find((r) => r.service === service);
+
+			expect(typeof logged.at).toBe("string");
+			expect(logLine("codex")).toMatchObject({ health: "ok", plan: "plus" });
+			expect(logLine("meta")?.health).toBe("error");
 
 			// 2. First `quota check` at 90% injects exactly once, silent on stdout.
 			const { stdout: check1 } = await execFileAsync(

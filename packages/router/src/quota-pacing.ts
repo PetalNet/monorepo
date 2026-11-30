@@ -1,4 +1,4 @@
-import type { QuotaLimit } from "@petalnet/harness-hooks/quota-sources";
+import type { QuotaLimit } from "@petalnet/usage";
 
 export const HOUR_MS = 3_600_000;
 export const CHECK_INTERVAL_MS = HOUR_MS / 4;
