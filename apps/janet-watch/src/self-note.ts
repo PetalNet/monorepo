@@ -24,7 +24,16 @@ if (!message) {
 	process.exit(2);
 }
 
-const creds = JSON.parse(readFileSync(credsPath, "utf8")) as Record<string, unknown>;
+let creds: Record<string, unknown>;
+
+try {
+	creds = JSON.parse(readFileSync(credsPath, "utf8")) as Record<string, unknown>;
+} catch {
+	// Never print the parse error: it can quote the file, token included.
+	console.error(`self-note: cannot read ${credsPath}`);
+	process.exit(1);
+}
+
 const field = (name: string): string => {
 	const value = creds[name];
 
@@ -36,7 +45,7 @@ const field = (name: string): string => {
 	return value;
 };
 
-const homeserver = field("homeserver");
+const homeserver = field("homeserver").replace(/\/+$/u, "");
 const room = field("room_id");
 const token = field("access_token");
 

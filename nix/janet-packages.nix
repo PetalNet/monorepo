@@ -176,7 +176,7 @@ rec {
 
   janet-watch = nodeScripts {
     name = "janet-watch";
-    runtimeInputs = [ pkgs.bash pkgs.coreutils pkgs.curl pkgs.gnugrep pkgs.jq pkgs.openssh ];
+    runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.gnugrep pkgs.jq pkgs.openssh ];
     files = [ ../apps/janet-watch/src/self-note.ts ../apps/janet-watch/bin ];
     commands.self-note = "apps/janet-watch/src/self-note.ts";
     extraInstall = ''
