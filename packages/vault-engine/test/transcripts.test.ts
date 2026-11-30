@@ -4,9 +4,15 @@ import path from "node:path";
 import { describe, expect } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 
+import { Vault } from "../src/engine.ts";
 import { recallPassages, reindex } from "../src/recall.ts";
-import { TranscriptSource, collectTranscripts, ingestTranscripts } from "../src/transcripts.ts";
-import { readText, tempDir, test, writeText } from "./tools.ts";
+import {
+	TranscriptSource,
+	collectTranscripts,
+	ingestTranscripts,
+	reindexTranscripts,
+} from "../src/transcripts.ts";
+import { readText, state, tempDir, test, writeText } from "./tools.ts";
 
 // Built at run time, so this file holds no token shape a scanner would flag.
 const TOKEN = ["ghp", "_", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"].join("");
@@ -230,12 +236,20 @@ describe("transcripts", () => {
 				changed: [sources[0]?.id],
 			});
 
+			// Transcripts never enter the repo; they live in the transcript store and its own index,
+			// which rebuilding the claim index leaves alone.
+			expect((yield* state("personal")).sources).toEqual({});
+			expect(yield* (yield* Vault).history("personal")).toEqual([]);
+
 			yield* reindex;
 
 			const [hit] = yield* recallPassages("synapse_auto_compressor");
 
 			expect(hit).toMatchObject({ tier: "personal", kind: "transcript" });
 			expect(hit?.text).toContain("synapse_auto_compressor finished");
+
+			expect(yield* reindexTranscripts).toEqual({ sources: 2, passages: first.passages });
+			expect((yield* recallPassages("synapse_auto_compressor"))[0]).toEqual(hit);
 		}));
 
 	test("splits a long day into parts and never cuts a passage past its size", () =>

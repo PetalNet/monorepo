@@ -137,6 +137,9 @@ describe("client scripts", () => {
 			"index.built",
 			"index.sqlite",
 			"index.sqlite.newnew",
+			// The stand-in answers for the transcript index too, so it is copied beside the claims'.
+			"transcripts.built",
+			"transcripts.sqlite",
 		]);
 
 		expect(readFileSync(path.join(replica, "index.sqlite"), "utf8")).toBe("a new index");

@@ -18,17 +18,12 @@ import {
 import { secretRules } from "./secrets.ts";
 
 /**
- * The claim index is a read replica: a SQLite file rebuilt from the Loro documents and swapped in
+ * The claim index is a read replica: a SQLite file rebuilt from the vault's notes and swapped in
  * with one rename, so a reader (the per-prompt recall hook) never sees a half-built index and never
- * needs the documents or the NAS.
+ * needs the repo or the NAS. Transcripts have an index of their own (`transcripts.sqlite`), built
+ * from the transcript store, so rebuilding the claim index after a write never reindexes them.
  */
-const SCHEMA = `
-CREATE TABLE claim(
-	id TEXT PRIMARY KEY, tier TEXT NOT NULL, topic TEXT NOT NULL,
-	title TEXT NOT NULL, heading TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL,
-	source_type TEXT NOT NULL, verdict TEXT, freshness TEXT NOT NULL, sources TEXT NOT NULL,
-	created TEXT NOT NULL, updated TEXT NOT NULL);
-CREATE VIRTUAL TABLE claim_fts USING fts5(id UNINDEXED, text, context, tokenize='porter unicode61');
+const PASSAGES = `
 CREATE TABLE passage(
 	source TEXT NOT NULL, passage TEXT NOT NULL, tier TEXT NOT NULL, kind TEXT NOT NULL,
 	title TEXT NOT NULL, heading TEXT NOT NULL, text TEXT NOT NULL, freshness TEXT NOT NULL, basis TEXT NOT NULL,
@@ -36,6 +31,14 @@ CREATE TABLE passage(
 CREATE VIRTUAL TABLE passage_fts USING fts5(source UNINDEXED, passage UNINDEXED, text, context, tokenize='porter unicode61');
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
+const SCHEMA = `
+CREATE TABLE claim(
+	id TEXT PRIMARY KEY, tier TEXT NOT NULL, topic TEXT NOT NULL,
+	title TEXT NOT NULL, heading TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL,
+	source_type TEXT NOT NULL, verdict TEXT, freshness TEXT NOT NULL, sources TEXT NOT NULL,
+	created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE VIRTUAL TABLE claim_fts USING fts5(id UNINDEXED, text, context, tokenize='porter unicode61');
+${PASSAGES}`;
 
 const SourceFreshness = Schema.Literals(["fresh", "stale", "replaced", "retracted"]);
 
@@ -97,18 +100,26 @@ const PassageRow = Schema.Struct({
 });
 
 export const indexPath = (root: string) => path.join(root, "index.sqlite");
+export const transcriptIndexPath = (root: string) => path.join(root, "transcripts.sqlite");
 
-/** When the index was last rebuilt, or nothing when there is no index yet. */
-export const indexBuilt = Effect.gen(function* () {
+/** Which index: the claim index, or the transcripts'. */
+export type IndexName = "claims" | "transcripts";
+
+const pathOf = (root: string, name: IndexName) =>
+	name === "claims" ? indexPath(root) : transcriptIndexPath(root);
+
+/** When an index was last built, or nothing when there is none yet. */
+export const indexBuilt = Effect.fnUntraced(function* (name: IndexName = "claims") {
 	const vault = yield* Vault;
 	const fs = yield* FileSystem.FileSystem;
+	const file = pathOf(vault.root, name);
 
-	if (!(yield* fs.exists(indexPath(vault.root)))) {
+	if (!(yield* fs.exists(file))) {
 		return undefined;
 	}
 
 	return yield* Effect.acquireUseRelease(
-		Effect.sync(() => new DatabaseSync(indexPath(vault.root), { readOnly: true })),
+		Effect.sync(() => new DatabaseSync(file, { readOnly: true })),
 		(db) =>
 			Effect.sync(() => {
 				const row = db.prepare("SELECT value FROM meta WHERE key = 'built'").get();
@@ -122,133 +133,194 @@ export const indexBuilt = Effect.gen(function* () {
 	);
 });
 
-/** Rebuilds the claim index from the documents and swaps it in with one rename. */
-export const reindex = Effect.gen(function* () {
-	const vault = yield* Vault;
+type Inserts = ReturnType<typeof passageInserts>;
+
+const passageInserts = (db: DatabaseSync) => ({
+	passage: db.prepare("INSERT INTO passage VALUES(?,?,?,?,?,?,?,?,?)"),
+	passageFts: db.prepare("INSERT INTO passage_fts VALUES(?,?,?,?)"),
+});
+
+/** Indexes a source's passages; returns how many. */
+function indexSource(inserts: Inserts, tier: Tier, source: Source, now: Date) {
+	const basis = freshnessBasis(source, undefined, []);
+	const fresh = freshnessWithBasis(source, basis, now);
+	let count = 0;
+
+	for (const [id, text] of Object.entries(source.passages)) {
+		const heading = source.headings?.[id] ?? "";
+
+		inserts.passage.run(
+			source.id,
+			id,
+			tier,
+			source.kind,
+			source.title,
+			heading,
+			text,
+			fresh,
+			JSON.stringify(basis),
+		);
+
+		inserts.passageFts.run(source.id, id, text, `${source.title} ${heading}`);
+		count++;
+	}
+
+	return count;
+}
+
+/**
+ * Builds an index in a temporary file beside the target and swaps it in with one rename, so a
+ * reader never sees half of one. `from` copies an existing index to add to; without it the index
+ * starts empty.
+ */
+const swapIndex = Effect.fnUntraced(function* <A>(
+	target: string,
+	schema: string,
+	build: (db: DatabaseSync, now: Date) => A,
+	from?: string,
+) {
 	const fs = yield* FileSystem.FileSystem;
-	const view = yield* vault.view;
 	const now = new Date(yield* Clock.currentTimeMillis);
-	const target = indexPath(vault.root);
 	const temporary = `${target}.${String(process.pid)}.tmp`;
 
 	yield* fs.remove(temporary, { force: true });
 
-	const counts = yield* Effect.acquireUseRelease(
+	if (from !== undefined && (yield* fs.exists(from))) {
+		yield* fs.copyFile(from, temporary);
+	}
+
+	const fresh = !(yield* fs.exists(temporary));
+	const result = yield* Effect.acquireUseRelease(
 		Effect.sync(() => new DatabaseSync(temporary)),
 		(db) =>
 			Effect.sync(() => {
-				const counted = { claims: 0, passages: 0 };
-
-				db.exec(SCHEMA);
-				db.exec("BEGIN");
-
-				const claim = db.prepare("INSERT INTO claim VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
-				const claimFts = db.prepare("INSERT INTO claim_fts VALUES(?,?,?)");
-				const passage = db.prepare("INSERT INTO passage VALUES(?,?,?,?,?,?,?,?,?)");
-				const passageFts = db.prepare("INSERT INTO passage_fts VALUES(?,?,?,?)");
-
-				for (const tier of tiers) {
-					const state = view.tiers[tier];
-					const checks = Object.values(state.runs).flatMap((run) => run.rechecks ?? []);
-
-					for (const record of Object.values(state.claims)) {
-						const topic = state.topics[record.topic];
-						const title = topic?.title ?? record.topic;
-						const sources: SourceRef[] = record.links.flatMap((link) => {
-							const source = view.source(link.target);
-
-							const basis = source ? freshnessBasis(source, topic, checks) : undefined;
-
-							return source && basis
-								? [
-										{
-											id: source.id,
-											title: source.title,
-											rel: link.rel,
-											...(link.passage === undefined ? {} : { passage: link.passage }),
-											...(source.url === undefined ? {} : { url: source.url }),
-											captured: source.captured,
-											freshness: freshnessWithBasis(source, basis, now),
-											basis,
-										},
-									]
-								: [];
-						});
-						const backing = sources.filter(
-							(source) => source.rel === "source" || source.rel === "supports",
-						);
-						const evidence: ClaimCard["freshness"] = record.stale
-							? "flagged"
-							: backing.length === 0
-								? "unsourced"
-								: backing.every((source) => source.freshness !== "fresh")
-									? "stale"
-									: "fresh";
-
-						claim.run(
-							record.id,
-							tier,
-							record.topic,
-							title,
-							record.heading,
-							record.text,
-							record.status,
-							record.sourceType,
-							record.verdict ?? null,
-							evidence,
-							JSON.stringify(sources),
-							record.created,
-							record.updated,
-						);
-
-						// The note title and heading are the claim's retrieval context, at no inference cost.
-						claimFts.run(record.id, record.text, `${title} ${record.heading}`);
-						counted.claims++;
-					}
-
-					for (const source of Object.values(state.sources)) {
-						const basis = freshnessBasis(source, undefined, []);
-						const fresh = freshnessWithBasis(source, basis, now);
-
-						for (const [id, text] of Object.entries(source.passages)) {
-							const heading = source.headings?.[id] ?? "";
-
-							passage.run(
-								source.id,
-								id,
-								tier,
-								source.kind,
-								source.title,
-								heading,
-								text,
-								fresh,
-								JSON.stringify(basis),
-							);
-
-							passageFts.run(source.id, id, text, `${source.title} ${heading}`);
-							counted.passages++;
-						}
-					}
+				if (fresh) {
+					db.exec(schema);
 				}
 
-				db.prepare("INSERT INTO meta VALUES('built', ?)").run(now.toISOString());
+				db.exec("BEGIN");
+
+				const built = build(db, now);
+
+				db.prepare("INSERT OR REPLACE INTO meta VALUES('built', ?)").run(now.toISOString());
 				db.exec("COMMIT");
 
-				return counted;
+				return built;
 			}),
 		(db) =>
 			Effect.sync(() => {
 				db.close();
 			}),
-	);
+	).pipe(Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.ignore)));
 
 	yield* fs.rename(temporary, target);
 
-	return counts;
+	return result;
+});
+
+/** Adds transcript sources to the transcript index. */
+export const indexTranscripts = Effect.fnUntraced(function* (
+	sources: readonly { readonly tier: Tier; readonly source: Source }[],
+	rebuild = false,
+) {
+	const target = transcriptIndexPath((yield* Vault).root);
+
+	return yield* swapIndex(
+		target,
+		PASSAGES,
+		(db, now) => {
+			const inserts = passageInserts(db);
+
+			return sources.reduce(
+				(sum, { tier, source }) => sum + indexSource(inserts, tier, source, now),
+				0,
+			);
+		},
+		rebuild ? undefined : target,
+	);
+});
+
+/** Rebuilds the claim index from the documents and swaps it in with one rename. */
+export const reindex = Effect.gen(function* () {
+	const vault = yield* Vault;
+	const view = yield* vault.view;
+
+	return yield* swapIndex(indexPath(vault.root), SCHEMA, (db, now) => {
+		const counted = { claims: 0, passages: 0 };
+		const claim = db.prepare("INSERT INTO claim VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+		const claimFts = db.prepare("INSERT INTO claim_fts VALUES(?,?,?)");
+		const inserts = passageInserts(db);
+
+		for (const tier of tiers) {
+			const state = view.tiers[tier];
+			const checks = Object.values(state.runs).flatMap((run) => run.rechecks ?? []);
+
+			for (const record of Object.values(state.claims)) {
+				const topic = state.topics[record.topic];
+				const title = topic?.title ?? record.topic;
+				const sources: SourceRef[] = record.links.flatMap((link) => {
+					const source = view.source(link.target);
+
+					const basis = source ? freshnessBasis(source, topic, checks) : undefined;
+
+					return source && basis
+						? [
+								{
+									id: source.id,
+									title: source.title,
+									rel: link.rel,
+									...(link.passage === undefined ? {} : { passage: link.passage }),
+									...(source.url === undefined ? {} : { url: source.url }),
+									captured: source.captured,
+									freshness: freshnessWithBasis(source, basis, now),
+									basis,
+								},
+							]
+						: [];
+				});
+				const backing = sources.filter(
+					(source) => source.rel === "source" || source.rel === "supports",
+				);
+				const evidence: ClaimCard["freshness"] = record.stale
+					? "flagged"
+					: backing.length === 0
+						? "unsourced"
+						: backing.every((source) => source.freshness !== "fresh")
+							? "stale"
+							: "fresh";
+
+				claim.run(
+					record.id,
+					tier,
+					record.topic,
+					title,
+					record.heading,
+					record.text,
+					record.status,
+					record.sourceType,
+					record.verdict ?? null,
+					evidence,
+					JSON.stringify(sources),
+					record.created,
+					record.updated,
+				);
+
+				// The note title and heading are the claim's retrieval context, at no inference cost.
+				claimFts.run(record.id, record.text, `${title} ${record.heading}`);
+				counted.claims++;
+			}
+
+			for (const source of Object.values(state.sources)) {
+				counted.passages += indexSource(inserts, tier, source, now);
+			}
+		}
+
+		return counted;
+	});
 });
 
 /** Turns free text into an FTS5 query: each word quoted, any may match, ranking sorts it out. */
-function ftsQuery(text: string): string {
+export function ftsQuery(text: string): string {
 	const words = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu))];
 
 	return words.map((word) => `"${word}"`).join(" OR ");
@@ -261,35 +333,49 @@ export interface RecallOptions {
 	readonly includeInactive?: boolean;
 }
 
-/** Runs one query against the index; no index yet, or a query with no words, finds nothing. */
-const search = <A>(
+/**
+ * Runs one query against each named index that exists; no index yet, or a query with no words,
+ * finds nothing. Rows from several indexes are merged by rank.
+ */
+const search = <A extends { readonly rank: number }>(
 	query: string,
 	sql: string,
 	row: Schema.Decoder<A>,
 	options: RecallOptions,
+	names: readonly IndexName[] = ["claims"],
 ): Recall<A> =>
 	Effect.gen(function* () {
 		const vault = yield* Vault;
 		const fs = yield* FileSystem.FileSystem;
 		const match = ftsQuery(query);
+		const k = options.k ?? 8;
+		const found: A[] = [];
 
-		if (match === "" || !(yield* fs.exists(indexPath(vault.root)))) {
+		if (match === "") {
 			return [];
 		}
 
-		const rows = yield* Effect.acquireUseRelease(
-			Effect.sync(() => new DatabaseSync(indexPath(vault.root), { readOnly: true })),
-			(db) =>
-				Effect.sync(() =>
-					db.prepare(sql).all(match, JSON.stringify(options.tiers ?? tiers), options.k ?? 8),
-				),
-			(db) =>
-				Effect.sync(() => {
-					db.close();
-				}),
-		);
+		for (const name of names) {
+			const file = pathOf(vault.root, name);
 
-		return yield* Schema.decodeEffect(Schema.Array(row))(rows).pipe(Effect.orDie);
+			if (!(yield* fs.exists(file))) {
+				continue;
+			}
+
+			const rows = yield* Effect.acquireUseRelease(
+				Effect.sync(() => new DatabaseSync(file, { readOnly: true })),
+				(db) =>
+					Effect.sync(() => db.prepare(sql).all(match, JSON.stringify(options.tiers ?? tiers), k)),
+				(db) =>
+					Effect.sync(() => {
+						db.close();
+					}),
+			);
+
+			found.push(...(yield* Schema.decodeEffect(Schema.Array(row))(rows).pipe(Effect.orDie)));
+		}
+
+		return found.toSorted((a, b) => a.rank - b.rank).slice(0, k);
 	});
 
 type Recall<A> = Effect.Effect<readonly A[], PlatformError, Vault | FileSystem.FileSystem>;
@@ -323,6 +409,7 @@ export const recallPassages = (query: string, options: RecallOptions = {}): Reca
 			 ORDER BY rank LIMIT ?`,
 		PassageRow,
 		options,
+		["claims", "transcripts"],
 	).pipe(
 		Effect.map((rows) => rows.map(({ rank, ...hit }): PassageHit => ({ ...hit, score: -rank }))),
 	);

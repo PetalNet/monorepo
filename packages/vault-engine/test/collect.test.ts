@@ -8,7 +8,6 @@ import { collect } from "../src/collect.ts";
 import type { CollectSpec } from "../src/collect.ts";
 import { ManifestEntry, migrate } from "../src/migrate.ts";
 import { loadOutboundScanner } from "../src/outbound-scan.ts";
-import { lint, project } from "../src/project.ts";
 import { recallPassages, reindex } from "../src/recall.ts";
 import { OTHER, SOURCE, exists, readText, state, tempDir, test, writeText } from "./tools.ts";
 
@@ -317,7 +316,7 @@ describe("collect", () => {
 				{ slug: "odd", kind: "html", content: "<p>Who may read this?</p>", visibility: "team" },
 			]);
 
-			const { collected, migrated, out } = yield* load({ gallery: { db, origin: "gallery" } });
+			const { collected, migrated } = yield* load({ gallery: { db, origin: "gallery" } });
 
 			expect(collected.entries).toEqual({ "gallery/personal": 1, "gallery/shared": 2 });
 			expect(collected.titleOnly).toEqual(["gallery/toy"]);
@@ -338,8 +337,6 @@ describe("collect", () => {
 			const stored = JSON.stringify([yield* state("shared"), yield* state("personal")]);
 
 			expect(stored).not.toContain("iVBORw0KGgo");
-			yield* project(path.join(out, "obsidian"));
-			expect((yield* lint(path.join(out, "obsidian"))).problems).toEqual([]);
 		}));
 
 	test("a document over the cap is stored without its tail and reported by size only", () =>

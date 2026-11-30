@@ -141,7 +141,7 @@ describe("MCP boundary", () => {
 });
 
 describe("refresh", () => {
-	test("keeps the saved claim when the read side cannot be refreshed", () =>
+	test("keeps the saved claim when the index cannot be refreshed", () =>
 		Effect.gen(function* () {
 			const blocked = path.join(yield* tempDir, "file");
 
@@ -155,7 +155,7 @@ describe("refresh", () => {
 
 				yield* refresh;
 				expect(Object.keys((yield* state("shared")).claims)).toEqual([claim.id]);
-			}).pipe(Effect.provideService(Vault, { ...vault, projection: path.join(blocked, "vault") }));
+			}).pipe(Effect.provideService(Vault, { ...vault, root: blocked }));
 		}));
 });
 
@@ -171,13 +171,12 @@ describe("CLI", () => {
 					VAULT_ROOT: root,
 					VAULT_AGENT: "cli-test",
 					VAULT_CITE: "",
-					VAULT_PROJECTION: path.join(root, "obsidian"),
 				},
 			},
 		);
 
 	test(
-		"writes, recalls, projects and refuses through the same operations",
+		"writes, recalls and refuses through the same operations",
 		() =>
 			Effect.gen(function* () {
 				const root = yield* tempDir;
@@ -203,20 +202,17 @@ describe("CLI", () => {
 					/^\[c-[a-z0-9]{8}\] Note granularity > Notes: A hunch about notes\./,
 				);
 
-				expect(
-					yield* readText(root, "obsidian", "shared", "Topics", "Note granularity.md"),
-				).toContain("- A hunch about notes. [basis:: GUESS]");
+				const { id } = JSON.parse(saved.stdout) as { id: string };
+
+				expect(yield* readText(root, "notes", "shared", "claims", `${id}.md`)).toContain(
+					"\n---\nA hunch about notes.\n",
+				);
 
 				const refused = cli(root, "remember", "--topic", "Note granularity", `token ${token}`);
 
 				expect(refused.status).toBe(1);
 				expect(refused.stderr).toMatch(/Secret scan rejected the write to .*: github-pat/);
 				expect(refused.stderr).not.toContain(token);
-
-				expect(JSON.parse(cli(root, "lint").stdout)).toMatchObject({
-					problems: [],
-					claimBlocks: 1,
-				});
 			}),
 		60_000,
 	);

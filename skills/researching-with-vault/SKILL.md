@@ -5,7 +5,7 @@ description: "Researches a question against the lab vault: checks what the vault
 
 # Researching with the vault
 
-The vault is the lab's shared knowledge store. It holds **claims** (one checkable statement each, with a permanent ID like `c-7f3k2abc`), **sources** (saved artifacts and lab documents, with quoted passages), **topics** (the notes claims live in) and **runs** (one per research run). Every claim links to its evidence with a typed link. The Obsidian vault people browse is generated from it.
+The vault is the lab's shared knowledge store. It holds **claims** (one checkable statement each, with a permanent ID like `c-7f3k2abc`), **sources** (saved artifacts and lab documents, with quoted passages), **topics** (the notes claims live in) and **runs** (one per research run). Every claim links to its evidence with a typed link. Every record is a markdown note in the vault's git repo, which people browse in Obsidian.
 
 Research always runs. Do not ask whether to research, and do not ask which sources to use. What is conditional is fetching: fetch only what the vault does not already hold in good condition.
 
@@ -128,7 +128,7 @@ If a person will read the result, the coordinating agent turns the run into a pa
 
 ## Rules of the vault
 
-- Write only through `vault` commands or the vault MCP tools. The markdown files are generated and are overwritten on the next projection.
+- Write only through `vault` commands or the vault MCP tools. Every write checks, scans and commits its notes; a hand edit in the repo stops the next write until it is committed or discarded.
 - A claim that is not a `GUESS` needs a link to a source in the vault. A URL is not a source until it is captured.
 - Nothing secret goes in: the engine rejects any write that carries a credential. Remove the credential; do not rephrase around the scan.
 - Cite claims by ID in later work, so the next run can find what depends on them.

@@ -1,18 +1,21 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
-import { Effect, Schema } from "effect";
+import { Effect, Exit, FileSystem, Schema } from "effect";
 
-import { Vault } from "./engine.ts";
+import { Vault, strings } from "./engine.ts";
 import type { NewSource } from "./engine.ts";
+import { TierUnreadable } from "./errors.ts";
+import { parseSource, renderSource } from "./notes.ts";
 import type { OutboundScanner } from "./outbound-scan.ts";
-import { Source } from "./schema.ts";
+import { indexTranscripts } from "./recall.ts";
+import { Source, tiers } from "./schema.ts";
 import type { Tier } from "./schema.ts";
 import { secretRules } from "./secrets.ts";
 
@@ -21,9 +24,10 @@ import { secretRules } from "./secrets.ts";
  * the host that holds the transcripts and writes a manifest with one source per session and UTC
  * day, already filtered, so unfiltered text never leaves that host. A line the secret scan flags is
  * dropped whole, never redacted: what a pattern misses of a secret it half-matched would survive a
- * redaction. `ingest` writes the manifest into a private tier on the vault host; sources already in
- * the vault are left alone, so a rerun adds nothing. Days still being written are left for a later
- * run, because a passage, once written, can never be completed.
+ * redaction. `ingest` writes the manifest into the transcript store on the vault host, outside the
+ * repo, and indexes it; sources already in the vault are left alone, so a rerun adds nothing. Days
+ * still being written are left for a later run, because a passage, once written, can never be
+ * completed.
  */
 
 const {
@@ -477,9 +481,6 @@ export const collectTranscripts = (
 		return report;
 	});
 
-/** Text a transaction carries before the next one starts, so no one commit holds everything. */
-const BATCH_CHARS = 4_000_000;
-
 export interface IngestTranscriptsReport {
 	sources: number;
 	passages: number;
@@ -491,13 +492,72 @@ export interface IngestTranscriptsReport {
 	refused: { id: string; reason: string }[];
 }
 
-/** Writes manifest sources into `tier`, skipping any the vault already holds. */
+/** Where transcript notes live: outside the repo, one folder per tier, never committed. */
+const transcriptDir = (root: string, tier: Tier) => path.join(root, "transcripts", tier);
+
+const transcriptFile = (root: string, tier: Tier, id: string) =>
+	path.join(transcriptDir(root, tier), `${id}.md`);
+
+/** Writes one transcript note whole: to a temporary file, then renamed into place. */
+export const writeTranscript = Effect.fnUntraced(function* (
+	root: string,
+	tier: Tier,
+	source: Source,
+) {
+	const fs = yield* FileSystem.FileSystem;
+	const target = transcriptFile(root, tier, source.id);
+	const temporary = `${target}.${String(process.pid)}.tmp`;
+
+	yield* fs.makeDirectory(path.dirname(target), { recursive: true, mode: 0o700 });
+	yield* fs.writeFileString(temporary, renderSource(source), { mode: 0o600 });
+	yield* fs.rename(temporary, target);
+});
+
+/** Every transcript source in the store, with its tier. */
+export const readTranscripts = Effect.gen(function* () {
+	const vault = yield* Vault;
+	const fs = yield* FileSystem.FileSystem;
+	const found: { tier: Tier; source: Source }[] = [];
+
+	for (const tier of tiers) {
+		const dir = transcriptDir(vault.root, tier);
+		const names = (yield* fs.exists(dir)) ? yield* fs.readDirectory(dir) : [];
+
+		for (const name of names.filter((each) => each.endsWith(".md")).toSorted()) {
+			const id = name.slice(0, -3);
+			const text = yield* fs.readFileString(path.join(dir, name));
+			const source = yield* Effect.try({
+				try: () => parseSource(id, text),
+				catch: (cause) =>
+					new TierUnreadable({ tier, reason: `transcript ${id}: ${String(cause)}` }),
+			});
+
+			found.push({ tier, source });
+		}
+	}
+
+	return found;
+});
+
+/** Rebuilds the transcript index from the transcript store. */
+export const reindexTranscripts = Effect.gen(function* () {
+	const all = yield* readTranscripts;
+
+	return { sources: all.length, passages: yield* indexTranscripts(all, true) };
+});
+
+/**
+ * Writes manifest sources into the transcript store under `tier`, skipping any the vault already
+ * holds, then adds them to the transcript index. Transcripts are never committed to the repo: they
+ * are large, written once and read through the index. Each is checked against the source schema and
+ * secret-scanned whole before its note is written.
+ */
 export const ingestTranscripts = Effect.fnUntraced(function* (
 	sources: readonly NewSource[],
 	tier: Exclude<Tier, "shared"> = "personal",
 ) {
 	const vault = yield* Vault;
-	const view = yield* vault.view;
+	const fs = yield* FileSystem.FileSystem;
 	const report: IngestTranscriptsReport = {
 		sources: 0,
 		passages: 0,
@@ -505,64 +565,65 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 		changed: [],
 		refused: [],
 	};
-	const batches: NewSource[][] = [];
-	let size = Infinity;
+	const added: { tier: Tier; source: Source }[] = [];
 
-	for (const source of sources) {
-		const present = view.source(source.id);
+	yield* Effect.scoped(
+		Effect.gen(function* () {
+			yield* vault.lock;
 
-		if (present !== undefined) {
-			report.present++;
+			const view = yield* vault.view;
 
-			if (!isDeepStrictEqual(present.passages, source.passages)) {
-				report.changed.push(source.id);
+			for (const input of sources) {
+				const file = tiers
+					.map((each) => transcriptFile(vault.root, each, input.id))
+					.find((each) => existsSync(each));
+				const present =
+					view.source(input.id) ??
+					(file === undefined ? undefined : parseSource(input.id, yield* fs.readFileString(file)));
+
+				if (present !== undefined) {
+					report.present++;
+
+					if (!isDeepStrictEqual(present.passages, input.passages)) {
+						report.changed.push(input.id);
+					}
+
+					continue;
+				}
+
+				const rules = secretRules(strings(input));
+
+				if (rules.length > 0) {
+					report.refused.push({ id: input.id, reason: `secret scan: ${rules.join(", ")}` });
+
+					continue;
+				}
+
+				const decoded = Schema.decodeExit(Source)(
+					{ ...input, kind: "transcript", agent: vault.agent, status: "active" },
+					{ onExcessProperty: "error" },
+				);
+
+				// The rejection may quote the record; the report names the source only.
+				if (Exit.isFailure(decoded)) {
+					report.refused.push({ id: input.id, reason: "invalid record" });
+
+					continue;
+				}
+
+				const source = decoded.value;
+
+				yield* writeTranscript(vault.root, tier, source);
+				added.push({ tier, source });
+				report.sources++;
+				report.passages += Object.keys(source.passages).length;
 			}
 
-			continue;
-		}
-
-		const chars = Object.values(source.passages).reduce((sum, text) => sum + text.length, 0);
-
-		if (size + chars > BATCH_CHARS) {
-			batches.push([]);
-			size = 0;
-		}
-
-		batches.at(-1)?.push(source);
-		size += chars;
-	}
-
-	for (const batch of batches) {
-		yield* vault.transact(tier, `ingest ${String(batch.length)} transcript sources`, (tx) =>
-			Effect.forEach(
-				batch,
-				(source) =>
-					tx.putSource(source).pipe(
-						Effect.andThen(
-							Effect.sync(() => {
-								report.sources++;
-								report.passages += Object.keys(source.passages).length;
-							}),
-						),
-						Effect.catchTags({
-							SecretFound: (error) =>
-								Effect.sync(() => {
-									report.refused.push({
-										id: source.id,
-										reason: `secret scan: ${error.rules.join(", ")}`,
-									});
-								}),
-							// The rejection may quote the record; the report names the source only.
-							WriteRejected: () =>
-								Effect.sync(() => {
-									report.refused.push({ id: source.id, reason: "invalid record" });
-								}),
-						}),
-					),
-				{ concurrency: 1, discard: true },
-			),
-		);
-	}
+			if (added.length > 0) {
+				yield* indexTranscripts(added);
+			}
+		}),
+	);
 
 	return report;
 });

@@ -5,7 +5,7 @@ import { PlatformError } from "effect/PlatformError";
 
 import { Vault } from "./engine.ts";
 import { CaptureFailed, SecretFound, TierUnreadable, WriteRejected } from "./errors.ts";
-import { project, renderNote } from "./project.ts";
+import { renderRun } from "./notes.ts";
 import {
 	ClaimCard,
 	PassageHit,
@@ -28,21 +28,13 @@ import {
 import { Claim, Run, Source, Text, Tier } from "./schema.ts";
 
 /**
- * Brings the read side (claim index, and the projection when configured) up to date. The write is
- * already saved, so a failure here is reported and swallowed: failing would invite a retry that
- * stores the write twice.
+ * Brings the claim index up to date. The write is already saved, so a failure here is reported and
+ * swallowed: failing would invite a retry that stores the write twice.
  */
-export const refresh = Effect.gen(function* () {
-	const vault = yield* Vault;
-
-	yield* reindex;
-
-	if (vault.projection !== undefined) {
-		yield* project(vault.projection);
-	}
-}).pipe(
+export const refresh = reindex.pipe(
+	Effect.asVoid,
 	Effect.catchCause((cause) =>
-		Effect.logWarning("Saved, but the index or projection could not be refreshed", cause),
+		Effect.logWarning("Saved, but the index could not be refreshed", cause),
 	),
 );
 
@@ -146,7 +138,7 @@ export const operations = [
 
 				yield* refresh;
 
-				return { run, note: yield* renderNote(`${chosen}/Runs/${run.id}.md`) };
+				return { run, note: renderRun(run) };
 			}),
 		errors,
 	}),

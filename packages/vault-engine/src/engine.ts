@@ -1,16 +1,18 @@
 import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Schema } from "effect";
+import type { Scope } from "effect";
 import type { PlatformError } from "effect/PlatformError";
-import { LoroDoc, VersionVector } from "loro-crdt";
-import type { Value } from "loro-crdt";
 
 import { SecretFound, TierUnreadable, WriteRejected } from "./errors.ts";
+import { NoteError, kinds, notePath, parse, placeOf, render } from "./notes.ts";
 import { Claim, Run, Source, Topic, tiers } from "./schema.ts";
 import type { Link, Tier } from "./schema.ts";
 import { secretRules } from "./secrets.ts";
-import { TierFiles, stampOf } from "./store.ts";
+import { Repo } from "./store.ts";
 
 /** One tier as readers see it: every record whole, keyed by its own ID. */
 export interface TierState {
@@ -18,26 +20,6 @@ export interface TierState {
 	readonly sources: Record<string, Source>;
 	readonly topics: Record<string, Topic>;
 	readonly runs: Record<string, Run>;
-}
-
-/**
- * How a tier is laid out inside its Loro document. Every map holds plain values keyed by ID. A Loro
- * map keeps one writer's value per key, so anything two replicas may write at the same time has its
- * own key: a claim's text never shares a key with its retirement or its stale flag, and each
- * passage is its own entry, addressed by a hash of its text.
- */
-interface Stored {
-	claims: Record<string, Omit<Claim, "status" | "supersededBy" | "reason" | "stale" | "updated">>;
-	retired: Record<string, Retirement>;
-	stale: Record<string, NonNullable<Claim["stale"]>>;
-	sources: Record<
-		string,
-		Omit<Source, "status" | "replacedBy" | "reason" | "passages" | "headings">
-	>;
-	sourceStatus: Record<string, SourceRetirement>;
-	passages: Record<string, { text: string; heading?: string }>;
-	topics: Record<string, Topic>;
-	runs: Record<string, Run>;
 }
 
 interface Retirement {
@@ -70,13 +52,13 @@ export interface VaultView {
 }
 
 export interface ChangeRecord {
+	/** The writing agent and its host, as `agent@host`. */
 	readonly agent: string;
-	/** Seconds since the epoch, as Loro records it. */
+	/** Seconds since the epoch. */
 	readonly timestamp: number;
 	readonly message: string;
-	readonly peer: string;
-	readonly counter: number;
-	readonly length: number;
+	/** The git commit that holds the change. */
+	readonly commit: string;
 }
 
 /** One write on one tier. Each method stages a checked record; the transaction commits them all. */
@@ -123,15 +105,16 @@ export type VaultError = PlatformError | TierUnreadable;
 
 export interface VaultShape {
 	readonly root: string;
-	/** The writing agent. Each agent on each host writes as its own Loro peer. */
+	/** The writing agent. Each agent on each host commits as `agent@host`. */
 	readonly agent: string;
-	/** An Obsidian folder kept current after each write, if any. */
-	readonly projection: string | undefined;
-	readonly file: (tier: Tier) => string;
+	/** The git repo that holds every tier's notes. */
+	readonly repo: string;
 	readonly view: Effect.Effect<VaultView, VaultError>;
+	/** Holds the vault's write lock for the scope, for writes outside the repo (transcripts). */
+	readonly lock: Effect.Effect<void, WriteRejected | PlatformError, Scope.Scope>;
 	/**
-	 * Runs one write under the tier's lock. It commits only if every operation passed its checks, no
-	 * claim was lost or rewritten, and the tier file is still the version the write started from.
+	 * Runs one write under the vault's lock. It commits only if every operation passed its checks, no
+	 * claim was lost or rewritten, and the repo is still at the commit the write started from.
 	 */
 	readonly transact: <A, E, R>(
 		tier: Tier,
@@ -150,79 +133,26 @@ export interface VaultShape {
 	/** The op log: who wrote what and when, oldest first. */
 	readonly history: (tier: Tier) => Effect.Effect<ChangeRecord[], VaultError>;
 	/**
-	 * Time travel: the tier once every change stamped at or before `when` had applied. Loro never
-	 * stamps a change earlier than the changes it builds on, so that set is a consistent version even
-	 * when a host's clock runs behind.
+	 * Time travel: the tier at the last commit dated at or before `when`. A commit is never dated
+	 * earlier than its parent, so that commit is a consistent version even when a host's clock runs
+	 * behind.
 	 */
 	readonly at: (tier: Tier, when: Date) => Effect.Effect<TierState, VaultError>;
-	readonly snapshot: (tier: Tier) => Effect.Effect<Uint8Array, VaultError>;
 }
 
 export interface VaultConfig {
 	readonly root: string;
 	readonly agent: string;
-	/** Names this host in the writer's peer; defaults to the hostname. */
+	/** Names this host in the commit author; defaults to the hostname. */
 	readonly host?: string;
-	readonly projection?: string;
 }
 
 const reject = (message: string) => new WriteRejected({ message });
-const passageKey = (source: string, passage: string) => `${source}#${passage}`;
 const isClaimId = (id: string) => id.startsWith("c-");
 const hash = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 
-function readState(doc: LoroDoc): TierState {
-	const stored = Object.fromEntries(
-		["claims", "retired", "stale", "sources", "sourceStatus", "passages", "topics", "runs"].map(
-			(name) => [name, doc.getMap(name).toJSON() as unknown],
-		),
-	) as unknown as Stored;
-	const sources: Record<string, Source> = {};
-
-	for (const [id, core] of Object.entries(stored.sources)) {
-		sources[id] = { ...core, status: "active", ...stored.sourceStatus[id], passages: {} };
-	}
-
-	// Loro does not keep insertion order; passages read back in ID order (s2 before s10).
-	const ordered = Object.entries(stored.passages).toSorted(([a], [b]) =>
-		a.localeCompare(b, "en", { numeric: true }),
-	);
-
-	for (const [key, passage] of ordered) {
-		const [sourceId = "", id = ""] = key.split("#");
-		const source = sources[sourceId];
-
-		if (source) {
-			sources[sourceId] = {
-				...source,
-				passages: { ...source.passages, [id]: passage.text },
-				...(passage.heading === undefined
-					? {}
-					: { headings: { ...source.headings, [id]: passage.heading } }),
-			};
-		}
-	}
-
-	const claims: Record<string, Claim> = {};
-
-	for (const [id, core] of Object.entries(stored.claims)) {
-		const { at, ...retired } = stored.retired[id] ?? { at: undefined };
-		const stale = stored.stale[id];
-
-		claims[id] = {
-			...core,
-			status: "active",
-			...retired,
-			...(stale === undefined ? {} : { stale }),
-			updated: at ?? stale?.since ?? core.created,
-		};
-	}
-
-	return { claims, sources, topics: stored.topics, runs: stored.runs };
-}
-
 /** Every string in a value, keys included, as written: JSON escaping would hide token boundaries. */
-function strings(value: unknown): string[] {
+export function strings(value: unknown): string[] {
 	if (typeof value === "string") {
 		return [value];
 	}
@@ -250,7 +180,7 @@ const checked = <A>(schema: Schema.Decoder<A>, value: unknown) =>
 		Effect.mapError((error) => reject(error.message)),
 	);
 
-// A shared-tier record must not point into a private tier: the shared projection would name it.
+// A shared-tier record must not point into a private tier: a shared note would name it.
 const mayLink = (from: Tier, to: Tier) => to === from || to === "shared";
 
 function makeView(states: Readonly<Record<Tier, TierState>>): VaultView {
@@ -286,6 +216,14 @@ const retiredSources = (view: VaultView, claim: Claim) =>
 		),
 	].toSorted();
 
+/** What a source keeps when it is put again: its retirement and the headings of its passages. */
+const stored = (source: Source | undefined) => ({
+	status: source?.status ?? "active",
+	...(source?.replacedBy === undefined ? {} : { replacedBy: source.replacedBy }),
+	...(source?.reason === undefined ? {} : { reason: source.reason }),
+	...(source?.headings === undefined ? {} : { headings: source.headings }),
+});
+
 /** The part of a claim that never changes after it is written. */
 const fixed = ({
 	status: _s,
@@ -298,10 +236,11 @@ const fixed = ({
 
 function makeTx(
 	tier: Tier,
-	doc: LoroDoc,
 	committed: Readonly<Record<Tier, TierState>>,
 	agent: string,
 	now: string,
+	/** Collects `kind/id` of every record this write sets. */
+	dirty: Set<string>,
 ): Tx {
 	const base = committed[tier];
 	const state = {
@@ -313,24 +252,19 @@ function makeTx(
 	const view = makeView({ ...committed, [tier]: state });
 
 	/**
-	 * The one way a transaction writes: the record is checked against its schema, then the stored
-	 * value is set in the document and the record staged for later reads in this write. Secrets are
-	 * caught at commit, where everything the write added to the op log is scanned.
+	 * The one way a transaction writes: the record is checked against its schema, then staged for
+	 * later reads in this write and for the commit, which writes its note. Secrets are caught at
+	 * commit, where every note the write changes is scanned.
 	 */
 	const write = Effect.fnUntraced(function* <A extends { readonly id: string }>(
 		kind: keyof TierState,
 		schema: Schema.Decoder<A>,
 		record: unknown,
-		map: keyof Stored,
-		key: string,
-		stored: object,
 	) {
 		const valid = yield* checked(schema, record);
 
-		// The JSON round trip drops undefined-valued keys, which Loro refuses.
-		// oxlint-disable-next-line unicorn/prefer-structured-clone -- structuredClone keeps them.
-		doc.getMap(map).set(key, JSON.parse(JSON.stringify(stored)) as Value);
 		(state[kind] as Record<string, unknown>)[valid.id] = valid;
+		dirty.add(`${kind}/${valid.id}`);
 
 		return valid;
 	});
@@ -387,13 +321,13 @@ function makeTx(
 			return yield* reject(`Claim ${id} is already ${current.status}`);
 		}
 
-		yield* write("claims", Claim, { ...current, ...fields, updated: at }, "retired", id, change);
+		yield* write("claims", Claim, { ...current, ...fields, updated: at });
 	});
 
 	const flag = Effect.fnUntraced(function* (current: Claim, sources: readonly string[]) {
 		const stale = { since: current.stale?.since ?? now, sources };
 
-		yield* write("claims", Claim, { ...current, stale, updated: now }, "stale", current.id, stale);
+		yield* write("claims", Claim, { ...current, stale, updated: now });
 	});
 
 	const newClaimId = () => {
@@ -417,14 +351,7 @@ function makeTx(
 		yield* checkLinks(input.links);
 
 		const core = { ...input, id: newClaimId(), created: now, agent };
-		const added = yield* write(
-			"claims",
-			Claim,
-			{ ...core, status: "active", updated: now },
-			"claims",
-			core.id,
-			core,
-		);
+		const added = yield* write("claims", Claim, { ...core, status: "active", updated: now });
 
 		for (const link of input.links) {
 			if (link.rel === "replaces") {
@@ -451,18 +378,11 @@ function makeTx(
 			return;
 		}
 
-		yield* write(
-			"sources",
-			Source,
-			{
-				...current,
-				passages: { ...current.passages, [id]: text },
-				...(heading === undefined ? {} : { headings: { ...current.headings, [id]: heading } }),
-			},
-			"passages",
-			passageKey(current.id, id),
-			{ text, ...(heading === undefined ? {} : { heading }) },
-		);
+		yield* write("sources", Source, {
+			...current,
+			passages: { ...current.passages, [id]: text },
+			...(heading === undefined ? {} : { headings: { ...current.headings, [id]: heading } }),
+		});
 	});
 
 	return {
@@ -490,6 +410,10 @@ function makeTx(
 			// behind even when the caller carries on with the transaction, as migration does.
 			yield* refuseSecrets(input, `${tier}/sources/${input.id}`);
 
+			if (input.kind === "transcript") {
+				return yield* reject("Transcripts go to the transcript store, never into the repo");
+			}
+
 			const home = view.locate(input.id);
 
 			if (home !== undefined && home.tier !== tier) {
@@ -505,29 +429,21 @@ function makeTx(
 				}
 			}
 
-			const stored = { ...core, agent: existing?.agent ?? agent };
+			// The record is replaced whole, as given; only what the source has gathered since it was
+			// first put (its passages and any retirement) carries over.
+			const kept = {
+				...stored(existing),
+				agent: existing?.agent ?? agent,
+			};
+			const record = { ...core, ...kept, passages: existing?.passages ?? {} };
 
 			yield* checked(Source, {
-				...existing,
-				...stored,
-				status: existing?.status ?? "active",
+				...record,
 				passages: { ...existing?.passages, ...passages },
 				headings: { ...existing?.headings, ...headings },
 			});
 
-			yield* write(
-				"sources",
-				Source,
-				{
-					...existing,
-					...stored,
-					status: existing?.status ?? "active",
-					passages: existing?.passages ?? {},
-				},
-				"sources",
-				input.id,
-				stored,
-			);
+			yield* write("sources", Source, record);
 
 			for (const [id, text] of Object.entries(passages)) {
 				yield* passage(yield* source(input.id), id, text, headings?.[id]);
@@ -550,14 +466,9 @@ function makeTx(
 			return id;
 		}),
 		setSourceStatus: Effect.fnUntraced(function* (id: string, change: SourceRetirement) {
-			yield* write(
-				"sources",
-				Source,
-				{ ...(yield* source(id)), ...change },
-				"sourceStatus",
-				id,
-				change,
-			);
+			const { status: _status, replacedBy: _by, reason: _reason, ...current } = yield* source(id);
+
+			yield* write("sources", Source, { ...current, ...change });
 
 			return yield* source(id);
 		}),
@@ -577,14 +488,14 @@ function makeTx(
 			return flagged;
 		}),
 		putTopic: Effect.fnUntraced(function* (input: Topic) {
-			return yield* write("topics", Topic, input, "topics", input.id, input);
+			return yield* write("topics", Topic, input);
 		}),
 		putRun: Effect.fnUntraced(function* (
 			input: Omit<Run, "agent" | "date"> & Partial<Pick<Run, "date">>,
 		) {
 			const run = { date: now, ...input, agent };
 
-			return yield* write("runs", Run, run, "runs", run.id, run);
+			return yield* write("runs", Run, run);
 		}),
 	};
 }
@@ -673,121 +584,132 @@ function danglingOrPrivate(tier: Tier, view: VaultView) {
 		: `A ${tier} record refers to ${bad}, which is not in ${tier === "shared" ? "the shared tier" : `the ${tier} or shared tier`}`;
 }
 
+const emptyState = (): TierState => ({ claims: {}, sources: {}, topics: {}, runs: {} });
+
+/** Every tier's records, parsed from the notes of one commit. */
+function readStates(notes: ReadonlyMap<string, string>) {
+	const states: Record<Tier, TierState> = {
+		shared: emptyState(),
+		personal: emptyState(),
+		agent: emptyState(),
+	};
+
+	for (const [relative, text] of notes) {
+		const place = placeOf(relative);
+
+		if (place === undefined || !(tiers as readonly string[]).includes(place.tier)) {
+			continue;
+		}
+
+		const state = states[place.tier as Tier];
+
+		try {
+			(state[place.kind] as Record<string, unknown>)[place.id] = parse[place.kind](place.id, text);
+		} catch (error) {
+			throw new TierUnreadable({
+				tier: place.tier,
+				reason: `${relative}: ${error instanceof NoteError ? error.message : String(error)}`,
+			});
+		}
+	}
+
+	return states;
+}
+
 interface Loaded {
-	/** A hash of the file's bytes, or "new" when the tier has no file yet. */
-	readonly stamp: string;
-	readonly doc: LoroDoc;
-	readonly state: TierState;
+	/** The commit the states were read from, or "new" when the repo has none yet. */
+	readonly head: string;
+	readonly states: Readonly<Record<Tier, TierState>>;
 }
 
 const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
-	const files = yield* TierFiles;
-	const peerName = `${config.agent}@${config.host ?? os.hostname()}`;
-	// 48 bits of the name's hash: a stable peer per agent and host that fits a JS safe integer.
-	const peerId = BigInt(`0x${hash(peerName).slice(0, 12)}`);
-	const cache = new Map<Tier, Loaded>();
+	const repo = yield* Repo;
+	const author = `${config.agent}@${config.host ?? os.hostname()}`;
+	let cache: Loaded | undefined;
 
-	/** The bytes are read once and stamped, so what was loaded is what was stamped. */
-	const load = Effect.fnUntraced(function* (tier: Tier) {
-		const read = yield* files.read(tier);
-		const stamp = stampOf(read);
-		const bytes = Option.getOrUndefined(read);
-		const cached = cache.get(tier);
+	const statesAt = (commit: string) =>
+		Effect.flatMap(repo.read(commit), (notes) =>
+			Effect.try({
+				try: () => readStates(notes),
+				catch: (cause) =>
+					Schema.is(TierUnreadable)(cause)
+						? cause
+						: new TierUnreadable({ tier: "repo", reason: String(cause) }),
+			}),
+		);
 
-		if (cached?.stamp === stamp) {
-			return cached;
+	/** The head is read once, and the states come from that commit, so they are one version. */
+	const loadAll = Effect.gen(function* () {
+		const head = yield* repo.head;
+
+		// A vault still on Loro reads as empty here, and its first write would rebuild the index
+		// empty: refuse it until `vault import-loro` has run. Goes with import-loro.
+		if (head === "new" && existsSync(path.join(config.root, "docs", "shared.loro"))) {
+			return yield* new TierUnreadable({
+				tier: "repo",
+				reason: `${config.root} still holds Loro tier files; import them with \`vault import-loro\` first`,
+			});
 		}
 
-		const doc =
-			bytes === undefined
-				? new LoroDoc()
-				: yield* Effect.try({
-						try: () => LoroDoc.fromSnapshot(bytes),
-						catch: (cause) => new TierUnreadable({ tier, reason: String(cause) }),
-					});
-		const loaded = { stamp, doc, state: readState(doc) };
+		if (cache?.head !== head) {
+			cache = { head, states: yield* statesAt(head) };
+		}
 
-		cache.set(tier, loaded);
-
-		return loaded;
+		return cache;
 	});
-
-	const loadAll = Effect.map(
-		Effect.all(
-			{ shared: load("shared"), personal: load("personal"), agent: load("agent") },
-			{ concurrency: 1 },
-		),
-		(loaded: Record<Tier, Loaded>) => ({
-			loaded,
-			states: {
-				shared: loaded.shared.state,
-				personal: loaded.personal.state,
-				agent: loaded.agent.state,
-			} satisfies Record<Tier, TierState>,
-		}),
-	);
 
 	const commit = Effect.fnUntraced(function* (
 		tier: Tier,
 		base: Loaded,
-		doc: LoroDoc,
-		committed: Readonly<Record<Tier, TierState>>,
+		after: TierState,
+		dirty: ReadonlySet<string>,
 		message: string,
 		seconds: number,
 	) {
-		const labelled = doc.getMap("meta").get("tier");
+		const notes = new Map<string, string>();
 
-		if (labelled === undefined) {
-			doc.getMap("meta").set("tier", tier);
-		} else if (labelled !== tier) {
-			return yield* reject(`The file for the ${tier} tier holds another tier's document`);
+		for (const key of dirty) {
+			const [kind = "", id = ""] = key.split("/");
+			const each = kinds.find((name) => name === kind);
+			const record = each === undefined ? undefined : after[each][id];
+
+			if (each !== undefined && record !== undefined) {
+				notes.set(
+					notePath(tier, each, id),
+					(render[each] as (value: typeof record) => string)(record),
+				);
+			}
 		}
 
-		if (doc.getMap("peers").get(doc.peerIdStr) !== peerName) {
-			doc.getMap("peers").set(doc.peerIdStr, peerName);
-		}
+		// Everything this write adds to the repo's history, commit message included: a note once
+		// committed stays in history, so every changed note is scanned whole before it is.
+		yield* refuseSecrets([message, ...notes.values()], `${tier} tier`);
 
-		doc.commit({ message, timestamp: seconds });
-
-		// Everything this write adds to the file's history, commit message included: a value set and
-		// then overwritten stays in the op log forever, so the log is what gets scanned.
-		yield* refuseSecrets(
-			doc.exportJsonUpdates(base.doc.oplogVersion(), doc.oplogVersion()),
-			`${tier} tier`,
-		);
-
-		const after = readState(doc);
 		const problem =
-			lostOrDuplicated(tier, base.state, after, committed) ??
-			danglingOrPrivate(tier, makeView({ ...committed, [tier]: after }));
+			lostOrDuplicated(tier, base.states[tier], after, base.states) ??
+			danglingOrPrivate(tier, makeView({ ...base.states, [tier]: after }));
 
 		if (problem !== undefined) {
 			return yield* reject(problem);
 		}
 
-		yield* files.save(tier, base.stamp, doc.export({ mode: "snapshot" }));
-		cache.delete(tier);
+		yield* repo.commit({ stamp: base.head, notes, message, author, seconds });
+		cache = undefined;
 	});
 
 	const transact: VaultShape["transact"] = (tier, message, body) =>
 		Effect.scoped(
 			Effect.gen(function* () {
-				yield* files.lock;
+				yield* repo.lock;
+				yield* repo.pull;
 
-				const { loaded, states } = yield* loadAll;
-				const base = loaded[tier];
-				const doc = base.doc.fork();
-
-				doc.setPeerId(peerId);
-				doc.setRecordTimestamp(true);
-				// Never fold two commits into one change: each write keeps its own author, time and message.
-				doc.setChangeMergeInterval(-1);
-
+				const base = yield* loadAll;
 				const millis = yield* Clock.currentTimeMillis;
-				const tx = makeTx(tier, doc, states, config.agent, new Date(millis).toISOString());
+				const dirty = new Set<string>();
+				const tx = makeTx(tier, base.states, config.agent, new Date(millis).toISOString(), dirty);
 				const result = yield* body(tx);
 
-				yield* commit(tier, base, doc, states, message, Math.floor(millis / 1000));
+				yield* commit(tier, base, tx.state, dirty, message, Math.floor(millis / 1000));
 
 				return result;
 			}),
@@ -815,9 +737,9 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 	return {
 		root: config.root,
 		agent: config.agent,
-		projection: config.projection,
-		file: files.file,
+		repo: repo.dir,
 		view: Effect.map(loadAll, ({ states }) => makeView(states)),
+		lock: repo.lock,
 		transact,
 		reconcile,
 		retireSource: Effect.fnUntraced(function* (id: string, change: SourceRetirement) {
@@ -840,38 +762,21 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 			return [...here, ...(yield* reconcile(`${change.status} source ${id}`))];
 		}),
 		history: (tier) =>
-			Effect.map(load(tier), ({ doc }) => {
-				const peers = doc.getMap("peers").toJSON() as Record<string, string>;
-
-				return [...doc.getAllChanges().entries()]
-					.flatMap(([peer, changes]) =>
-						changes.map((change) => ({
-							agent: peers[peer] ?? peer,
-							timestamp: change.timestamp,
-							message: change.message ?? "",
-							peer,
-							counter: change.counter,
-							length: change.length,
-						})),
-					)
-					.toSorted((a, b) => a.timestamp - b.timestamp || a.counter - b.counter);
-			}),
+			Effect.map(repo.log(tier), (commits) =>
+				commits.map((each): ChangeRecord => ({
+					agent: each.author,
+					timestamp: each.timestamp,
+					message: each.message,
+					commit: each.commit,
+				})),
+			),
 		at: (tier, when) =>
-			Effect.map(load(tier), ({ doc }) => {
+			Effect.gen(function* () {
 				const cutoff = Math.floor(when.getTime() / 1000);
-				const version = new Map<`${number}`, number>();
+				const last = (yield* repo.log()).findLast((each) => each.timestamp <= cutoff);
 
-				for (const [peer, changes] of doc.getAllChanges()) {
-					for (const change of changes) {
-						if (change.timestamp <= cutoff) {
-							version.set(peer, Math.max(version.get(peer) ?? 0, change.counter + change.length));
-						}
-					}
-				}
-
-				return readState(doc.forkAt(doc.vvToFrontiers(new VersionVector(version))));
+				return last === undefined ? emptyState() : (yield* statesAt(last.commit))[tier];
 			}),
-		snapshot: (tier) => Effect.map(load(tier), ({ doc }) => doc.export({ mode: "snapshot" })),
 	} satisfies VaultShape;
 });
 
@@ -879,6 +784,6 @@ export class Vault extends Context.Service<Vault, VaultShape>()("vault-engine/Va
 	static readonly make = makeVault;
 	static readonly layer = (config: VaultConfig) =>
 		Layer.effect(Vault, makeVault(config)).pipe(
-			Layer.provide(TierFiles.layer(config.root, config.host)),
+			Layer.provide(Repo.layer(config.root, config.host)),
 		);
 }

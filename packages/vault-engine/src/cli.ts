@@ -13,13 +13,18 @@ import { loopbackOnly, operations, refresh, vaultApi } from "./api.ts";
 import { CollectSpec, collect } from "./collect.ts";
 import { Vault } from "./engine.ts";
 import { CaptureFailed, ScannerUnavailable, SecretFound, WriteRejected } from "./errors.ts";
+import { importLoro, verifyImport } from "./import-loro.ts";
 import { ManifestEntry, migrate } from "./migrate.ts";
 import { loadOutboundScanner } from "./outbound-scan.ts";
-import { lint, project } from "./project.ts";
-import { indexBuilt, indexPath, reindex } from "./recall.ts";
+import { indexBuilt, indexPath, reindex, transcriptIndexPath } from "./recall.ts";
 import { Cite } from "./research.ts";
 import { tiers } from "./schema.ts";
-import { TranscriptSource, collectTranscripts, ingestTranscripts } from "./transcripts.ts";
+import {
+	TranscriptSource,
+	collectTranscripts,
+	ingestTranscripts,
+	reindexTranscripts,
+} from "./transcripts.ts";
 
 const print = (value: unknown) =>
 	Console.log(typeof value === "string" ? value : JSON.stringify(value, null, 1));
@@ -45,13 +50,8 @@ const some = <A>(key: string, value: Option.Option<A>) =>
 const words = Argument.String("text").pipe(Argument.variadic({ min: 1 }));
 const tier = optional(Flag.Literals("tier", tiers));
 const reason = Flag.String("reason");
-const folder = Argument.String("dir").pipe(Argument.optional);
 const tierArgument = Argument.Literals("tier", tiers);
-
-const out = (dir: Option.Option<string>) =>
-	Effect.map(Vault, (vault) =>
-		Option.getOrElse(dir, () => vault.projection ?? path.join(vault.root, "obsidian")),
-	);
+const transcripts = Flag.Boolean("transcripts").pipe(Flag.withDefault(false));
 
 const commands = [
 	Command.make(
@@ -145,28 +145,10 @@ const commands = [
 			).pipe(Command.withDescription("Retract a claim. Its ID stays.")),
 		]),
 	),
-	Command.make("project", { dir: folder }, ({ dir }) =>
-		Effect.flatMap(out(dir), project).pipe(Effect.flatMap(print)),
+	Command.make("reindex", { transcripts }, ({ transcripts: which }) =>
+		(which ? reindexTranscripts : reindex).pipe(Effect.flatMap(print)),
 	).pipe(
-		Command.withDescription(
-			"Regenerate the Obsidian vault (default: VAULT_PROJECTION or <root>/obsidian).",
-		),
-	),
-	Command.make("lint", { dir: folder }, ({ dir }) =>
-		Effect.gen(function* () {
-			const result = yield* lint(yield* out(dir));
-
-			yield* print(result);
-
-			if (result.problems.length > 0) {
-				process.exitCode = 1;
-			}
-		}),
-	).pipe(
-		Command.withDescription("Check claim IDs, passages and generated links in a projected vault."),
-	),
-	Command.make("reindex", {}, () => reindex.pipe(Effect.flatMap(print))).pipe(
-		Command.withDescription("Rebuild the claim index."),
+		Command.withDescription("Rebuild the claim index, or with --transcripts the transcript index."),
 	),
 	Command.make("reconcile", {}, () =>
 		Effect.gen(function* () {
@@ -189,23 +171,56 @@ const commands = [
 		({ tier: chosen, time }) =>
 			Effect.flatMap(Vault, (vault) => vault.at(chosen, time)).pipe(Effect.flatMap(print)),
 	).pipe(Command.withDescription("The tier as it stood at that time.")),
-	Command.make("index", {}, () =>
+	Command.make("index", { transcripts }, ({ transcripts: which }) =>
 		Effect.gen(function* () {
-			const bytes = yield* (yield* FileSystem.FileSystem).readFile(indexPath((yield* Vault).root));
+			const root = (yield* Vault).root;
+			const bytes = yield* (yield* FileSystem.FileSystem).readFile(
+				which ? transcriptIndexPath(root) : indexPath(root),
+			);
 
 			process.stdout.write(bytes);
 		}),
-	).pipe(Command.withDescription("Write the claim index to stdout, for a read replica.")),
-	Command.make("index-built", {}, () =>
-		Effect.flatMap(indexBuilt, (built) => print(built ?? "")),
 	).pipe(
-		Command.withDescription("When the claim index was last rebuilt; empty when there is none."),
+		Command.withDescription(
+			"Write the claim index (or with --transcripts the transcript index) to stdout, for a read replica.",
+		),
 	),
-	Command.make("snapshot", { tier: tierArgument }, ({ tier: chosen }) =>
-		Effect.gen(function* () {
-			process.stdout.write(yield* (yield* Vault).snapshot(chosen));
-		}),
-	).pipe(Command.withDescription("Write the tier's Loro snapshot to stdout, as a backup.")),
+	Command.make("index-built", { transcripts }, ({ transcripts: which }) =>
+		Effect.flatMap(indexBuilt(which ? "transcripts" : "claims"), (built) => print(built ?? "")),
+	).pipe(Command.withDescription("When an index was last built; empty when there is none.")),
+	Command.make("import-loro", { docs: Argument.String("docs-dir") }, ({ docs }) =>
+		importLoro(docs).pipe(
+			Effect.tap(() => refresh),
+			Effect.tap(() => reindexTranscripts),
+			Effect.flatMap(print),
+		),
+	).pipe(
+		Command.withDescription(
+			"Copy every tier's Loro history into an empty vault repo, one commit per change. Only reads the .loro files.",
+		),
+	),
+	Command.make(
+		"verify-import",
+		{
+			docs: Argument.String("docs-dir"),
+			old: Argument.String("old-root"),
+			queries: Argument.String("queries"),
+		},
+		({ docs, old, queries }) =>
+			Effect.gen(function* () {
+				const result = yield* verifyImport(docs, old, queries);
+
+				yield* print(result);
+
+				if (result.problems.length > 0) {
+					process.exitCode = 1;
+				}
+			}),
+	).pipe(
+		Command.withDescription(
+			"Compare the vault with the Loro files and old index it was imported from: records, counts, history and recall.",
+		),
+	),
 	Command.make(
 		"migrate",
 		{
@@ -403,7 +418,7 @@ const commands = [
 
 /**
  * `VAULT_ROOT` is this host's vault, `VAULT_AGENT` names the writer, `VAULT_CITE` is the vault-cite
- * command (split on spaces) and `VAULT_PROJECTION` an Obsidian folder to keep current.
+ * command (split on spaces).
  */
 const VaultLive = Layer.unwrap(
 	Effect.gen(function* () {
@@ -414,10 +429,9 @@ const VaultLive = Layer.unwrap(
 			Config.withDefault(os.userInfo().username),
 		);
 		const cite = yield* Config.String("VAULT_CITE").pipe(Config.withDefault(""));
-		const projection = yield* Config.option(Config.String("VAULT_PROJECTION"));
 
 		return Layer.mergeAll(
-			Vault.layer({ root, agent, ...some("projection", projection) }),
+			Vault.layer({ root, agent }),
 			Cite.layer(cite.split(" ").filter(Boolean)),
 		);
 	}),

@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-/** One Loro document per tier; a tier's history can never leak into another tier's file. */
+/** One folder per tier in the vault repo; a shared record never links into a private tier. */
 export const Tier = Schema.Literals(["shared", "personal", "agent"]).annotate({
 	description:
 		"Sensitivity tier. shared: research and lab knowledge. personal: the owner's personal data. agent: an agent's own working memory.",
@@ -118,7 +118,7 @@ export const Topic = Schema.Struct({
 	hub: Schema.optionalKey(TopicId),
 	shelfLifeDays: Schema.optionalKey(PositiveInt),
 	classification: Schema.optionalKey(TopicClass),
-	/** Heading order in the projected note. Headings not listed sort after these. */
+	/** Heading order for the topic's claims. Headings not listed sort after these. */
 	headings: Schema.Array(Line),
 });
 export type Topic = typeof Topic.Type;
@@ -155,18 +155,6 @@ export const Run = Schema.Struct({
 export type Run = typeof Run.Type;
 
 const DEFAULT_SHELF_LIFE_DAYS = 365;
-
-/** A source goes stale once it is older than its shelf life; replacement and retraction win. */
-export function freshness(source: Source, topicShelfLifeDays: number | undefined, now: Date) {
-	if (source.status !== "active") {
-		return source.status;
-	}
-
-	const days = source.shelfLifeDays ?? topicShelfLifeDays ?? DEFAULT_SHELF_LIFE_DAYS;
-	const age = now.getTime() - new Date(source.captured).getTime();
-
-	return age > days * 86_400_000 ? "stale" : "fresh";
-}
 
 /** Defaults are policy starting points, not observations of a source. */
 const CLASS_SHELF_LIFE_DAYS: Record<TopicClass, number> = {
