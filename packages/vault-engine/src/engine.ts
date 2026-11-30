@@ -644,7 +644,10 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 
 		// A vault still on Loro reads as empty here, and its first write would rebuild the index
 		// empty: refuse it until `vault import-loro` has run. Goes with import-loro.
-		if (head === "new" && existsSync(path.join(config.root, "docs", "shared.loro"))) {
+		if (
+			head === "new" &&
+			tiers.some((tier) => existsSync(path.join(config.root, "docs", `${tier}.loro`)))
+		) {
 			return yield* new TierUnreadable({
 				tier: "repo",
 				reason: `${config.root} still holds Loro tier files; import them with \`vault import-loro\` first`,
@@ -667,6 +670,7 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 		seconds: number,
 	) {
 		const notes = new Map<string, string>();
+		const records: unknown[] = [];
 
 		for (const key of dirty) {
 			const [kind = "", id = ""] = key.split("/");
@@ -674,6 +678,8 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 			const record = each === undefined ? undefined : after[each][id];
 
 			if (each !== undefined && record !== undefined) {
+				records.push(record);
+
 				notes.set(
 					notePath(tier, each, id),
 					(render[each] as (value: typeof record) => string)(record),
@@ -682,8 +688,9 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 		}
 
 		// Everything this write adds to the repo's history, commit message included: a note once
-		// committed stays in history, so every changed note is scanned whole before it is.
-		yield* refuseSecrets([message, ...notes.values()], `${tier} tier`);
+		// committed stays in history, so every changed note is scanned whole before it is. The
+		// records are scanned as written too, since a note's JSON escaping can split a token.
+		yield* refuseSecrets([message, ...notes.values(), ...strings(records)], `${tier} tier`);
 
 		const problem =
 			lostOrDuplicated(tier, base.states[tier], after, base.states) ??

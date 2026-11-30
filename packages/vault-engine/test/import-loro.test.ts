@@ -192,6 +192,31 @@ describe("import from Loro", () => {
 			]);
 		}));
 
+	test("refuses history the secret scan would refuse today, and imports nothing", () =>
+		Effect.gen(function* () {
+			const docs = path.join(yield* tempDir, "docs");
+			const doc = new LoroDoc();
+
+			doc.setRecordTimestamp(true);
+
+			doc.getMap("topics").set("t-leak", {
+				id: "t-leak",
+				title: "Leak",
+				summary: `token ${["ghp", "_", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"].join("")}`,
+				headings: [],
+			});
+
+			doc.commit({ message: "old write", timestamp: 1_000 });
+			mkdirSync(docs);
+			writeFileSync(path.join(docs, "agent.loro"), doc.export({ mode: "snapshot" }));
+
+			expect((yield* Effect.flip(importLoro(docs))).message).toMatch(
+				/secret scan refuses .*agent commit 1: github-pat/,
+			);
+
+			expect(yield* (yield* Vault).history("agent")).toEqual([]);
+		}));
+
 	test("refuses a vault that already holds notes", () =>
 		Effect.gen(function* () {
 			const docs = path.join(yield* tempDir, "docs");

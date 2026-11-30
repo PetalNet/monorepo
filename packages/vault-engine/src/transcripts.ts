@@ -5,6 +5,7 @@ import { readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 
 import { Effect, Exit, FileSystem, Schema } from "effect";
@@ -14,7 +15,7 @@ import type { NewSource } from "./engine.ts";
 import { TierUnreadable } from "./errors.ts";
 import { parseSource, renderSource } from "./notes.ts";
 import type { OutboundScanner } from "./outbound-scan.ts";
-import { indexTranscripts } from "./recall.ts";
+import { indexTranscripts, transcriptIndexPath } from "./recall.ts";
 import { Source, tiers } from "./schema.ts";
 import type { Tier } from "./schema.ts";
 import { secretRules } from "./secrets.ts";
@@ -513,6 +514,39 @@ export const writeTranscript = Effect.fnUntraced(function* (
 	yield* fs.rename(temporary, target);
 });
 
+const readNote = Effect.fnUntraced(function* (id: string, file: string) {
+	const tier = path.basename(path.dirname(file)) as Tier;
+	const text = yield* (yield* FileSystem.FileSystem).readFileString(file);
+	const source = yield* Effect.try({
+		try: () => parseSource(id, text),
+		catch: (cause) => new TierUnreadable({ tier, reason: `transcript ${id}: ${String(cause)}` }),
+	});
+
+	return { tier, source };
+});
+
+/** The source IDs the transcript index holds. */
+const indexedTranscripts = Effect.gen(function* () {
+	const file = transcriptIndexPath((yield* Vault).root);
+
+	if (!existsSync(file)) {
+		return new Set<string>();
+	}
+
+	const db = new DatabaseSync(file, { readOnly: true });
+
+	try {
+		return new Set(
+			db
+				.prepare("SELECT DISTINCT source FROM passage")
+				.all()
+				.map((row) => String(row["source"])),
+		);
+	} finally {
+		db.close();
+	}
+});
+
 /** Every transcript source in the store, with its tier. */
 export const readTranscripts = Effect.gen(function* () {
 	const vault = yield* Vault;
@@ -524,27 +558,23 @@ export const readTranscripts = Effect.gen(function* () {
 		const names = (yield* fs.exists(dir)) ? yield* fs.readDirectory(dir) : [];
 
 		for (const name of names.filter((each) => each.endsWith(".md")).toSorted()) {
-			const id = name.slice(0, -3);
-			const text = yield* fs.readFileString(path.join(dir, name));
-			const source = yield* Effect.try({
-				try: () => parseSource(id, text),
-				catch: (cause) =>
-					new TierUnreadable({ tier, reason: `transcript ${id}: ${String(cause)}` }),
-			});
-
-			found.push({ tier, source });
+			found.push(yield* readNote(name.slice(0, -3), path.join(dir, name)));
 		}
 	}
 
 	return found;
 });
 
-/** Rebuilds the transcript index from the transcript store. */
-export const reindexTranscripts = Effect.gen(function* () {
-	const all = yield* readTranscripts;
+/** Rebuilds the transcript index from the transcript store, under the lock an ingest takes. */
+export const reindexTranscripts = Effect.scoped(
+	Effect.gen(function* () {
+		yield* (yield* Vault).lock;
 
-	return { sources: all.length, passages: yield* indexTranscripts(all, true) };
-});
+		const all = yield* readTranscripts;
+
+		return { sources: all.length, passages: yield* indexTranscripts(all, true) };
+	}),
+);
 
 /**
  * Writes manifest sources into the transcript store under `tier`, skipping any the vault already
@@ -557,7 +587,6 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 	tier: Exclude<Tier, "shared"> = "personal",
 ) {
 	const vault = yield* Vault;
-	const fs = yield* FileSystem.FileSystem;
 	const report: IngestTranscriptsReport = {
 		sources: 0,
 		passages: 0,
@@ -572,14 +601,20 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 			yield* vault.lock;
 
 			const view = yield* vault.view;
+			const indexed = yield* indexedTranscripts;
 
 			for (const input of sources) {
 				const file = tiers
 					.map((each) => transcriptFile(vault.root, each, input.id))
 					.find((each) => existsSync(each));
-				const present =
-					view.source(input.id) ??
-					(file === undefined ? undefined : parseSource(input.id, yield* fs.readFileString(file)));
+				const stored = file === undefined ? undefined : yield* readNote(input.id, file);
+
+				// A note an earlier ingest wrote but did not get to index is indexed now.
+				if (stored !== undefined && !indexed.has(input.id)) {
+					added.push({ tier: stored.tier, source: stored.source });
+				}
+
+				const present = view.source(input.id) ?? stored?.source;
 
 				if (present !== undefined) {
 					report.present++;

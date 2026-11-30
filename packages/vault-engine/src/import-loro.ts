@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Effect, FileSystem } from "effect";
 import { LoroDoc } from "loro-crdt";
 
-import { Vault } from "./engine.ts";
+import { Vault, strings } from "./engine.ts";
 import type { TierState } from "./engine.ts";
 import { WriteRejected } from "./errors.ts";
 import { kinds, notePath, render } from "./notes.ts";
@@ -13,6 +13,7 @@ import type { Kind } from "./notes.ts";
 import { ftsQuery, indexPath, transcriptIndexPath } from "./recall.ts";
 import { tiers } from "./schema.ts";
 import type { Claim, Source, Tier } from "./schema.ts";
+import { secretRules } from "./secrets.ts";
 import { Repo } from "./store.ts";
 import { readTranscripts, writeTranscript } from "./transcripts.ts";
 
@@ -408,6 +409,33 @@ export const importLoro = Effect.fnUntraced(function* (docs: string) {
 	if (references.length > 0) {
 		return yield* new WriteRejected({
 			message: `Records cite transcript sources, which leave the repo: ${references.join(", ")}`,
+		});
+	}
+
+	// Loro history was scanned with the rules of its day; git keeps every commit, so everything the
+	// import would commit or store is scanned again, and any hit refuses the whole import.
+	const hits = plans.flatMap((plan) => [
+		...plan.commits.flatMap((each, index) => {
+			const rules = secretRules([each.message, ...each.notes.values()]);
+
+			return rules.length === 0
+				? []
+				: [`${plan.tier} commit ${String(index + 1)}: ${rules.join(", ")}`];
+		}),
+		...Object.values(plan.final.sources)
+			.filter(isTranscript)
+			.flatMap((source) => {
+				const rules = secretRules(strings(source));
+
+				return rules.length === 0
+					? []
+					: [`${plan.tier} transcript ${source.id}: ${rules.join(", ")}`];
+			}),
+	]);
+
+	if (hits.length > 0) {
+		return yield* new WriteRejected({
+			message: `The secret scan refuses parts of the Loro history; nothing was imported: ${hits.join("; ")}`,
 		});
 	}
 

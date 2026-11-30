@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The vault from a host that does not hold it. Every command runs over ssh on the host that does.
-# After a command that writes, the claim index is copied here, so local readers such as a
-# per-prompt recall hook never need the network.
+# After a command that writes, the claim and transcript indexes are copied here when they changed, so
+# local readers such as a per-prompt recall hook never need the network.
 #
 # Usage: client.sh <vault command> [args...]   or   client.sh pull-index   or   client.sh tunnel [port]
 # The env file ($VAULT_ENV, default ~/.config/vault/env) sets:

@@ -50,6 +50,11 @@ describe("vault repo", () => {
 
 				expect(yield* store.log("personal")).toEqual([]);
 
+				// Opening the repo in Obsidian leaves its own state beside the notes; that is not an edit.
+				yield* fs.makeDirectory(path.join(store.dir, ".obsidian"));
+				yield* fs.writeFileString(path.join(store.dir, ".obsidian/workspace.json"), "{}");
+				yield* store.commit(commit(yield* store.head, "shared/topics/t-c.md", "three"));
+
 				yield* fs.writeFileString(path.join(store.dir, "shared/topics/t-a.md"), "hand edit");
 
 				expect(

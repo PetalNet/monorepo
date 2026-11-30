@@ -121,6 +121,12 @@ const makeRepo = Effect.fnUntraced(function* (root: string, host: string) {
 		yield* reading(() => git(["init", "-q", "-b", "main"]));
 	}
 
+	// The repo opens as an Obsidian vault; Obsidian's own state is never vault content, and as
+	// untracked files it would make every write refuse a dirty tree.
+	yield* fs
+		.writeFileString(path.join(dir, ".git", "info", "exclude"), ".obsidian/\n.trash/\n")
+		.pipe(Effect.mapError((error) => new TierUnreadable({ tier: "repo", reason: error.message })));
+
 	const headNow = () => {
 		const result = spawnSync("git", ["-C", dir, "rev-parse", "--verify", "-q", "HEAD"], {
 			env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
@@ -265,13 +271,16 @@ const makeRepo = Effect.fnUntraced(function* (root: string, host: string) {
 				),
 			);
 
-			if (hasOrigin()) {
-				yield* writing(() => git(["push", "-q", "origin", "HEAD:main"])).pipe(
-					Effect.catch((error) =>
-						Effect.logWarning(`Committed, but the push to origin failed: ${error.message}`),
-					),
-				);
-			}
+			// The commit has landed: from here a failure is a warning, never an error a caller retries.
+			yield* writing(() => {
+				if (hasOrigin()) {
+					git(["push", "-q", "origin", "HEAD:main"]);
+				}
+			}).pipe(
+				Effect.catch((error) =>
+					Effect.logWarning(`Committed, but the push to origin failed: ${error.message}`),
+				),
+			);
 		});
 
 	const lockFile = path.join(root, "vault.lock");

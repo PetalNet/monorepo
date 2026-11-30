@@ -5,14 +5,14 @@ import { describe, expect } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 
 import { Vault } from "../src/engine.ts";
-import { recallPassages, reindex } from "../src/recall.ts";
+import { recallPassages, reindex, transcriptIndexPath } from "../src/recall.ts";
 import {
 	TranscriptSource,
 	collectTranscripts,
 	ingestTranscripts,
 	reindexTranscripts,
 } from "../src/transcripts.ts";
-import { readText, state, tempDir, test, writeText } from "./tools.ts";
+import { readText, remove, state, tempDir, test, writeText } from "./tools.ts";
 
 // Built at run time, so this file holds no token shape a scanner would flag.
 const TOKEN = ["ghp", "_", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"].join("");
@@ -225,6 +225,12 @@ describe("transcripts", () => {
 
 			expect(first).toMatchObject({ sources: 2, present: 0, refused: [] });
 			expect(again).toMatchObject({ sources: 0, passages: 0, present: 2, changed: [] });
+
+			// Notes an ingest wrote but did not get to index (it died, or the disk filled) are
+			// indexed by the next run.
+			yield* remove(transcriptIndexPath((yield* Vault).root));
+			yield* ingestTranscripts(sources);
+			expect(yield* recallPassages("synapse_auto_compressor")).toHaveLength(1);
 
 			// A source whose passages differ from the vault's is named, never rewritten.
 			const grown = sources.map((source, index) =>
