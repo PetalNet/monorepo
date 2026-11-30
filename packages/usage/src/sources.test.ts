@@ -459,6 +459,13 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 
 		expect(report.summary).not.toContain("1,794,286,917");
 		expect(report.summary).not.toContain("1,802,125,835");
+
+		// Only linked usage in the range: Amp billed nothing, which is not the same as unreadable.
+		expect(parseAmpUsage(details.replace(/^\| Amp \|.*\n/mu, "")).billed).toEqual({
+			rangeDays: 7,
+			usd: 0,
+			tokens: 0,
+		});
 	});
 
 	it("reads the Amp credit balance and the local LLM's state without a model call", async () => {

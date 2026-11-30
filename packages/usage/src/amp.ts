@@ -91,10 +91,11 @@ export function parseAmpUsage(text: string): ServiceReport {
 	const sources = parseFromTable(text);
 	const amp = sources.find((row) => row.source === "Amp");
 	const rangeDays = parseRangeDays(text);
+	// A parsed table with no `Amp` row means Amp billed nothing in the range.
 	const billed =
-		amp === undefined || rangeDays === undefined
+		sources.length === 0 || rangeDays === undefined
 			? undefined
-			: { rangeDays, usd: amp.usd, tokens: amp.tokens };
+			: { rangeDays, usd: amp?.usd ?? 0, tokens: amp?.tokens ?? 0 };
 
 	if (billed !== undefined) {
 		parts.push(

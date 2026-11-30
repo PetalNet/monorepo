@@ -12,7 +12,7 @@ import { runStatus } from "@petalnet/usage/cli";
 
 import { runCheck, watchConfigFromEnv, watchDepsFromEnv } from "./quota-watch.ts";
 
-const USAGE = ["usage: usage [--json] [--log FILE]", "       usage check [--dry-run]"].join("\n");
+const USAGE = ["usage: quota [--json] [--log FILE]", "       quota check [--dry-run]"].join("\n");
 
 async function main(argv: string[]): Promise<void> {
 	const [first, ...rest] = argv;
