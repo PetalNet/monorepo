@@ -5,6 +5,8 @@ import { formText } from "#lib/server/form.ts";
 
 import type { Actions, PageServerLoad } from "./$types";
 
+const MIN_PASSWORD_LENGTH = 8;
+
 export const load: PageServerLoad = ({ locals }) => {
 	if (locals.user) {
 		redirect(302, "/");
@@ -26,9 +28,9 @@ export const actions: Actions = {
 			});
 		}
 
-		if (!password || password.length < 4 || password.length > 8) {
+		if (!password || password.length < MIN_PASSWORD_LENGTH) {
 			return fail(400, {
-				error: "Password must be 4-8 characters",
+				error: `Password must be at least ${String(MIN_PASSWORD_LENGTH)} characters`,
 				firstName,
 				lastName,
 			});
