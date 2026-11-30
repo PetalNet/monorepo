@@ -108,6 +108,16 @@ _(populated as repos land — see issue #1 for the live checklist)_
   was checked to leave every element, attribute and text node unchanged. The unlinked
   `_ringtest.html` scratch page was dropped.
 
+- `gh-matrix-notify` → `apps/gh-matrix-notify` — zero-dependency Node poller that relays
+  GitHub notifications to Matrix, run once per systemd timer tick. Imported from
+  `PetalNet/gh-matrix-notify` main with full history via `git filter-repo
+  --to-subdirectory-filter`; a room ID, the homeserver, a Matrix user ID and host paths
+  were replaced in old commits, and author emails were rewritten to noreply. The
+  unmerged `feat/ci-and-state-changes` and old `task-432-gh-matrix-notify` branches were
+  not carried over. Tests moved from `node:test` to Vitest; the plain JavaScript shares
+  Tasks' type-safety lint exceptions. The generic `deploy/` unit templates stay, since
+  the service is a host timer rather than a container.
+
 ## Excluded
 
 - `petalnet-infra`, `ActionOneHass`, `hassblink`, `PetalPVE`, `serverhost` — deployment/infra, stay separate.

@@ -190,10 +190,10 @@ export const lintConfig = {
 		},
 		{
 			files: [
-				"apps/{design-system,petalboard,slide,tasks}/**",
+				"apps/{design-system,gh-matrix-notify,petalboard,slide,tasks}/**",
 				"apps/clarity/src/lib/clarity/**/*.ts",
 			],
-			// Clarity, the design system, Slide, PetalBoard and Tasks predate the monorepo; their rewrites own the type-safety debt
+			// Clarity, the design system, gh-matrix-notify, Slide, PetalBoard and Tasks predate the monorepo; their rewrites own the type-safety debt
 			// and deprecated framework configuration.
 			rules: {
 				"typescript/no-base-to-string": "off",
@@ -210,8 +210,8 @@ export const lintConfig = {
 			},
 		},
 		{
-			files: ["apps/{design-system,tasks}/**"],
-			// Tasks and the design system's QA script are untyped JavaScript; ESLint already exempts these type-safety rules for them.
+			files: ["apps/{design-system,gh-matrix-notify,tasks}/**"],
+			// Tasks, gh-matrix-notify and the design system's QA script are untyped JavaScript; ESLint already exempts these type-safety rules for them.
 			rules: {
 				"typescript/no-confusing-void-expression": "off",
 				"typescript/no-unnecessary-type-conversion": "off",

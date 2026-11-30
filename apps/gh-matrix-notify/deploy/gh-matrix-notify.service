@@ -1,0 +1,26 @@
+# Template. Adjust User, WorkingDirectory and ReadWritePaths to your install;
+# put all deployment values (tokens, homeserver, rooms) in the EnvironmentFile,
+# never in this repo. See deploy/gh-matrix-notify.env.example.
+[Unit]
+Description=GitHub notifications -> Matrix, one poll cycle
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=gh-matrix-notify
+WorkingDirectory=/opt/gh-matrix-notify
+ExecStart=/usr/bin/env node bin/gh-matrix-notify.js --once
+EnvironmentFile=/etc/gh-matrix-notify.env
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# The dedupe store is the only thing this service writes.
+ReadWritePaths=/opt/gh-matrix-notify/state
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target

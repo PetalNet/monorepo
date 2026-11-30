@@ -1,0 +1,20 @@
+{
+	"name": "@petalnet/gh-matrix-notify",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Polls GitHub notifications for the authenticated user and posts sanitized, clearly-tagged summaries into a Matrix room.",
+	"bin": {
+		"gh-matrix-notify": "bin/gh-matrix-notify.js"
+	},
+	"type": "module",
+	"scripts": {
+		"dry-run": "node bin/gh-matrix-notify.js --once --dry-run",
+		"once": "node bin/gh-matrix-notify.js --once",
+		"test": "vitest run"
+	},
+	"devDependencies": {
+		"@petalnet/tsconfig": "workspace:*",
+		"@types/node": "catalog:types",
+		"vitest": "catalog:dev"
+	}
+}

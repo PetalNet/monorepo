@@ -207,9 +207,9 @@ export default defineConfig([
 		extends: [json.configs.recommended],
 	},
 	{
-		// Clarity, the design system, Slide, PetalBoard and Tasks predate the monorepo and carry their type-safety debt in place.
+		// Clarity, the design system, gh-matrix-notify, Slide, PetalBoard and Tasks predate the monorepo and carry their type-safety debt in place.
 		files: [
-			"apps/{design-system,petalboard,slide,tasks}/**",
+			"apps/{design-system,gh-matrix-notify,petalboard,slide,tasks}/**",
 			"apps/clarity/src/lib/clarity/**",
 			"apps/clarity/src/routes/{+page,+layout}.svelte",
 		],
