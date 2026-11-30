@@ -63,7 +63,8 @@ describe("client scripts", () => {
 	test("a pull killed part way leaves no partial copy and keeps the index it had", async () => {
 		// The stand-in sends part of an index, says so, then stalls like a dropped connection.
 		const { dir, env } = fakeSsh(
-			(root) => `printf partial\necho $$ >'${root}/ssh.pid'\nexec sleep 30`,
+			(root) =>
+				`case "$*" in *index-built*) echo 2026-11-30T00:00:00.000Z; exit;; esac\nprintf partial\necho $$ >'${root}/ssh.pid'\nexec sleep 30`,
 		);
 		const replica = path.join(dir, "replica");
 
@@ -131,7 +132,44 @@ describe("client scripts", () => {
 		});
 
 		expect(ran.status).toBe(0);
-		expect(readdirSync(replica).toSorted()).toEqual(["index.sqlite", "index.sqlite.newnew"]);
+		expect(readdirSync(replica).toSorted()).toEqual([
+			"index.built",
+			"index.sqlite",
+			"index.sqlite.newnew",
+		]);
 		expect(readFileSync(path.join(replica, "index.sqlite"), "utf8")).toBe("a new index");
+	});
+
+	test("a pull copies the index only when it was rebuilt since the last copy", () => {
+		const { dir, env } = fakeSsh(
+			(root) =>
+				`echo "$*" >>'${root}/calls'\ncase "$*" in *index-built*) cat '${root}/built';; *) cat '${root}/index';; esac`,
+		);
+		const replica = path.join(dir, "replica");
+		const pull = () =>
+			spawnSync(path.join(scripts, "client.sh"), ["pull-index"], {
+				env: { ...env, VAULT_ENV: path.join(dir, "env") },
+			}).status;
+		const copies = () =>
+			readFileSync(path.join(dir, "calls"), "utf8")
+				.split("\n")
+				.filter((call) => call.trimEnd().endsWith(" index")).length;
+
+		writeFileSync(
+			path.join(dir, "env"),
+			`VAULT_HOST=vault-host\nVAULT_REMOTE=/vault.sh\nVAULT_REPLICA=${replica}\n`,
+		);
+		writeFileSync(path.join(dir, "built"), "2026-11-30T01:00:00.000Z\n");
+		writeFileSync(path.join(dir, "index"), "first");
+
+		expect([pull(), pull()]).toEqual([0, 0]);
+		expect(copies()).toBe(1);
+
+		writeFileSync(path.join(dir, "built"), "2026-11-30T02:00:00.000Z\n");
+		writeFileSync(path.join(dir, "index"), "second");
+
+		expect(pull()).toBe(0);
+		expect(copies()).toBe(2);
+		expect(readFileSync(path.join(replica, "index.sqlite"), "utf8")).toBe("second");
 	});
 });

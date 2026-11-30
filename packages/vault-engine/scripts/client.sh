@@ -19,13 +19,23 @@ replica=${VAULT_REPLICA:-$HOME/.local/share/vault}
 # The writing agent is named here and carried across, so the op log records who asked.
 remote() { "$SCRIPT_DIR/remote.sh" "$VAULT_HOST" env "VAULT_AGENT=${VAULT_AGENT:-$(id -un)}" "$VAULT_REMOTE" "$@"; }
 
-# The index on the vault host is replaced with one rename, so a plain read is a whole index.
+# The index on the vault host is replaced with one rename, so a plain read is a whole index. Only a
+# write rebuilds it, and the index is large once transcripts are in, so a pull first asks when it
+# was built and copies it only when that changed since the last copy (kept in index.built).
 pull() {
-	local tmp
+	local tmp built
 	mkdir -p "$replica"
 	# A partial copy can outlive its pull (SIGKILL, or a second signal during the trap below), so
 	# old ones are swept here. The age keeps a pull that is running now out of it.
 	find "$replica" -maxdepth 1 -type f -name 'index.sqlite.??????' -mmin +60 -delete 2>/dev/null || true
+	if ! built=$(remote index-built); then
+		echo "vault: index check failed; the local replica is stale" >&2
+		return 1
+	fi
+	if [ -n "$built" ] && [ -s "$replica/index.sqlite" ] &&
+		[ "$built" = "$(cat "$replica/index.built" 2>/dev/null)" ]; then
+		return 0
+	fi
 	tmp=$(mktemp "$replica/index.sqlite.XXXXXX")
 	# A pull that is killed part way removes its partial copy. The path is expanded now, because
 	# tmp is local and is out of scope when the trap runs.
@@ -33,6 +43,9 @@ pull() {
 	trap "rm -f $(printf '%q' "$tmp")" EXIT
 	if remote index >"$tmp" && [ -s "$tmp" ]; then
 		mv "$tmp" "$replica/index.sqlite"
+		# Written after the copy: an index rebuilt in between is newer than this stamp says, and the
+		# next pull copies it again.
+		printf '%s\n' "$built" >"$replica/index.built"
 		trap - EXIT
 	else
 		rm -f "$tmp"
@@ -72,6 +85,6 @@ esac
 status=0
 remote "$@" || status=$?
 case "${1:-}" in
-remember | research-run | source | claim | reindex) pull || true ;;
+remember | research-run | source | claim | reindex | migrate | transcripts) pull || true ;;
 esac
 exit "$status"

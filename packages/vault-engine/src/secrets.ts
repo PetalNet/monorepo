@@ -126,6 +126,29 @@ function scanSecrets(text: string): SecretFinding[] {
 	return findings;
 }
 
+/** The text with each secret the scan finds replaced by `[secret]`; the rest of the text stays. */
+export function redactSecrets(text: string): string {
+	let result = text;
+
+	for (const rule of rules) {
+		result = result.replaceAll(rule.pattern, (...args: unknown[]) => {
+			const match = String(args[0]);
+			const candidate = rule.group === undefined ? match : args[rule.group];
+
+			if (
+				typeof candidate !== "string" ||
+				(rule.entropy !== undefined && !plausibleSecret(candidate, rule.entropy))
+			) {
+				return match;
+			}
+
+			return rule.group === undefined ? "[secret]" : match.replace(candidate, "[secret]");
+		});
+	}
+
+	return result;
+}
+
 /** The IDs of the rules a text matches; empty when it is clean. */
 export const secretRules = (texts: Iterable<string>) => [
 	...new Set([...texts].flatMap((text) => scanSecrets(text).map((finding) => finding.rule))),
