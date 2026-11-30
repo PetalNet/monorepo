@@ -1,0 +1,24 @@
+{
+	"name": "@petalnet/kuma-sync",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Gives every Authentik app on the lab an Uptime Kuma monitor that checks the app itself, and keeps them in step.",
+	"bin": {
+		"kuma-sync": "src/main.ts"
+	},
+	"type": "module",
+	"scripts": {
+		"dry-run": "node src/main.ts",
+		"typecheck": "effect-tsgo tsrs -b",
+		"test": "vitest run"
+	},
+	"devDependencies": {
+		"@petalnet/tsconfig": "workspace:*",
+		"@types/node": "catalog:types",
+		"typescript": "catalog:dev",
+		"vitest": "catalog:dev"
+	},
+	"engines": {
+		"node": ">=22.18"
+	}
+}

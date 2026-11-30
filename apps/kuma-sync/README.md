@@ -1,0 +1,40 @@
+# kuma-sync
+
+Gives every Authentik app on the lab an Uptime Kuma monitor, and keeps the monitors in step with Authentik
+(PetalNet/petalnet-infra#145, step 1 of the lab observability plan).
+
+```sh
+node src/main.ts                 # print the plan, change nothing
+node src/main.ts --apply         # create, update, resume and pause monitors to match
+node src/main.ts --apply --force # also when that pauses half or more of its monitors
+node src/main.ts --host user@ip  # docker host to read (default docker@10.10.10.14)
+```
+
+One ssh call to the docker host reads Authentik's applications (with the `authentik-token` vault key, which never
+leaves that host), Traefik's routers and services, `docker ps` and the listening ports. Kuma is reached through an
+ssh port forward to its loopback port and driven over its Socket.IO API, which is what its own UI uses. Kuma runs
+with login disabled; the tool refuses to run if Kuma asks for one.
+
+Each monitor checks the app's backend, never its public URL: behind Authentik a dead app still answers with a
+redirect to the login page. For each Authentik launch host, the backend is the Traefik route's first server,
+skipping the outpost callback route and path-only routes:
+
+- a port published by a container on the docker host: a Docker container monitor;
+- a port the docker host listens on for every address (the analytics proxy, for instance): an HTTP check of
+  `10.10.10.14:<port>`;
+- another host: an HTTP check of that address. Any HTTP answer below 500, redirects and 401 included, is up.
+
+Skipped, and listed in every run: hosts outside the lab's domains, demos and previews (Eli's call), hosts with no
+Traefik route, Tailscale backends on a Mac that sleeps, and loopback-only systemd apps, which Kuma's container
+cannot reach.
+
+The monitors it owns carry a description starting `kuma-sync <host>`. It never edits or deletes any other monitor;
+it lists hand-made monitors that look at a host it now covers, so a person can retire them. Don't change that
+description or clone a managed monitor: a changed one gets a duplicate, and a clone is edited as if it were managed.
+An edit only rewrites the fields kuma-sync owns (name, description, type, URL, container), so notifications, groups
+and intervals set by hand stay.
+
+A monitor is paused only when its app leaves Authentik or becomes a demo, never because the app is down or lost its
+route this run; it is resumed when the app comes back, so pausing a managed monitor by hand only lasts until the next run. Any failed read fails the run, Authentik returning no apps
+stops it, and pausing half or more of its monitors needs `--force`. New monitors have no notification: alert
+delivery is a later step of the plan.
