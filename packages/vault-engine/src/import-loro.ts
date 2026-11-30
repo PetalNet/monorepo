@@ -154,6 +154,11 @@ interface PlannedCommit {
 	readonly message: string;
 	/** Repo-relative note paths and their content right after this change. */
 	readonly notes: Map<string, string>;
+	/**
+	 * The records behind the notes, as stored: scanned unescaped, since JSON escaping can split a
+	 * token.
+	 */
+	readonly records: unknown[];
 }
 
 interface TierPlan {
@@ -259,6 +264,7 @@ function planTier(tier: Tier, bytes: Uint8Array): TierPlan {
 		}
 
 		const notes = new Map<string, string>();
+		const records: unknown[] = [];
 
 		for (const [kind, id] of touched.values()) {
 			const record = recordOf(stored, kind, id);
@@ -267,6 +273,7 @@ function planTier(tier: Tier, bytes: Uint8Array): TierPlan {
 				continue;
 			}
 
+			records.push(record);
 			notes.set(notePath(tier, kind, id), (render[kind] as (value: unknown) => string)(record));
 		}
 
@@ -281,6 +288,7 @@ function planTier(tier: Tier, bytes: Uint8Array): TierPlan {
 				timestamp: first.timestamp,
 				message: first.msg ?? "",
 				notes,
+				records,
 			});
 		}
 	}
@@ -416,7 +424,7 @@ export const importLoro = Effect.fnUntraced(function* (docs: string) {
 	// import would commit or store is scanned again, and any hit refuses the whole import.
 	const hits = plans.flatMap((plan) => [
 		...plan.commits.flatMap((each, index) => {
-			const rules = secretRules([each.message, ...each.notes.values()]);
+			const rules = secretRules([each.message, ...each.notes.values(), ...strings(each.records)]);
 
 			return rules.length === 0
 				? []

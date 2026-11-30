@@ -8,6 +8,7 @@ import type { Scope } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { TierUnreadable, WriteRejected } from "./errors.ts";
+import { tiers } from "./schema.ts";
 import type { Tier } from "./schema.ts";
 
 const isSystemError = (tag: PlatformError["reason"]["_tag"]) => (error: PlatformError) =>
@@ -210,7 +211,7 @@ const makeRepo = Effect.fnUntraced(function* (root: string, host: string) {
 				return yield* reject("The vault changed during this write; nothing was saved, retry");
 			}
 
-			if ((yield* writing(() => git(["status", "--porcelain"]))).length > 0) {
+			if ((yield* writing(() => git(["status", "--porcelain", "--", ...tiers]))).length > 0) {
 				return yield* reject(
 					`The vault repo ${dir} has uncommitted changes; nothing was saved until they are committed or discarded`,
 				);
@@ -239,7 +240,7 @@ const makeRepo = Effect.fnUntraced(function* (root: string, host: string) {
 				git(["add", "--", ...paths]);
 
 				// A write that set every record to what it already was changes nothing: no commit.
-				if (git(["status", "--porcelain"]).length === 0) {
+				if (git(["status", "--porcelain", "--", ...tiers]).length === 0) {
 					return;
 				}
 
@@ -262,7 +263,13 @@ const makeRepo = Effect.fnUntraced(function* (root: string, host: string) {
 				Effect.tapError(() =>
 					Effect.sync(() => {
 						try {
-							git(["reset", "-q", "--hard"]);
+							// An unborn HEAD has nothing to reset to: unstage the new notes instead.
+							git(
+								input.stamp === "new"
+									? ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...paths]
+									: ["reset", "-q", "--hard"],
+							);
+
 							git(["clean", "-q", "-f", "--", ...paths]);
 						} catch {
 							// The next write refuses the dirty tree and says so.
