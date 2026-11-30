@@ -120,8 +120,8 @@ export function backend(host: string, routers: TraefikRouter[], services: Traefi
 		.filter((r) => r.status !== "disabled" && r.rule && routerHosts(r.rule).includes(host))
 		.filter((r) => !isOutpost(r.rule!))
 		.toSorted((a, b) => {
-			const pa = /Path/.test(a.rule!) ? 1 : 0;
-			const pb = /Path/.test(b.rule!) ? 1 : 0;
+			const pa = a.rule!.includes("Path") ? 1 : 0;
+			const pb = b.rule!.includes("Path") ? 1 : 0;
 			return pa - pb || (b.priority ?? 0) - (a.priority ?? 0);
 		});
 	for (const router of candidates) {
@@ -152,9 +152,9 @@ export function target(url: string, config: Config, listeners: Listeners): Targe
 		return { type: "docker", docker_container: container };
 	}
 	if (listeners.lanPorts.has(port)) {
-		return { type: "http", url: `${scheme}//${config.self}:${port}${u.pathname}` };
+		return { type: "http", url: `${scheme}//${config.self}:${String(port)}${u.pathname}` };
 	}
-	return `listens on ${u.hostname}:${port} only, which Kuma's container can't reach`;
+	return `listens on ${u.hostname}:${String(port)} only, which Kuma's container can't reach`;
 }
 
 export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config): Plan {
@@ -322,9 +322,9 @@ export function created(d: Desired, dockerHost: number | null) {
 export function parseSnapshot(stdout: string): Snapshot {
 	const lines = stdout.split("\n").filter(Boolean);
 	if (lines.length !== 5) {
-		throw new Error(`expected 5 lines from the docker host, got ${lines.length}`);
+		throw new Error(`expected 5 lines from the docker host, got ${String(lines.length)}`);
 	}
-	const [apps, routers, services, ps, ss] = lines.map((l) => JSON.parse(l)) as [
+	const [apps, routers, services, ps, ss] = lines.map((l): unknown => JSON.parse(l)) as [
 		AuthentikApp[],
 		TraefikRouter[],
 		TraefikService[],

@@ -23,9 +23,9 @@ const NEEDED = ["autoLogin", "monitorList", "dockerHostList"];
 export class Kuma {
 	monitors: Record<string, KumaMonitor & Record<string, unknown>> = {};
 	dockerHosts: DockerHost[] = [];
-	#ws: WebSocket;
+	readonly #ws: WebSocket;
 	#next = 0;
-	#acks = new Map<
+	readonly #acks = new Map<
 		number,
 		{ resolve: (value: unknown[]) => void; reject: (error: Error) => void }
 	>();
@@ -73,7 +73,7 @@ export class Kuma {
 					fail(new Error(`Kuma refused the Socket.IO connection: ${text.slice(2)}`));
 				} else if (text.startsWith("43")) {
 					const [, id, body] = /^43(\d+)(.*)$/s.exec(text) ?? [];
-					kuma.#acks.get(Number(id))?.resolve(JSON.parse(body ?? "[]"));
+					kuma.#acks.get(Number(id))?.resolve(JSON.parse(body ?? "[]") as unknown[]);
 					kuma.#acks.delete(Number(id));
 				} else if (text.startsWith("42")) {
 					const [event, payload] = JSON.parse(text.slice(2)) as [string, unknown];
@@ -108,10 +108,10 @@ export class Kuma {
 				reject(new Error(`Kuma did not answer ${event}`));
 			}, 30_000).unref();
 		});
-		this.#ws.send(`42${id}${JSON.stringify([event, ...args])}`);
+		this.#ws.send(`42${String(id)}${JSON.stringify([event, ...args])}`);
 		const [ack] = (await reply) as [Ack];
-		if (!ack?.ok) {
-			throw new Error(`Kuma ${event} failed: ${ack?.msg ?? "no reason given"}`);
+		if (!ack.ok) {
+			throw new Error(`Kuma ${event} failed: ${ack.msg ?? "no reason given"}`);
 		}
 		return ack;
 	}

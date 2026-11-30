@@ -255,7 +255,7 @@ describe("parseSnapshot", () => {
 			{ Names: "board-app", Ports: "127.0.0.1:4173->4173/tcp, 10.0.0.14:2283->2283/tcp" },
 		];
 		const ss = ["0.0.0.0:32810", "127.0.0.1:7682", "[::]:9010", "*:8080"];
-		const stdout = [[], [], [], ps, ss].map((x) => JSON.stringify(x)).join("\n") + "\n";
+		const stdout = `${[[], [], [], ps, ss].map((x) => JSON.stringify(x)).join("\n")}\n`;
 		const s = parseSnapshot(stdout);
 		expect([...s.listeners.containers]).toEqual([
 			[4173, "board-app"],

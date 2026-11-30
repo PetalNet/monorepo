@@ -63,7 +63,7 @@ const out = spawnSync(
 	{ encoding: "utf8", maxBuffer: 64 << 20 },
 );
 if (out.status !== 0) {
-	throw new Error(`reading the docker host failed (ssh exit ${out.status})`);
+	throw new Error(`reading the docker host failed (ssh exit ${String(out.status)})`);
 }
 const snapshot = parseSnapshot(out.stdout);
 if (snapshot.apps.length === 0) {
@@ -80,7 +80,7 @@ const tunnel = spawn(
 		"-o",
 		"ExitOnForwardFailure=yes",
 		"-L",
-		`${port}:127.0.0.1:3001`,
+		`${String(port)}:127.0.0.1:3001`,
 		"--",
 		host,
 	],
@@ -94,7 +94,7 @@ const sleep = (ms: number) =>
 // The forward takes a moment to listen; try for about ten seconds.
 async function connect(tries: number): Promise<Kuma> {
 	await sleep(500);
-	return Kuma.connect(`http://127.0.0.1:${port}`).catch((error: unknown) => {
+	return Kuma.connect(`http://127.0.0.1:${String(port)}`).catch((error: unknown) => {
 		if (tries <= 1) {
 			throw error;
 		}
@@ -112,22 +112,22 @@ try {
 	const monitors = Object.values(kuma.monitors);
 	const p = plan(snapshot, monitors, config);
 	const report: string[] = [
-		`${p.desired.length} apps to monitor: ${p.create.length} new, ${p.update.length} changed, ${p.resume.length} to resume, ${p.pause.length} to pause`,
+		`${String(p.desired.length)} apps to monitor: ${String(p.create.length)} new, ${String(p.update.length)} changed, ${String(p.resume.length)} to resume, ${String(p.pause.length)} to pause`,
 		...p.create.map((d) => `  + ${show(d)}`),
-		...p.update.map((u) => `  ~ #${u.id} ${show(u.desired)}`),
-		...p.resume.map((id) => `  > #${id} resumed`),
-		...p.pause.map((x) => `  - #${x.id} ${x.host} (no longer an Authentik app)`),
-		`${p.skipped.length} hosts skipped:`,
+		...p.update.map((u) => `  ~ #${String(u.id)} ${show(u.desired)}`),
+		...p.resume.map((id) => `  > #${String(id)} resumed`),
+		...p.pause.map((x) => `  - #${String(x.id)} ${x.host} (no longer an Authentik app)`),
+		`${String(p.skipped.length)} hosts skipped:`,
 		...p.skipped.map((s) => `  . ${s.host} (${s.slugs.join(", ")}): ${s.reason}`),
 		...(p.overlaps.length > 0 ? ["hand-made monitors on a managed host, left as they are:"] : []),
-		...p.overlaps.map((o) => `  = #${o.id} ${o.name} <${o.host}>`),
+		...p.overlaps.map((o) => `  = #${String(o.id)} ${o.name} <${o.host}>`),
 	];
 	console.log(report.join("\n"));
 
 	const managed = monitors.filter((m) => managedHost(m)).length;
 	if (p.pause.length > 0 && p.pause.length * 2 >= managed && !force) {
 		throw new Error(
-			`would pause ${p.pause.length} of ${managed} managed monitors; pass --force if that is right`,
+			`would pause ${String(p.pause.length)} of ${String(managed)} managed monitors; pass --force if that is right`,
 		);
 	}
 
