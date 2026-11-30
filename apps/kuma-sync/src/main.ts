@@ -20,7 +20,7 @@ import {
 
 const config: Config = {
 	domains: ["petalcat.dev", "petalcat.net"],
-	skip: String.raw`\b(demo|preview|prototype|maint-bypass)\b`,
+	skip: String.raw`\b(demos?|previews?|prototypes?|maint-bypass)\b`,
 	self: "10.10.10.14",
 };
 
@@ -38,7 +38,7 @@ auth() { printf 'header = "Authorization: Bearer %s"\n' "$T"; }
 apps='[]'; page=1
 while [ "$page" != 0 ]; do
   body=$(curl -sf -K <(auth) "http://127.0.0.1:9010/api/v3/core/applications/?page_size=100&page=$page&superuser_full_list=true")
-  apps=$(jq -c --argjson a "$apps" '$a + .results' <<<"$body")
+  apps=$(jq -sc '.[0] + .[1].results' <(printf '%s' "$apps") <(printf '%s' "$body"))
   page=$(jq -r '.pagination.next // 0' <<<"$body")
 done
 echo "$apps"

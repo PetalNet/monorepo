@@ -35,6 +35,6 @@ An edit only rewrites the fields kuma-sync owns (name, description, type, URL, c
 and intervals set by hand stay.
 
 A monitor is paused only when its app leaves Authentik or becomes a demo, never because the app is down or lost its
-route this run; it is resumed when the app comes back. Any failed read fails the run, Authentik returning no apps
+route this run; it is resumed when the app comes back, so pausing a managed monitor by hand only lasts until the next run. Any failed read fails the run, Authentik returning no apps
 stops it, and pausing half or more of its monitors needs `--force`. New monitors have no notification: alert
 delivery is a later step of the plan.
