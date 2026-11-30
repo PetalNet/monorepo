@@ -15,6 +15,7 @@ import {
 	readCloudflareAi,
 	readCodex,
 	readGitHubActions,
+	readAllServices,
 	readLocalLlm,
 	sourceConfigFromEnv,
 	withHealth,
@@ -543,5 +544,36 @@ describe("report formatting", () => {
 		expect(text).toContain("claude          5h idle · 7d 63%");
 		expect(text).toContain("codex           signed out");
 		expect(text).toContain("tmobile         error: ssh failed");
+	});
+
+	it("turns a source that throws into that source's error, keeping every other report", async () => {
+		// A command that cannot be started, such as a script without a shebang, throws from spawn.
+		const deps: SourceDeps = {
+			now: () => NOW,
+			exec: (command) =>
+				command.endsWith("claude-usage")
+					? Promise.reject(new Error("spawn ENOEXEC"))
+					: Promise.resolve({ code: 1, stdout: "", stderr: "" }),
+			http: () => Promise.resolve({ status: 500, ok: false, text: "" }),
+			readFile: () => {
+				throw new Error("missing");
+			},
+		};
+		const reports = await readAllServices(sourceConfigFromEnv({ HOME: "/nonexistent" }), deps);
+
+		expect(reports.map((r) => r.service)).toEqual([
+			"claude",
+			"google-ai",
+			"codex",
+			"cloudflare-ai",
+			"github-actions",
+			"tmobile",
+			"amp",
+			"local-llm",
+			"meta",
+		]);
+
+		expect(reports[0]).toMatchObject({ status: "error", health: "error", error: "source failed" });
+		expect(reports[8]?.service).toBe("meta");
 	});
 });
