@@ -261,7 +261,9 @@ export function formatServiceLine(report: ServiceReport): string {
 		return `${name} error: ${report.error ?? report.summary}`;
 	}
 
-	return `${name} ${report.summary}`;
+	const plan = report.plan === undefined ? "" : `[${report.plan}] `;
+
+	return `${name} ${plan}${report.summary}${report.health === "stale" ? " (stale)" : ""}`;
 }
 
 /** Formats all service reports, one line per service. */

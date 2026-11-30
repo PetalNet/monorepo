@@ -59,7 +59,7 @@ The scripts in `feed/` run on the host, where the logins are, and write the file
 
 ## Codex usage feed
 
-`feed/codex-usage-snapshot.ts` writes `CODEX_USAGE_PATH`'s file on the host (default `/home/docker/.claude/shared/codex-usage.json`, override with `CODEX_USAGE_OUT`). Cron on .14 runs it every 5 minutes from a release checkout of `main`. It writes what `feed/codex-usage.ts --json` prints: that script asks OpenAI for live rate limits through `codex app-server` (`account/rateLimits/read`, no tokens spent; `CODEX_BIN` overrides the binary) and falls back to the newest `~/.codex/sessions` rollout when that fails, with a warning on stderr. The JSON fields match `src/lib/server/dossier.ts`.
+`feed/codex-usage-snapshot.ts` writes `CODEX_USAGE_PATH`'s file on the host (default `/home/docker/.claude/shared/codex-usage.json`, override with `CODEX_USAGE_OUT`). Cron on .14 runs it every 5 minutes from a release checkout of `main`. It writes what `feed/codex-usage.ts --json` prints: that script asks OpenAI's usage endpoint (`GET chatgpt.com/backend-api/wham/usage`, the request the Codex CLI's `/status` makes) with the ChatGPT login in `~/.codex/auth.json`, so it neither runs Codex nor spends usage. When the login's access token is about to expire it refreshes it as the Codex CLI does and saves the rotated tokens back; it never prints a token. It falls back to the newest `~/.codex/sessions` rollout when the live read fails, with a warning on stderr. `windows` lists every window OpenAI reports, including ones this code does not know yet, such as the shared ChatGPT and Codex allowance. `packages/harness-hooks`' `usage` command reads Codex through this script too. The JSON fields match `src/lib/server/dossier.ts`.
 
 ## Container
 

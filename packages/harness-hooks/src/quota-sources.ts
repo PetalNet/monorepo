@@ -1,15 +1,19 @@
-// Quota source readers and parsers for every limited service the lab uses:
-//   claude         ~/.claude/bin/usage (--json with plain-text fallback)
+// Usage source readers and parsers for every limited service and account the lab uses:
+//   claude         claude.ai's OAuth usage endpoint, through `claude-usage --json` (plain-text fallback)
 //   google-ai      agy -p /quota (remaining % inverted to % used)
-//   codex          codex login status (+ latest ~/.codex/sessions rollout when signed in)
+//   codex          OpenAI's usage report for the ChatGPT login, through apps/astrolabe/feed/codex-usage.ts
 //   cloudflare-ai  Workers AI daily neurons via GraphQL (token from `vault get cf-janet-full-token`)
 //   github-actions PetalNet org monthly Actions compute dollars (token from shared/github-pat)
 //   tmobile        1.2 TB cycle + priority-week meter from dot14 ~/.claude/state/data-budget.json
+//   amp            the Amp credit balance `amp usage` prints
+//   local-llm      the llama.cpp server on the 3080: whether it is up, and its busy slots
+//   meta           Meta AI's free plan: a stub, since only a logged-in browser can read its usage page
 //
-// Tokens are read once per call, passed directly in Authorization headers, and never printed or returned.
+// Every source is read-only and makes no model call. Tokens are read once per call, passed directly in
+// Authorization headers, and never printed or returned.
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import path from "node:path";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export type ServiceName =
 	| "claude"
@@ -17,7 +21,10 @@ export type ServiceName =
 	| "codex"
 	| "cloudflare-ai"
 	| "github-actions"
-	| "tmobile";
+	| "tmobile"
+	| "amp"
+	| "local-llm"
+	| "meta";
 
 export interface QuotaLimit {
 	/** Stable identifier, e.g. "claude:7d" or "cloudflare-ai:daily". */
@@ -47,14 +54,24 @@ export interface ServiceReport {
 	inactiveLimits?: string[] | undefined;
 	idleLimits?: string[] | undefined;
 	error?: string | undefined;
+	/** The plan or account kind the source reports, such as "prolite" or "max". */
+	plan?: string | undefined;
+	/**
+	 * Whether the figures can be trusted now: `error` when the source could not be read, `stale` when
+	 * its reading is older than `STALE_MS`. `readAllServices` sets it.
+	 */
+	health?: "ok" | "stale" | "error" | undefined;
 }
 
 export interface SourceConfig {
 	timeZone: string;
 	claudeUsageCmd: string;
 	agyCmd: string;
-	codexCmd: string;
-	codexSessionsDir: string;
+	/** The Codex usage reader, run with Node. */
+	codexUsageScript: string;
+	ampCmd: string;
+	/** The llama.cpp server's base URL, without `/v1`. */
+	localLlmUrl: string;
 	vaultCmd: string;
 	cfVaultKey: string;
 	cfAccountId: string;
@@ -101,6 +118,8 @@ export interface SourceDeps {
 const DEFAULT_CF_ACCOUNT_ID = "a698a2e9f1c32fda33b0f75d542ec4a5";
 const DEFAULT_CF_DAILY_NEURONS = 10_000;
 const CLAUDE_STALE_SECONDS = 900;
+/** A reading older than this is `stale`. Codex's rollout fallback can be hours old. */
+const STALE_MS = 15 * 60_000;
 const TMOBILE_STALE_MS = 60 * 60_000;
 const WINDOW_BUCKET_MS = 30 * 60_000;
 
@@ -154,10 +173,15 @@ export function sourceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sourc
 
 	return {
 		timeZone: envOr(env, "QUOTA_TZ", "America/Chicago"),
-		claudeUsageCmd: envOr(env, "QUOTA_CLAUDE_USAGE_CMD", `${home}/.claude/bin/usage`),
+		claudeUsageCmd: envOr(env, "QUOTA_CLAUDE_USAGE_CMD", `${home}/.claude/bin/claude-usage`),
 		agyCmd: envOr(env, "QUOTA_AGY_CMD", "agy"),
-		codexCmd: envOr(env, "QUOTA_CODEX_CMD", "codex"),
-		codexSessionsDir: envOr(env, "QUOTA_CODEX_SESSIONS_DIR", `${home}/.codex/sessions`),
+		codexUsageScript: envOr(
+			env,
+			"QUOTA_CODEX_USAGE_SCRIPT",
+			fileURLToPath(new URL("../../../apps/astrolabe/feed/codex-usage.ts", import.meta.url)),
+		),
+		ampCmd: envOr(env, "QUOTA_AMP_CMD", "amp"),
+		localLlmUrl: envOr(env, "QUOTA_LOCAL_LLM_URL", "http://10.10.10.152:8080"),
 		vaultCmd: envOr(env, "QUOTA_VAULT_CMD", "vault"),
 		cfVaultKey: envOr(env, "QUOTA_CF_VAULT_KEY", "cf-janet-full-token"),
 		cfAccountId: envOr(env, "QUOTA_CF_ACCOUNT_ID", DEFAULT_CF_ACCOUNT_ID),
@@ -473,6 +497,7 @@ export function parseClaudeUsageJson(text: string, nowMs: number, timeZone: stri
 		summary: parts.join(" · "),
 		limits,
 		observedAtMs: scrapedSec === undefined ? undefined : scrapedSec * 1_000,
+		plan: asString(parsed["subscription_type"]),
 		idleLimits: fivePct === 0 && fiveResetMs === undefined ? ["claude:5h"] : [],
 	};
 }
@@ -720,22 +745,7 @@ export async function readGoogleAi(config: SourceConfig, deps: SourceDeps): Prom
 	return parseAgyQuota(result.stdout, deps.now(), config.timeZone);
 }
 
-// --- 3. Codex (codex login status + optional session rate limits) ---
-
-/** Interprets `codex login status` output. */
-export function parseCodexLoginStatus(
-	code: number | null,
-	stdout: string,
-	stderr: string,
-): { signedIn: boolean; detail: string } {
-	const combined = `${stdout}\n${stderr}`.trim();
-
-	if (code !== 0 || /\b(not logged in|signed out|logged out)\b/iu.test(combined)) {
-		return { signedIn: false, detail: "signed out" };
-	}
-
-	return { signedIn: true, detail: "signed in" };
-}
+// --- 3. Codex (OpenAI's usage report, through codex-usage.ts) ---
 
 /** Parses Codex rate limits by duration, using field names for older snapshots with no duration. */
 export function parseCodexRateLimits(raw: unknown, nowMs: number, timeZone: string): ServiceReport {
@@ -797,129 +807,131 @@ export function parseCodexRateLimits(raw: unknown, nowMs: number, timeZone: stri
 	};
 }
 
-function findLatestCodexRateLimits(sessionsDir: string, readFile: (p: string) => string): unknown {
-	const files: { filePath: string; mtimeMs: number }[] = [];
-
-	function walk(dir: string) {
-		let entries;
-
-		try {
-			entries = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-
-		for (const entry of entries) {
-			const full = path.join(dir, entry.name);
-
-			if (entry.isDirectory()) {
-				walk(full);
-			} else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-				try {
-					files.push({ filePath: full, mtimeMs: statSync(full).mtimeMs });
-				} catch {
-					// Skip unreadable file.
-				}
-			}
-		}
-	}
-
-	walk(sessionsDir);
-	files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-	function findRateLimits(node: unknown): unknown {
-		if (!isRecord(node)) {
-			if (Array.isArray(node)) {
-				for (const item of node) {
-					const hit = findRateLimits(item);
-
-					if (hit !== undefined) {
-						return hit;
-					}
-				}
-			}
-
-			return undefined;
-		}
-
-		if (isRecord(node["rate_limits"])) {
-			return node["rate_limits"];
-		}
-
-		for (const value of Object.values(node)) {
-			const hit = findRateLimits(value);
-
-			if (hit !== undefined) {
-				return hit;
-			}
-		}
-
-		return undefined;
-	}
-
-	for (const candidate of files.slice(0, 8)) {
-		let content: string;
-
-		try {
-			content = readFile(candidate.filePath);
-		} catch {
-			continue;
-		}
-
-		let latest: unknown;
-
-		for (const line of content.split(/\r?\n/u)) {
-			if (!line.includes("rate_limits")) {
-				continue;
-			}
-
-			try {
-				const hit = findRateLimits(JSON.parse(line));
-
-				if (hit !== undefined) {
-					latest = hit;
-				}
-			} catch {
-				// Ignore partial JSONL lines.
-			}
-		}
-
-		if (latest !== undefined) {
-			return latest;
-		}
-	}
-
-	return undefined;
-}
-
-/** Reads Codex login status, and when signed in checks the latest session rate-limit snapshot. */
-export async function readCodex(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
-	const result = await deps.exec(config.codexCmd, ["login", "status"], 10_000);
-
-	if (result.code === null && result.error) {
+/**
+ * Parses the snapshot `codex-usage.ts --json` prints. Its 5-hour and weekly windows keep the ids
+ * `codex:5h` and `codex:7d`; every other window OpenAI reports, such as a model's own limit or the
+ * shared ChatGPT and Codex allowance, gets `codex:` and a slug of the path that names it.
+ */
+export function parseCodexSnapshot(raw: unknown, nowMs: number, timeZone: string): ServiceReport {
+	if (!isRecord(raw) || raw["awaiting"] !== false) {
 		return {
 			service: "codex",
 			status: "error",
-			summary: "codex login status failed",
+			summary: "no Codex usage reading",
 			limits: [],
-			error: "codex login status failed",
+			error: "no Codex usage reading",
 		};
 	}
 
-	const status = parseCodexLoginStatus(result.code, result.stdout, result.stderr);
+	const main = parseCodexRateLimits(
+		{
+			primary: {
+				used_percent: raw["five_hour_pct"],
+				window_minutes: 300,
+				resets_at: raw["five_hour_resets_at"],
+			},
+			secondary: {
+				used_percent: raw["seven_day_pct"],
+				window_minutes: 10_080,
+				resets_at: raw["seven_day_resets_at"],
+			},
+		},
+		nowMs,
+		timeZone,
+	);
+	const limits = [...main.limits];
+	const parts = main.limits.length > 0 ? [main.summary] : [];
+	const ids = new Set(limits.map((limit) => limit.id));
+	const windows = Array.isArray(raw["windows"]) ? raw["windows"] : [];
 
-	if (!status.signedIn) {
-		return {
-			service: "codex",
-			status: "signed-out",
-			summary: "signed out",
-			limits: [],
-		};
+	for (const window of windows) {
+		const entry = isRecord(window) ? window : {};
+		const pct = asNumber(entry["used_pct"]);
+		const name = asString(entry["id"]);
+		const resetSec = asNumber(entry["resets_at"]);
+		const resetAtMs = resetSec === undefined ? undefined : resetSec * 1_000;
+		const minutes = asNumber(entry["window_minutes"]);
+		const length = minutes === undefined ? undefined : minutes >= 1_440 ? "7d" : "5h";
+		const sameAsMain =
+			name === "rate_limit.primary_window" ||
+			name === "rate_limit.secondary_window" ||
+			name === "primary" ||
+			name === "secondary";
+
+		if (pct === undefined || name === undefined || sameAsMain) {
+			continue;
+		}
+
+		const id = `codex:${slug(name)}${length === undefined ? "" : `:${length}`}`;
+
+		if (ids.has(id) || (resetAtMs !== undefined && resetAtMs <= nowMs)) {
+			continue;
+		}
+
+		ids.add(id);
+
+		const resetLabel = resetAtMs === undefined ? undefined : formatResetShort(resetAtMs, timeZone);
+
+		limits.push({
+			id,
+			label: `Codex ${name}`,
+			usedPct: pct,
+			windowId: resetAtMs === undefined ? undefined : bucketWindowId(resetAtMs),
+			resetAtMs,
+			resetLabel,
+		});
+
+		parts.push(`${name} ${fmtPct(pct)}%${resetLabel ? ` (resets ${resetLabel})` : ""}`);
 	}
 
-	const latest = findLatestCodexRateLimits(config.codexSessionsDir, deps.readFile);
+	const reached = asString(raw["rate_limit_reached_type"]);
+	const scrapedSec = asNumber(raw["scraped_at"]);
+	const ageSec = asNumber(raw["snapshot_age_sec"]) ?? 0;
 
-	return parseCodexRateLimits(latest, deps.now(), config.timeZone);
+	if (reached !== undefined) {
+		parts.push(`limit reached (${reached})`);
+	}
+
+	const credits = asNumber(raw["credits_balance"]);
+	const resets = asNumber(raw["reset_credits"]);
+
+	if (credits !== undefined && credits > 0) {
+		parts.push(`credits ${String(credits)}`);
+	}
+
+	if (resets !== undefined && resets > 0) {
+		parts.push(`${String(resets)} reset credits`);
+	}
+
+	if (raw["source"] === "rollout") {
+		parts.push("from a session rollout");
+	}
+
+	return {
+		service: "codex",
+		status: "ok",
+		summary: parts.length > 0 ? parts.join(" · ") : "no limits reported",
+		limits,
+		plan: asString(raw["plan"]),
+		observedAtMs: scrapedSec === undefined ? undefined : (scrapedSec - ageSec) * 1_000,
+		// A weekly-only plan, such as prolite, has no 5-hour clock.
+		inactiveLimits:
+			raw["five_hour_pct"] === null && typeof raw["seven_day_pct"] === "number" ? ["codex:5h"] : [],
+	};
+}
+
+/** Reads Codex usage with codex-usage.ts, which asks OpenAI's usage endpoint and runs no Codex. */
+export async function readCodex(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
+	const result = await deps.exec(process.execPath, [config.codexUsageScript, "--json"], 60_000);
+	let raw: unknown;
+
+	try {
+		raw = result.code === 0 ? JSON.parse(result.stdout) : undefined;
+	} catch {
+		raw = undefined;
+	}
+
+	return parseCodexSnapshot(raw, deps.now(), config.timeZone);
 }
 
 // --- 4. Cloudflare Workers AI daily neurons ---
@@ -1484,17 +1496,149 @@ export async function readTMobile(config: SourceConfig, deps: SourceDeps): Promi
 	}
 }
 
-/** Reads all six lab quota services concurrently. */
+// --- 7. Amp credits (`amp usage`) ---
+
+/** Parses the credit balance from `amp usage`, such as "**Individual credits:** $6.72 remaining". */
+export function parseAmpUsage(text: string): ServiceReport {
+	const balances = [
+		...text.matchAll(/\*{0,2}([A-Za-z ]*credits):?\*{0,2}:?\s*\$([\d,]+(?:\.\d+)?) remaining/giu),
+	];
+
+	if (balances.length === 0) {
+		return {
+			service: "amp",
+			status: "error",
+			summary: "no credit balance in amp usage",
+			limits: [],
+			error: "no credit balance in amp usage",
+		};
+	}
+
+	return {
+		service: "amp",
+		status: "ok",
+		summary: balances
+			.map(([, kind = "credits", amount = "0"]) => `${kind.trim().toLowerCase()} $${amount}`)
+			.join(" · "),
+		limits: [],
+		plan: "credits",
+	};
+}
+
+/** Reads the Amp credit balance. Amp reports no subscription quota, so this is its only figure. */
+export async function readAmp(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
+	const result = await deps.exec(config.ampCmd, ["usage"], 20_000);
+
+	if (result.code !== 0) {
+		const msg = `amp usage failed (exit ${String(result.code)})`;
+
+		return { service: "amp", status: "error", summary: msg, limits: [], error: msg };
+	}
+
+	return { ...parseAmpUsage(result.stdout), observedAtMs: deps.now() };
+}
+
+// --- 8. Local LLM on the 3080 (llama.cpp's /health, /slots and /props; no model call) ---
+
+/**
+ * Reads whether the local llama.cpp server is up, which model it serves, and how many slots are
+ * busy.
+ */
+export async function readLocalLlm(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
+	const json = async (route: string): Promise<unknown> => {
+		const response = await deps.http(`${config.localLlmUrl}${route}`, { timeoutMs: 5_000 });
+
+		return response.ok ? JSON.parse(response.text) : undefined;
+	};
+
+	try {
+		const health = await json("/health");
+
+		if (!isRecord(health) || health["status"] !== "ok") {
+			const msg = `down (${isRecord(health) ? String(health["status"]) : "no answer"})`;
+
+			return { service: "local-llm", status: "error", summary: msg, limits: [], error: msg };
+		}
+
+		const [slots, props] = await Promise.all([
+			json("/slots").catch(() => undefined),
+			json("/props").catch(() => undefined),
+		]);
+		const busy = Array.isArray(slots)
+			? slots.filter((slot) => isRecord(slot) && slot["is_processing"] === true).length
+			: undefined;
+		const total = Array.isArray(slots) ? slots.length : undefined;
+		const modelPath = isRecord(props) ? asString(props["model_path"]) : undefined;
+		const model = modelPath
+			?.split(/[\\/]/u)
+			.at(-1)
+			?.replace(/\.gguf$/u, "");
+		const load =
+			busy === undefined || total === undefined
+				? "load unknown"
+				: `${String(busy)}/${String(total)} slots busy`;
+
+		return {
+			service: "local-llm",
+			status: "ok",
+			summary: ["up", model, load].filter((part) => part !== undefined).join(" · "),
+			// Load is not a quota, so it stays out of `limits`, which the threshold watcher alerts on.
+			limits: [],
+			plan: "local",
+			observedAtMs: deps.now(),
+		};
+	} catch {
+		return {
+			service: "local-llm",
+			status: "error",
+			summary: "down (no answer)",
+			limits: [],
+			error: "down",
+		};
+	}
+}
+
+// --- 9. Meta AI free plan (stub) ---
+
+/**
+ * Meta AI shows its usage only on its Settings > Usage page, which needs a logged-in browser. Until
+ * Parker approves one, this reports the source as unread rather than guessing.
+ */
+export function readMeta(): Promise<ServiceReport> {
+	return Promise.resolve({
+		service: "meta",
+		status: "signed-out",
+		summary: "not read: needs a logged-in browser on Settings > Usage",
+		limits: [],
+		plan: "free",
+	});
+}
+
+/** Sets a report's health: `error` when unread, `stale` when its reading is older than `STALE_MS`. */
+export function withHealth(report: ServiceReport, nowMs: number): ServiceReport {
+	const stale =
+		(report.observedAtMs !== undefined && nowMs - report.observedAtMs > STALE_MS) ||
+		/\bstale\s+\d+m\b/u.test(report.summary);
+
+	return { ...report, health: report.status !== "ok" ? "error" : stale ? "stale" : "ok" };
+}
+
+/** Reads every lab usage source concurrently. */
 export async function readAllServices(
 	config: SourceConfig,
 	deps: SourceDeps,
 ): Promise<ServiceReport[]> {
-	return Promise.all([
+	const reports = await Promise.all([
 		readClaude(config, deps),
 		readGoogleAi(config, deps),
 		readCodex(config, deps),
 		readCloudflareAi(config, deps),
 		readGitHubActions(config, deps),
 		readTMobile(config, deps),
+		readAmp(config, deps),
+		readLocalLlm(config, deps),
+		readMeta(),
 	]);
+
+	return reports.map((report) => withHealth(report, deps.now()));
 }

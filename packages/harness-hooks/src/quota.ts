@@ -1,14 +1,17 @@
-// quota: show current usage across every limited service the lab uses, and check thresholds.
+// usage (also installed as quota): show current usage across every limited service and account the
+// lab uses, log it, and check thresholds.
 //
-//   quota [--json]           print one line per service (or JSON with --json)
-//   quota check [--dry-run]  check limits against 88% / 98% and inject once per limit per reset window
-import { realpathSync } from "node:fs";
+//   usage [--json] [--log FILE]  print one line per source (or JSON with --json); with --log, also
+//                                append {"at", "services"} as one line to FILE
+//   usage check [--dry-run]      check limits against 88% / 98% and inject once per limit per reset window
+import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { defaultSourceDeps, readAllServices } from "./quota-sources.ts";
 import { formatReport, runCheck, watchConfigFromEnv, watchDepsFromEnv } from "./quota-watch.ts";
 
-const USAGE = ["usage: quota [--json]", "       quota check [--dry-run]"].join("\n");
+const USAGE = ["usage: usage [--json] [--log FILE]", "       usage check [--dry-run]"].join("\n");
 
 async function main(argv: string[]): Promise<void> {
 	const [first, ...rest] = argv;
@@ -67,10 +70,22 @@ async function main(argv: string[]): Promise<void> {
 		return;
 	}
 
-	if (first === undefined || first === "status" || first === "--json") {
+	if (first === undefined || first === "status" || first === "--json" || first === "--log") {
 		const args = first === "status" ? rest : argv;
 		const asJson = args.includes("--json");
-		const unknown = args.filter((arg) => arg !== "--json");
+		const logAt = args.indexOf("--log");
+		const logFile = logAt === -1 ? undefined : args[logAt + 1];
+		const unknown = args.filter(
+			(arg, index) =>
+				arg !== "--json" && (logAt === -1 || (index !== logAt && index !== logAt + 1)),
+		);
+
+		if (logAt !== -1 && (logFile === undefined || logFile.startsWith("--"))) {
+			process.stderr.write(`quota: --log needs a file\n${USAGE}\n`);
+			process.exitCode = 2;
+
+			return;
+		}
 
 		if (unknown.length > 0) {
 			process.stderr.write(`quota: unknown option ${unknown.join(" ")}\n${USAGE}\n`);
@@ -80,6 +95,15 @@ async function main(argv: string[]): Promise<void> {
 		}
 
 		const reports = await readAllServices(config.source, defaultSourceDeps());
+
+		if (logFile !== undefined) {
+			mkdirSync(path.dirname(logFile), { recursive: true });
+
+			appendFileSync(
+				logFile,
+				`${JSON.stringify({ at: new Date().toISOString(), services: reports })}\n`,
+			);
+		}
 
 		if (asJson) {
 			process.stdout.write(`${JSON.stringify(reports, null, 2)}\n`);

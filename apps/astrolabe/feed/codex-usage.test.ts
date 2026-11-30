@@ -1,11 +1,15 @@
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
-/** A home directory that is also first on PATH, so a file named `codex` in it is the Codex CLI. */
+const run = promisify(execFile);
+
 const host = () => {
 	const home = mkdtempSync(path.join(tmpdir(), "codex-usage-"));
 
@@ -16,67 +20,310 @@ const host = () => {
 	return home;
 };
 
-const run = (home: string, env: Record<string, string> = {}) => {
-	const started = performance.now();
-	const result = spawnSync(
+/** A JWT whose only claim that matters here is its expiry, `seconds` from now. */
+const jwt = (seconds: number, tag: string) =>
+	[
+		"e30",
+		Buffer.from(JSON.stringify({ exp: Math.trunc(Date.now() / 1000) + seconds, tag })).toString(
+			"base64url",
+		),
+		"sig",
+	].join(".");
+
+const login = (home: string, accessToken: string) => {
+	mkdirSync(path.join(home, ".codex"), { recursive: true });
+
+	writeFileSync(
+		path.join(home, ".codex", "auth.json"),
+		JSON.stringify({
+			auth_mode: "chatgpt",
+			tokens: {
+				id_token: "id-old",
+				access_token: accessToken,
+				refresh_token: "refresh-old",
+				account_id: "acct-1",
+			},
+			last_refresh: new Date().toISOString(),
+		}),
+	);
+};
+
+interface Seen {
+	path: string;
+	authorization: string | undefined;
+	account: string | undefined;
+	body: string;
+}
+
+/** A local stand-in for chatgpt.com and auth.openai.com that answers each path with `answers`. */
+const openai = async (answers: Record<string, unknown>) => {
+	const seen: Seen[] = [];
+	const read = async (request: IncomingMessage) => {
+		let body = "";
+
+		for await (const chunk of request) {
+			body += String(chunk);
+		}
+
+		return body;
+	};
+
+	const server = createServer((request, response) => {
+		void read(request).then((body) => {
+			const url = request.url ?? "";
+
+			seen.push({
+				path: url,
+				authorization: request.headers.authorization,
+				account: request.headers["chatgpt-account-id"]?.toString(),
+				body,
+			});
+
+			const answer = answers[url];
+
+			response.writeHead(answer === undefined ? 404 : 200, { "Content-Type": "application/json" });
+			response.end(JSON.stringify(answer ?? {}));
+		});
+	});
+
+	server.listen(0, "127.0.0.1");
+	await new Promise((resolve) => server.once("listening", resolve));
+
+	onTestFinished(() => {
+		server.close();
+	});
+
+	const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+
+	return {
+		seen,
+		env: {
+			CODEX_USAGE_URL: `${base}/backend-api/wham/usage`,
+			CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${base}/oauth/token`,
+		},
+	};
+};
+
+const usage = async (home: string, env: Record<string, string>, args = ["--json"]) => {
+	const result = await run(
 		process.execPath,
-		[path.join(import.meta.dirname, "codex-usage.ts"), "--json"],
+		[path.join(import.meta.dirname, "codex-usage.ts"), ...args],
 		{
-			env: { PATH: `${home}:${process.env.PATH ?? ""}`, HOME: home, ...env },
+			env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
 			encoding: "utf8",
 			timeout: 60_000,
 		},
-	);
-	const snapshot: unknown = JSON.parse(result.stdout);
+	).catch((error: unknown) => error as { stdout: string; stderr: string; code: number });
 
-	return { snapshot, warning: result.stderr, seconds: (performance.now() - started) / 1000 };
+	return { stdout: result.stdout, stderr: result.stderr };
 };
 
 // Each test starts Node once more, which a loaded runner takes seconds over.
-describe("codex-usage --json", { timeout: 30_000 }, () => {
-	it("reads the limits live from a server that answers and then stays up", () => {
+describe("codex-usage", { timeout: 30_000 }, () => {
+	it("reads every window OpenAI's usage report holds, with the login's token and account", async () => {
 		const home = host();
-		const limits = {
-			primary: { usedPercent: 42, windowDurationMins: 10_080, resetsAt: 1_793_774_155 },
-			secondary: null,
-			credits: { hasCredits: true, balance: "12.5" },
-			planType: "prolite",
-			rateLimitReachedType: null,
-		};
-		const replies = [
-			{ id: 1, result: {} },
-			{ id: 2, result: { rateLimits: limits } },
-		]
-			.map((reply) => `'${JSON.stringify(reply)}'`)
-			.join(" ");
+		const token = jwt(3600, "live");
 
-		// Reads the three requests, answers both in one write, then stays alive as app-server does.
-		writeFileSync(
-			path.join(home, "codex"),
-			`#!/bin/sh\nread -r a; read -r b; read -r c\nprintf '%s\\n' ${replies}\nexec sleep 60\n`,
-			{ mode: 0o755 },
-		);
+		login(home, token);
 
-		const { snapshot, seconds } = run(home);
+		const { seen, env } = await openai({
+			"/backend-api/wham/usage": {
+				plan_type: "plus",
+				rate_limit: {
+					allowed: true,
+					limit_reached: false,
+					// A plan can give the weekly window as `primary` and the 5-hour one as `secondary`.
+					primary_window: {
+						used_percent: 42,
+						limit_window_seconds: 604_800,
+						reset_at: 1_796_161_756,
+					},
+					secondary_window: {
+						used_percent: 7,
+						limit_window_seconds: 18_000,
+						reset_at: 1_796_080_000,
+					},
+				},
+				additional_rate_limits: [
+					{
+						limit_name: "GPT-5.3-Codex-Spark",
+						metered_feature: "codex_bengalfox",
+						rate_limit: {
+							primary_window: {
+								used_percent: 90,
+								limit_window_seconds: 18_000,
+								reset_at: 1_796_070_000,
+							},
+						},
+					},
+				],
+				credits: { has_credits: true, balance: "12.5" },
+				rate_limit_reached_type: null,
+				rate_limit_reset_credits: { available_count: 2 },
+			},
+		});
+		const { stdout } = await usage(home, env);
 
-		// The only window is a week long, so it is the weekly one though it came as `primary`.
-		expect(snapshot).toMatchObject({
-			five_hour_pct: null,
-			five_hour_resets_at: null,
+		expect(JSON.parse(stdout)).toMatchObject({
+			five_hour_pct: 7,
+			five_hour_resets_at: 1_796_080_000,
 			seven_day_pct: 42,
-			seven_day_resets_at: 1_793_774_155,
-			plan: "prolite",
-			snapshot_age_sec: 0,
+			seven_day_resets_at: 1_796_161_756,
+			plan: "plus",
 			awaiting: false,
+			source: "live",
 			credits_balance: 12.5,
 			has_credits: true,
 			rate_limit_reached_type: null,
+			allowed: true,
+			reset_credits: 2,
+			windows: [
+				{
+					id: "rate_limit.primary_window",
+					used_pct: 42,
+					window_minutes: 10_080,
+					resets_at: 1_796_161_756,
+				},
+				{
+					id: "rate_limit.secondary_window",
+					used_pct: 7,
+					window_minutes: 300,
+					resets_at: 1_796_080_000,
+				},
+				{
+					id: "additional_rate_limits.GPT-5.3-Codex-Spark.rate_limit.primary_window",
+					used_pct: 90,
+					window_minutes: 300,
+					resets_at: 1_796_070_000,
+				},
+			],
 		});
 
-		expect(seconds).toBeLessThan(10);
+		expect(seen).toEqual([
+			expect.objectContaining({
+				path: "/backend-api/wham/usage",
+				authorization: `Bearer ${token}`,
+				account: "acct-1",
+			}),
+		]);
+
+		expect(stdout).not.toContain(token);
 	});
 
-	it("falls back to the last limits in the newest rollout that records any, and says so", () => {
+	it("keeps windows in a report shape it has not seen, such as a shared allowance", async () => {
+		const home = host();
+
+		login(home, jwt(3600, "live"));
+
+		const { env } = await openai({
+			"/backend-api/wham/usage": {
+				plan_type: "pro",
+				shared_allowance: {
+					five_hour: {
+						remaining_percent: 70,
+						limit_window_seconds: 18_000,
+						reset_at: 1_796_080_000,
+					},
+					weekly: { remaining_percent: 25, limit_window_seconds: 604_800, reset_at: 1_796_161_756 },
+				},
+				rate_limit_reached_type: { type: "rate_limit_reached" },
+			},
+		});
+		const { stdout } = await usage(home, env);
+
+		expect(JSON.parse(stdout)).toMatchObject({
+			five_hour_pct: 30,
+			seven_day_pct: 75,
+			rate_limit_reached_type: "rate_limit_reached",
+			windows: [
+				expect.objectContaining({ id: "shared_allowance.five_hour", used_pct: 30 }),
+				expect.objectContaining({ id: "shared_allowance.weekly", used_pct: 75 }),
+			],
+		});
+	});
+
+	it("refreshes an expiring login as the Codex CLI does and saves the rotated tokens", async () => {
+		const home = host();
+		const fresh = jwt(3600, "fresh");
+
+		login(home, jwt(60, "expiring"));
+
+		const { seen, env } = await openai({
+			"/oauth/token": { access_token: fresh, refresh_token: "refresh-new", id_token: "id-new" },
+			"/backend-api/wham/usage": {
+				plan_type: "plus",
+				rate_limit: {
+					primary_window: {
+						used_percent: 5,
+						limit_window_seconds: 18_000,
+						reset_at: 1_796_080_000,
+					},
+				},
+			},
+		});
+		const { stdout } = await usage(home, env);
+
+		expect(JSON.parse(stdout)).toMatchObject({ five_hour_pct: 5, source: "live" });
+
+		expect(seen.map((request) => request.path)).toEqual([
+			"/oauth/token",
+			"/backend-api/wham/usage",
+		]);
+
+		expect(JSON.parse(seen[0]?.body ?? "")).toMatchObject({
+			grant_type: "refresh_token",
+			refresh_token: "refresh-old",
+			client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
+		});
+
+		expect(seen[1]?.authorization).toBe(`Bearer ${fresh}`);
+
+		expect(JSON.parse(readFileSync(path.join(home, ".codex", "auth.json"), "utf8"))).toMatchObject({
+			auth_mode: "chatgpt",
+			tokens: {
+				access_token: fresh,
+				refresh_token: "refresh-new",
+				id_token: "id-new",
+				account_id: "acct-1",
+			},
+		});
+
+		expect(stdout).not.toContain(fresh);
+	});
+
+	it("exits 3 and names the limit when one has stopped requests", async () => {
+		const home = host();
+
+		login(home, jwt(3600, "live"));
+
+		const { env } = await openai({
+			"/backend-api/wham/usage": {
+				plan_type: "prolite",
+				rate_limit: {
+					allowed: false,
+					primary_window: {
+						used_percent: 100,
+						limit_window_seconds: 604_800,
+						reset_at: 1_796_161_756,
+					},
+				},
+				rate_limit_reached_type: { type: "rate_limit_reached" },
+			},
+		});
+		const result = await run(process.execPath, [path.join(import.meta.dirname, "codex-usage.ts")], {
+			env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+			encoding: "utf8",
+		}).then(
+			() => ({ code: 0, stdout: "" }),
+			(error: unknown) => error as { code: number; stdout: string },
+		);
+
+		expect(result.code).toBe(3);
+		expect(result.stdout).toContain("weekly window : 100% used");
+		expect(result.stdout).toContain("LIMIT REACHED: rate_limit_reached");
+	});
+
+	it("falls back to the last limits in the newest rollout that records any, and says so", async () => {
 		const home = host();
 		const sessions = path.join(home, ".codex", "sessions", "2026", "11", "20");
 		const now = Date.now() / 1000;
@@ -113,7 +360,9 @@ describe("codex-usage --json", { timeout: 30_000 }, () => {
 			{ rate_limits: { primary: { used_percent: 77, window_minutes: 300 } } },
 		]);
 
-		const { snapshot, warning } = run(home, { CODEX_BIN: path.join(home, "not-installed") });
+		// No auth.json, so there is no live read.
+		const { stdout, stderr } = await usage(home, {});
+		const snapshot: unknown = JSON.parse(stdout);
 
 		expect(snapshot).toMatchObject({
 			five_hour_pct: 95.5,
@@ -122,6 +371,7 @@ describe("codex-usage --json", { timeout: 30_000 }, () => {
 			seven_day_resets_at: 1_795_500_000,
 			plan: "plus",
 			awaiting: false,
+			source: "rollout",
 			credits_balance: 0,
 			has_credits: false,
 			rate_limit_reached_type: null,
@@ -129,6 +379,6 @@ describe("codex-usage --json", { timeout: 30_000 }, () => {
 
 		// The figures are as old as the rollout that holds them, not as new as the newest rollout.
 		expect(snapshot).toHaveProperty("snapshot_age_sec", expect.closeTo(3600, -2));
-		expect(warning).toContain("using rollouts");
+		expect(stderr).toContain("using rollouts");
 	});
 });

@@ -23,7 +23,7 @@ import {
 	parseClaudeUsageJson,
 	parseClaudeUsageText,
 	parseCloudflareNeurons,
-	parseCodexLoginStatus,
+	parseAmpUsage,
 	parseCodexRateLimits,
 	parseGitHubActionsUsage,
 	parseResetTimestamp,
@@ -31,7 +31,9 @@ import {
 	readCloudflareAi,
 	readCodex,
 	readGitHubActions,
+	readLocalLlm,
 	sourceConfigFromEnv,
+	withHealth,
 } from "./quota-sources.ts";
 import type { WatchConfig, WatchDeps, WatchState } from "./quota-watch.ts";
 import {
@@ -157,10 +159,7 @@ describe("quota source parsers", () => {
 		expect(parseResetTimestamp("N/A")).toBeUndefined();
 	});
 
-	it("interprets Codex login status and session rate limits", () => {
-		expect(parseCodexLoginStatus(1, "Not logged in\n", "").signedIn).toBe(false);
-		expect(parseCodexLoginStatus(0, "Logged in using ChatGPT\n", "").signedIn).toBe(true);
-
+	it("interprets Codex rate limits", () => {
 		const report = parseCodexRateLimits(
 			{
 				primary: { used_percent: 42, resets_at: Math.floor(NOW / 1_000) + 3_600 },
@@ -384,25 +383,126 @@ describe("token safety and reader behavior", () => {
 		expect(JSON.stringify(report)).not.toContain(secret);
 	});
 
-	it("reports Codex as signed-out without reading session files", async () => {
-		let readCalled = false;
+	it("reads Codex from its usage reader, keeping every window OpenAI reports", async () => {
+		const nowSec = Math.floor(NOW / 1_000);
+		const calls: string[][] = [];
+		const answer = (stdout: string, code = 0): SourceDeps => ({
+			now: () => NOW,
+			exec: (command, args) => {
+				calls.push([command, ...args]);
+
+				return Promise.resolve({ code, stdout, stderr: "" });
+			},
+			http: () => Promise.resolve({ status: 200, ok: true, text: "" }),
+			readFile: () => "",
+		});
+		const snapshot = {
+			five_hour_pct: null,
+			five_hour_resets_at: null,
+			seven_day_pct: 100,
+			seven_day_resets_at: nowSec + 86_400,
+			plan: "prolite",
+			scraped_at: nowSec,
+			snapshot_age_sec: 0,
+			awaiting: false,
+			rate_limit_reached_type: "rate_limit_reached",
+			source: "live",
+			windows: [
+				{
+					id: "rate_limit.primary_window",
+					used_pct: 100,
+					window_minutes: 10_080,
+					resets_at: nowSec + 86_400,
+				},
+				{
+					id: "shared_allowance.five_hour",
+					used_pct: 30,
+					window_minutes: 300,
+					resets_at: nowSec + 3_600,
+				},
+			],
+		};
+		const report = await readCodex(baseConfig, answer(JSON.stringify(snapshot)));
+
+		expect(calls[0]?.slice(1)).toEqual([baseConfig.codexUsageScript, "--json"]);
+
+		expect(report).toMatchObject({
+			status: "ok",
+			plan: "prolite",
+			observedAtMs: nowSec * 1_000,
+			inactiveLimits: ["codex:5h"],
+		});
+
+		// The weekly window is not repeated under its report path; the new pool gets its own id.
+		expect(report.limits.map(({ id, usedPct }) => [id, usedPct])).toEqual([
+			["codex:7d", 100],
+			["codex:shared-allowance-five-hour:5h", 30],
+		]);
+
+		expect(report.summary).toContain("limit reached");
+
+		const failed = await readCodex(baseConfig, answer("", 1));
+
+		expect(failed.status).toBe("error");
+		expect(failed.limits).toEqual([]);
+	});
+
+	it("reads the Amp credit balance and the local LLM's state without a model call", async () => {
+		expect(
+			parseAmpUsage("**Individual credits:** $6.72 remaining (set up auto-reload)"),
+		).toMatchObject({
+			status: "ok",
+			summary: "individual credits $6.72",
+		});
+
+		expect(parseAmpUsage("Signed in as someone").status).toBe("error");
+
+		const routes: Record<string, unknown> = {
+			"/health": { status: "ok" },
+			"/slots": [
+				{ id: 0, is_processing: true },
+				{ id: 1, is_processing: false },
+			],
+			"/props": { model_path: "C:\\llm\\models\\Qwen-A3B.gguf" },
+		};
+		const asked: string[] = [];
 		const deps: SourceDeps = {
 			now: () => NOW,
-			exec: () => Promise.resolve({ code: 1, stdout: "Not logged in\n", stderr: "" }),
-			http: () => Promise.resolve({ status: 200, ok: true, text: "" }),
-			readFile: () => {
-				readCalled = true;
+			exec: () => Promise.resolve({ code: 0, stdout: "", stderr: "" }),
+			http: (url) => {
+				asked.push(url);
 
-				return "";
+				const body = routes[new URL(url).pathname];
+
+				return Promise.resolve(
+					body === undefined
+						? { status: 404, ok: false, text: "" }
+						: { status: 200, ok: true, text: JSON.stringify(body) },
+				);
 			},
+			readFile: () => "",
 		};
+		const up = await readLocalLlm({ ...baseConfig, localLlmUrl: "http://llm.test:8080" }, deps);
 
-		const report = await readCodex(baseConfig, deps);
+		expect(up).toMatchObject({
+			status: "ok",
+			summary: "up · Qwen-A3B · 1/2 slots busy",
+			limits: [],
+		});
 
-		expect(report.status).toBe("signed-out");
-		expect(report.summary).toBe("signed out");
-		expect(report.limits).toEqual([]);
-		expect(readCalled).toBe(false);
+		expect(asked.every((url) => !url.includes("/v1/"))).toBe(true);
+
+		routes["/health"] = { status: "loading model" };
+
+		expect(await readLocalLlm(baseConfig, deps)).toMatchObject({ status: "error" });
+	});
+
+	it("marks a source stale when its reading is old, and unread sources as errors", () => {
+		const report: ServiceReport = { service: "codex", status: "ok", summary: "7d 1%", limits: [] };
+
+		expect(withHealth({ ...report, observedAtMs: NOW - 60_000 }, NOW).health).toBe("ok");
+		expect(withHealth({ ...report, observedAtMs: NOW - 3_600_000 }, NOW).health).toBe("stale");
+		expect(withHealth({ ...report, status: "signed-out" }, NOW).health).toBe("error");
 	});
 });
 
@@ -707,7 +807,14 @@ printf '{"five_hour_pct":0,"five_hour_resets_at":0,"seven_day_pct":%s,"seven_day
 			"agy",
 			`printf 'Gemini Models\\tWeekly Limit Remaining\\t90%%\\t2026-11-25T21:20:00Z\\n'`,
 		);
-		const codexCmd = writeScript("codex", `echo "Not logged in"; exit 1`);
+		const codexScript = path.join(dir, "codex-usage.mjs");
+
+		writeFileSync(
+			codexScript,
+			`console.log(JSON.stringify({ awaiting: false, plan: "plus", seven_day_pct: 12, five_hour_pct: null, scraped_at: Math.floor(Date.now() / 1000), snapshot_age_sec: 0 }))`,
+		);
+
+		const ampCmd = writeScript("amp", `echo '**Individual credits:** $6.72 remaining'`);
 		const vaultCmd = writeScript("vault", `echo "cf_test_token"`);
 		const injectCmd = writeScript(
 			"cc-link-inject",
@@ -717,6 +824,12 @@ printf '%s | %s\\n' "$*" "$body" >> "${injectLog}"`,
 
 		const server = http.createServer((req, res) => {
 			res.setHeader("Content-Type", "application/json");
+
+			if (req.url === "/llm/health") {
+				res.end(JSON.stringify({ status: "ok" }));
+
+				return;
+			}
 
 			if (req.url === "/graphql") {
 				res.end(
@@ -785,7 +898,9 @@ printf '%s | %s\\n' "$*" "$body" >> "${injectLog}"`,
 			QUOTA_INJECT: injectCmd,
 			QUOTA_CLAUDE_USAGE_CMD: claudeCmd,
 			QUOTA_AGY_CMD: agyCmd,
-			QUOTA_CODEX_CMD: codexCmd,
+			QUOTA_CODEX_USAGE_SCRIPT: codexScript,
+			QUOTA_AMP_CMD: ampCmd,
+			QUOTA_LOCAL_LLM_URL: `http://127.0.0.1:${String(port)}/llm`,
 			QUOTA_VAULT_CMD: vaultCmd,
 			QUOTA_CF_GRAPHQL_URL: `http://127.0.0.1:${String(port)}/graphql`,
 			QUOTA_GITHUB_TOKEN_FILE: tokenFile,
@@ -794,16 +909,29 @@ printf '%s | %s\\n' "$*" "$body" >> "${injectLog}"`,
 		};
 
 		try {
-			// 1. `quota` prints 6 lines, one per service.
+			// 1. `quota` prints one line per source, and with --log appends the same reading as one line.
+			const log = path.join(dir, "logs", "usage.jsonl");
 			const { stdout: statusOut } = await execFileAsync(
 				process.execPath,
-				["--no-warnings", QUOTA_CLI],
+				["--no-warnings", QUOTA_CLI, "--log", log],
 				{ env, encoding: "utf8" },
-			);
+			).catch((error: unknown) => error as { stdout: string });
 
-			expect(statusOut.trim().split("\n")).toHaveLength(6);
+			expect(statusOut.trim().split("\n")).toHaveLength(9);
 			expect(statusOut).toContain("claude          5h idle · 7d 90%");
-			expect(statusOut).toContain("codex           signed out");
+			expect(statusOut).toContain("codex           [plus] 7d 12%");
+			expect(statusOut).toContain("amp             [credits] individual credits $6.72");
+			expect(statusOut).toContain("local-llm       [local] up · load unknown");
+
+			const logged: unknown = JSON.parse(readFileSync(log, "utf8"));
+
+			expect(logged).toMatchObject({
+				at: expect.any(String),
+				services: expect.arrayContaining([
+					expect.objectContaining({ service: "codex", health: "ok", plan: "plus" }),
+					expect.objectContaining({ service: "meta", health: "error" }),
+				]),
+			});
 
 			// 2. First `quota check` at 90% injects exactly once, silent on stdout.
 			const { stdout: check1 } = await execFileAsync(

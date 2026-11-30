@@ -1,19 +1,29 @@
 #!/usr/bin/env node
-// Reads Codex's rate-limit usage as OpenAI reports it. It asks live first, through
-// `codex app-server` (no model call, no tokens spent), and falls back to the newest session rollout
-// under ~/.codex/sessions, where the Codex CLI records the API's `rate_limits` on every turn.
-// Windows are told apart by their length (5 hours or 7 days), not by the primary or secondary slot.
+// Reads Codex's rate-limit usage as OpenAI reports it. It asks live first, with the same read-only
+// request the Codex CLI's `/status` makes (`GET chatgpt.com/backend-api/wham/usage` with the ChatGPT
+// login in ~/.codex/auth.json), so it neither runs Codex nor spends any usage. It falls back to the
+// newest session rollout under ~/.codex/sessions, where the Codex CLI records `rate_limits` on every
+// turn. Windows are told apart by their length (5 hours or 7 days), not by the primary or secondary
+// slot, and `windows` lists every window the report holds, under whatever name OpenAI gives it.
+//
+// When the login's access token is about to expire it refreshes it as the Codex CLI does and saves
+// the rotated tokens back to auth.json. It never prints a token.
 //
 // Prints a summary for a person and exits 3 when a limit has stopped requests, so a caller can
 // back off. With --json it prints the snapshot `snapshot` returns and exits 0.
 //
 // No dependencies outside this package, so Node runs it from the source tree by stripping its types.
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { globSync, readFileSync, statSync } from "node:fs";
+import {
+	globSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 
 import { formatDuration } from "../src/lib/format.ts";
 
@@ -24,6 +34,8 @@ interface Reading {
 	limits: JsonRecord;
 	/** Epoch seconds the limits were true at. */
 	observedAt: number;
+	/** Where the limits came from: OpenAI's usage report, or a Codex session rollout. */
+	source: "live" | "rollout";
 }
 
 const LIVE_DEADLINE_MS = 20_000;
@@ -98,7 +110,238 @@ const rolloutRateLimits = (): Reading | null => {
 		}
 
 		if (Object.keys(limits).length > 0) {
-			return { limits, observedAt: modifiedAt };
+			return { limits, observedAt: modifiedAt, source: "rollout" };
+		}
+	}
+
+	return null;
+};
+
+/** Where the Codex CLI keeps its ChatGPT login, `auth.json`. */
+const codexHome = () => process.env.CODEX_HOME ?? path.join(homedir(), ".codex");
+
+/** The usage endpoint the Codex CLI's `account/rateLimits/read` asks; reading it spends nothing. */
+const USAGE_URL = process.env.CODEX_USAGE_URL ?? "https://chatgpt.com/backend-api/wham/usage";
+
+/**
+ * The Codex CLI's own OAuth client and token endpoint, used only when its login has no record of
+ * them.
+ */
+const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+const ISSUER = "https://auth.openai.com";
+
+/** The Codex CLI refreshes a token this close to expiry, or a login refreshed this long ago. */
+const REFRESH_BEFORE_EXPIRY_SECONDS = 5 * 60;
+const REFRESH_INTERVAL_SECONDS = 8 * 24 * 60 * 60;
+
+/** A refresh lock older than this was left by a process that died holding it. */
+const LOCK_STALE_MS = 120_000;
+
+const sleep = (ms: number) =>
+	new Promise((resolve) => {
+		setTimeout(resolve, ms);
+	});
+
+/** The `exp` claim of a JWT, in epoch seconds. */
+const jwtExpiry = (token: string): number | null => {
+	try {
+		const claims: unknown = JSON.parse(
+			Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"),
+		);
+
+		return numberOrNull(recordOf(claims).exp);
+	} catch {
+		return null;
+	}
+};
+
+const readAuth = (file: string): JsonRecord => recordOf(JSON.parse(readFileSync(file, "utf8")));
+
+const needsRefresh = (auth: JsonRecord): boolean => {
+	const tokens = recordOf(auth.tokens);
+	const expiry = jwtExpiry(String(tokens.access_token ?? ""));
+
+	if (expiry !== null) {
+		return expiry <= nowSeconds() + REFRESH_BEFORE_EXPIRY_SECONDS;
+	}
+
+	const lastRefresh = Date.parse(String(auth.last_refresh ?? "")) / 1000;
+
+	return Number.isFinite(lastRefresh) && lastRefresh < nowSeconds() - REFRESH_INTERVAL_SECONDS;
+};
+
+/**
+ * Refreshes the login the way the Codex CLI does, and saves the new tokens back to `auth.json`,
+ * because the refresh token rotates and the old one stops working. One process refreshes at a time;
+ * a process that waits re-reads the file another refreshed. The login is saved only when it is
+ * still the one this process read, so a login made meanwhile is never overwritten.
+ */
+const refreshAuth = async (file: string, expected: JsonRecord): Promise<JsonRecord> => {
+	const lock = `${file}.usage-lock`;
+	const deadline = Date.now() + 30_000;
+
+	for (;;) {
+		try {
+			mkdirSync(lock);
+
+			break;
+		} catch {
+			let age: number;
+
+			try {
+				age = Date.now() - statSync(lock).mtimeMs;
+			} catch {
+				// The holder removed the lock between the two calls, so try to take it again.
+				continue;
+			}
+
+			if (age > LOCK_STALE_MS) {
+				rmSync(lock, { recursive: true, force: true });
+
+				continue;
+			}
+
+			if (Date.now() > deadline) {
+				throw new Error("another refresh holds the lock");
+			}
+
+			await sleep(500);
+		}
+	}
+
+	try {
+		const current = readAuth(file);
+		const tokens = recordOf(current.tokens);
+
+		if (tokens.access_token !== recordOf(expected.tokens).access_token) {
+			return current;
+		}
+
+		const provenance = recordOf(tokens.oauth_provenance);
+		const issuer = typeof provenance.issuer === "string" ? provenance.issuer : ISSUER;
+		const response = await fetch(
+			process.env.CODEX_REFRESH_TOKEN_URL_OVERRIDE ?? `${issuer.replace(/\/+$/u, "")}/oauth/token`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					client_id: typeof provenance.client_id === "string" ? provenance.client_id : CLIENT_ID,
+					grant_type: "refresh_token",
+					refresh_token: tokens.refresh_token,
+				}),
+				signal: AbortSignal.timeout(LIVE_DEADLINE_MS),
+			},
+		);
+
+		// The body can echo credentials, so only the status is reported.
+		if (!response.ok) {
+			throw new Error(`token refresh answered HTTP ${String(response.status)}`);
+		}
+
+		const fresh = recordOf(await response.json());
+
+		for (const key of ["id_token", "access_token", "refresh_token"]) {
+			if (typeof fresh[key] === "string") {
+				tokens[key] = fresh[key];
+			}
+		}
+
+		current.tokens = tokens;
+		current.last_refresh = new Date().toISOString();
+
+		const temporary = `${file}.usage-${String(process.pid)}`;
+
+		writeFileSync(temporary, `${JSON.stringify(current, null, 2)}\n`, { mode: 0o600 });
+		renameSync(temporary, file);
+
+		return current;
+	} finally {
+		rmSync(lock, { recursive: true, force: true });
+	}
+};
+
+const askUsage = (tokens: JsonRecord) =>
+	fetch(USAGE_URL, {
+		headers: {
+			Authorization: `Bearer ${String(tokens.access_token)}`,
+			"ChatGPT-Account-Id": String(tokens.account_id ?? ""),
+			"User-Agent": "codex-cli",
+			Accept: "application/json",
+		},
+		signal: AbortSignal.timeout(LIVE_DEADLINE_MS),
+	});
+
+/**
+ * OpenAI's own usage report for the Codex login in `auth.json`, the one the Codex CLI's `/status`
+ * and the usage page show. Rollouts only change when Codex is used, so an idle host would otherwise
+ * report figures hours old. Returns null, after saying why, when there is no login or no answer.
+ */
+const usageReport = async (): Promise<JsonRecord | null> => {
+	const file = path.join(codexHome(), "auth.json");
+
+	try {
+		let auth = readAuth(file);
+
+		if (typeof recordOf(auth.tokens).access_token !== "string") {
+			console.error("codex-usage: no ChatGPT login in auth.json");
+
+			return null;
+		}
+
+		if (needsRefresh(auth)) {
+			auth = await refreshAuth(file, auth);
+		}
+
+		let response = await askUsage(recordOf(auth.tokens));
+
+		if (response.status === 401) {
+			auth = await refreshAuth(file, auth);
+			response = await askUsage(recordOf(auth.tokens));
+		}
+
+		if (!response.ok) {
+			console.error(`codex-usage: usage read answered HTTP ${String(response.status)}`);
+
+			return null;
+		}
+
+		return recordOf(await response.json());
+	} catch (error) {
+		console.error(
+			`codex-usage: live read unavailable (${error instanceof Error ? error.message : "error"})`,
+		);
+
+		return null;
+	}
+};
+
+/** A window as the usage report gives it, in the rollout's shape, or null for an unreported one. */
+const rolloutWindow = (value: unknown): JsonRecord | null => {
+	if (!isRecord(value)) {
+		return null;
+	}
+
+	const seconds = numberOrNull(value.limit_window_seconds);
+	const remaining = numberOrNull(value.remaining_percent);
+
+	return {
+		used_percent: numberOrNull(value.used_percent) ?? (remaining === null ? null : 100 - remaining),
+		window_minutes: seconds === null ? numberOrNull(value.window_minutes) : seconds / 60,
+		resets_at: numberOrNull(value.reset_at) ?? numberOrNull(value.resets_at),
+	};
+};
+
+/** An object that reports a window: a used or remaining share and a reset or a length. */
+const isWindow = (value: unknown): value is JsonRecord =>
+	isRecord(value) &&
+	("used_percent" in value || "remaining_percent" in value) &&
+	("reset_at" in value || "resets_at" in value || "limit_window_seconds" in value);
+
+/** The name OpenAI gives the limit an object belongs to, when it gives one. */
+const limitName = (value: JsonRecord): string | null => {
+	for (const key of ["limit_name", "metered_feature", "title", "id", "name"]) {
+		if (typeof value[key] === "string" && value[key] !== "") {
+			return value[key];
 		}
 	}
 
@@ -106,96 +349,78 @@ const rolloutRateLimits = (): Reading | null => {
 };
 
 /**
- * The rate limits OpenAI answers `account/rateLimits/read` with, in the rollout's shape. Rollouts
- * only change when Codex is used, so an idle host would otherwise report figures hours old.
+ * Every window anywhere in the usage report, each with the path that names it, such as
+ * `rate_limit.primary_window` or
+ * `additional_rate_limits.GPT-5.3-Codex-Spark.rate_limit.primary_window`. Searching the whole
+ * report keeps windows OpenAI adds, such as the shared ChatGPT and Codex allowance due in December
+ * 2026, without a change here.
  */
+const allWindows = (report: JsonRecord): JsonRecord[] => {
+	const found: JsonRecord[] = [];
+	const visit = (value: unknown, at: string) => {
+		if (Array.isArray(value)) {
+			value.forEach((item, index) => {
+				visit(item, `${at}.${(isRecord(item) && limitName(item)) || String(index)}`);
+			});
+		} else if (isWindow(value)) {
+			const window = rolloutWindow(value) ?? {};
+
+			found.push({
+				id: at,
+				used_percent: window.used_percent,
+				window_minutes: window.window_minutes,
+				resets_at: window.resets_at,
+			});
+		} else if (isRecord(value)) {
+			for (const [key, item] of Object.entries(value)) {
+				visit(item, at === "" ? key : `${at}.${key}`);
+			}
+		}
+	};
+
+	visit(report, "");
+
+	return found;
+};
+
+/** The usage report in the rollout's shape, plus every window it reports. */
 const liveRateLimits = async (): Promise<JsonRecord | null> => {
-	const requests = [
-		{
-			jsonrpc: "2.0",
-			id: 1,
-			method: "initialize",
-			params: { clientInfo: { name: "codex-usage", version: "1" } },
-		},
-		{ jsonrpc: "2.0", method: "initialized" },
-		{ jsonrpc: "2.0", id: 2, method: "account/rateLimits/read" },
-	];
-	const server = spawn(process.env.CODEX_BIN ?? "codex", ["app-server"], {
-		stdio: ["pipe", "pipe", "ignore"],
-	});
+	const report = await usageReport();
 
-	try {
-		await once(server, "spawn");
-	} catch (error) {
-		console.error(`codex-usage: live read unavailable (${String(error)}); using rollouts`);
-
+	if (report === null) {
 		return null;
 	}
 
-	server.stdin.on("error", () => {
-		// A server that exits before reading the requests leaves no reply, which is reported below.
-	});
+	const limit = recordOf(report.rate_limit);
+	const windows = allWindows(report);
+	const credits = recordOf(report.credits);
+	const reached = report.rate_limit_reached_type;
+	const resets = recordOf(report.rate_limit_reset_credits);
 
-	server.stdin.write(requests.map((request) => `${JSON.stringify(request)}\n`).join(""));
-
-	// The server stays up after it answers, so the wait for its reply ends at a deadline.
-	const replies = createInterface({
-		input: server.stdout,
-		signal: AbortSignal.timeout(LIVE_DEADLINE_MS),
-	});
-
-	try {
-		for await (const line of replies) {
-			let reply: unknown;
-
-			try {
-				reply = JSON.parse(line);
-			} catch {
-				continue;
-			}
-
-			if (!isRecord(reply) || reply.id !== 2) {
-				continue;
-			}
-
-			const limits = recordOf(reply.result).rateLimits;
-
-			if (!isRecord(limits)) {
-				break;
-			}
-
-			const window = (value: unknown) =>
-				isRecord(value)
-					? {
-							used_percent: value.usedPercent,
-							window_minutes: value.windowDurationMins,
-							resets_at: value.resetsAt,
-						}
-					: null;
-			const credits = recordOf(limits.credits);
-
-			return {
-				primary: window(limits.primary),
-				secondary: window(limits.secondary),
-				credits: { balance: credits.balance, has_credits: credits.hasCredits },
-				plan_type: limits.planType,
-				rate_limit_reached_type: limits.rateLimitReachedType,
-			};
-		}
-	} finally {
-		server.kill("SIGKILL");
-		server.stdin.destroy();
-		server.stdout.destroy();
-	}
-
-	return null;
+	return {
+		// Without the main limit, the first two windows reported stand in for it.
+		primary: isRecord(report.rate_limit)
+			? rolloutWindow(limit.primary_window)
+			: (windows[0] ?? null),
+		secondary: isRecord(report.rate_limit)
+			? rolloutWindow(limit.secondary_window)
+			: (windows[1] ?? null),
+		credits: { balance: credits.balance, has_credits: credits.has_credits },
+		plan_type: report.plan_type,
+		rate_limit_reached_type: isRecord(reached)
+			? (reached.type ?? "rate_limit_reached")
+			: (reached ?? null),
+		allowed: typeof limit.allowed === "boolean" ? limit.allowed : null,
+		reset_credits: numberOrNull(resets.available_count),
+		windows,
+	};
 };
 
 const currentRateLimits = async (liveOnly = false): Promise<Reading | null> => {
 	const limits = await liveRateLimits();
 
 	if (limits !== null) {
-		return { limits, observedAt: nowSeconds() };
+		return { limits, observedAt: nowSeconds(), source: "live" };
 	}
 
 	if (liveOnly) {
@@ -224,6 +449,16 @@ const windowsOf = (limits: JsonRecord): { short: JsonRecord; week: JsonRecord } 
 	return windows;
 };
 
+/** Every window the limits hold; a rollout holds only its two slots. */
+const windowList = (limits: JsonRecord): JsonRecord[] =>
+	Array.isArray(limits.windows)
+		? limits.windows.filter(isRecord)
+		: (["primary", "secondary"] as const).flatMap((slot) => {
+				const window = limits[slot];
+
+				return isRecord(window) ? [{ id: slot, ...window }] : [];
+			});
+
 /** A reset in whole epoch seconds. Codex gives 0 for a window with none. */
 const resetOf = (window: JsonRecord): number | null => {
 	const resetsAt = numberOrNull(window.resets_at);
@@ -249,10 +484,12 @@ export const snapshot = async (liveOnly = false): Promise<JsonRecord> => {
 			scraped_at: scrapedAt,
 			snapshot_age_sec: null,
 			awaiting: true,
+			source: null,
+			windows: [],
 		};
 	}
 
-	const { limits, observedAt } = reading;
+	const { limits, observedAt, source } = reading;
 	const { short, week } = windowsOf(limits);
 	const credits = recordOf(limits.credits);
 
@@ -270,6 +507,16 @@ export const snapshot = async (liveOnly = false): Promise<JsonRecord> => {
 		has_credits: credits.has_credits ?? null,
 		// Set only when a limit has stopped requests; at 100% with credits it stays null.
 		rate_limit_reached_type: limits.rate_limit_reached_type ?? null,
+		source,
+		// Every window reported, the two above included, each with its reset in epoch seconds.
+		windows: windowList(limits).map((window) => ({
+			id: window.id,
+			used_pct: numberOrNull(window.used_percent),
+			window_minutes: numberOrNull(window.window_minutes),
+			resets_at: resetOf(window),
+		})),
+		allowed: limits.allowed ?? null,
+		reset_credits: limits.reset_credits ?? null,
 	};
 };
 
@@ -295,9 +542,13 @@ const report = async (): Promise<number> => {
 	const age = String(Math.max(0, Math.trunc(nowSeconds() - observedAt)));
 	const plan = typeof limits.plan_type === "string" ? limits.plan_type : "?";
 
-	console.log(`Codex usage (plan: ${plan}; snapshot ${age}s ago):`);
+	console.log(`Codex usage (plan: ${plan}; ${reading.source} snapshot ${age}s ago):`);
 	console.log(`  5-hour window : ${used(short)}% used   (resets in ${reset(short)})`);
 	console.log(`  weekly window : ${used(week)}% used   (resets in ${reset(week)})`);
+
+	for (const window of windowList(limits)) {
+		console.log(`  ${String(window.id)} : ${used(window)}% used   (resets in ${reset(window)})`);
+	}
 
 	if (typeof limits.rate_limit_reached_type === "string") {
 		console.log(`  ⚠ LIMIT REACHED: ${limits.rate_limit_reached_type}`);
