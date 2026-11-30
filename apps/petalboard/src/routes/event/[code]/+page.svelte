@@ -1648,8 +1648,6 @@
 										value={responses[question.id] ?? ""}
 										eventCode={event.publicCode}
 										limit={question.songsPerUser ?? null}
-										playlistId={question.spotifyPlaylistId}
-										questionId={question.id}
 									/>
 								</div>
 							{/if}
@@ -2019,8 +2017,6 @@
 										value={responses[question.id] ?? ""}
 										eventCode={event.publicCode}
 										limit={question.songsPerUser ?? null}
-										playlistId={question.spotifyPlaylistId}
-										questionId={question.id}
 									/>
 								</div>
 							{/if}

@@ -96,7 +96,6 @@ export const load = async ({ params, locals, cookies }) => {
 					quantity: true,
 					required: true,
 					isPublic: true,
-					spotifyPlaylistId: true,
 					songsPerUser: true,
 					potluckConfig: true,
 					responses: {
@@ -175,7 +174,6 @@ export const load = async ({ params, locals, cookies }) => {
 				quantity: question.quantity,
 				required: question.required,
 				isPublic: question.isPublic,
-				spotifyPlaylistId: question.spotifyPlaylistId,
 				songsPerUser: question.songsPerUser,
 				responseCount: question.responses.length,
 				potluck: question.potluckConfig

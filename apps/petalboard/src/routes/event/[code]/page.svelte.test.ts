@@ -82,7 +82,6 @@ function songsQuestion(): Question {
 		quantity: null,
 		required: false,
 		isPublic: true,
-		spotifyPlaylistId: null,
 		songsPerUser: null,
 		responseCount: guestNames.length,
 		potluck: null,
@@ -103,7 +102,6 @@ const potluckQuestion: Question = {
 	quantity: null,
 	required: false,
 	isPublic: true,
-	spotifyPlaylistId: null,
 	songsPerUser: null,
 	responseCount: 0,
 	potluck: {
