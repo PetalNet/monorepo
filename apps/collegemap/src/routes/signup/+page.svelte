@@ -75,6 +75,10 @@
 						class="form-input"
 					/>
 				</div>
+				<div class="form-group">
+					<label for="code" class="form-label">Invite code</label>
+					<input type="text" id="code" name="code" required autocomplete="off" class="form-input" />
+				</div>
 				<button type="submit" class="auth-submit">Sign Up</button>
 			</form>
 

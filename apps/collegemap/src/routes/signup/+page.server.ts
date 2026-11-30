@@ -1,3 +1,6 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+
+import { SIGNUP_CODE } from "$app/env/private";
 import { fail, redirect } from "@sveltejs/kit";
 
 import { createUser, findUserByName, createSession } from "#lib/server/auth.ts";
@@ -6,6 +9,15 @@ import { formText } from "#lib/server/form.ts";
 import type { Actions, PageServerLoad } from "./$types";
 
 const MIN_PASSWORD_LENGTH = 8;
+
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+// Sign-ups need the invite code from SIGNUP_CODE; with it unset, nobody can sign up.
+function codeMatches(code: string | undefined): boolean {
+	const expected = SIGNUP_CODE.trim();
+
+	return Boolean(expected) && timingSafeEqual(digest(code ?? ""), digest(expected));
+}
 
 export const load: PageServerLoad = ({ locals }) => {
 	if (locals.user) {
@@ -19,6 +31,10 @@ export const actions: Actions = {
 		const firstName = formText(data, "firstName")?.trim();
 		const lastName = formText(data, "lastName")?.trim();
 		const password = formText(data, "password");
+
+		if (!codeMatches(formText(data, "code")?.trim())) {
+			return fail(403, { error: "Sign-up needs a valid invite code", firstName, lastName });
+		}
 
 		if (!firstName || !lastName) {
 			return fail(400, {

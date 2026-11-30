@@ -13,6 +13,8 @@ services:
       - DATABASE_URL=file:/data/local.db
       # Signs session cookies. Generate on the host: openssl rand -base64 48
       - SESSION_SECRET=${SESSION_SECRET:?set SESSION_SECRET to sign session cookies}
+      # Invite code for /signup. Unset closes sign-ups.
+      - SIGNUP_CODE=${SIGNUP_CODE:-}
 
 volumes:
   map-data:
