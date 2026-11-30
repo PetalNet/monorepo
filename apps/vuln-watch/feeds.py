@@ -542,7 +542,9 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
     for (cid, asset_id), group in bindings.items():
         if not any(a['id'] == asset_id for a in assets):
             continue
-        metadata = _advisory(cid, **tracked.get(cid, {}))
+        # Bindings live in osv_tracking. Copying the stored ones into every tracked group
+        # multiplied them on each run, until one advisory row held 2.9 million (2026-11-29).
+        metadata = _advisory(cid, **{k: v for k, v in tracked.get(cid, {}).items() if k != 'osv_bindings'})
         names = {cid, *metadata.get('aliases', [])}
         verdicts = []
         packages = []
