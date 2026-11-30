@@ -74,7 +74,7 @@ const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
  * Splits a markdown document into heading sections. Text before the first heading is its own
  * section.
  */
-function sections(body: string): { heading: string; text: string }[] {
+export function sections(body: string): { heading: string; text: string }[] {
 	const result: { heading: string; text: string }[] = [];
 	const trail: string[] = [];
 	let lines: string[] = [];

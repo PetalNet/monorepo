@@ -493,7 +493,8 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 			const sourcesUsed = new Set(
 				created
 					.flatMap((id) => (tx.state.claims[id]?.links ?? []).map((link) => link.target))
-					.filter((id) => !id.startsWith("c-")),
+					// Memory notes are read in place, not records a run can list.
+					.filter((id) => !id.startsWith("c-") && !id.startsWith("memory/")),
 			);
 			const reused = new Set(input.reused);
 			const now = new Date(tx.now);

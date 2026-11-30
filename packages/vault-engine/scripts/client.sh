@@ -20,8 +20,8 @@ replica=${VAULT_REPLICA:-$HOME/.local/share/vault}
 remote() { "$SCRIPT_DIR/remote.sh" "$VAULT_HOST" env "VAULT_AGENT=${VAULT_AGENT:-$(id -un)}" "$VAULT_REMOTE" "$@"; }
 
 # Each index on the vault host is replaced with one rename, so a plain read is a whole index. There
-# are two: the claim index, rebuilt by every write, and the transcript index, rebuilt only by a
-# transcript ingest. A pull asks when each was built and copies only the ones that changed since the
+# are three: the claim index, rebuilt by every write, the transcript index, rebuilt only by a
+# transcript ingest, and the memory index, rebuilt when the janet-memory checkout moves. A pull asks when each was built and copies only the ones that changed since the
 # last copy (kept in index.built and transcripts.built).
 pull() {
 	local status=0
@@ -42,12 +42,13 @@ pull() {
 	copy index.sqlite index.built || status=$?
 	# A vault host without a transcript index (or too old to have one) leaves the copy as it is.
 	copy transcripts.sqlite transcripts.built --transcripts || true
+	copy memory.sqlite memory.built --memory || true
 	rmdir "$replica/pull.lock" 2>/dev/null || true
 	trap - EXIT
 	return "$status"
 }
 
-# copy <file> <stamp file> [--transcripts]
+# copy <file> <stamp file> [--transcripts | --memory]
 copy() {
 	local file=$1 stamp=$2 tmp built
 	shift 2
@@ -60,7 +61,7 @@ copy() {
 		[ "$built" = "$(cat "$replica/$stamp" 2>/dev/null)" ]; then
 		return 0
 	fi
-	# No transcript index on the vault host yet: nothing to copy.
+	# No transcript or memory index on the vault host yet: nothing to copy.
 	if [ "$#" -gt 0 ] && [ -z "$built" ]; then
 		return 0
 	fi
