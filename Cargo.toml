@@ -2,15 +2,7 @@
 # project, see apps/courier/README.md § Renaming.
 [workspace]
 resolver = "3"
-members = [
-	"apps/box-agent",
-	"apps/control-plane",
-	"apps/dispatcher",
-	"apps/manager",
-	"apps/courier/crates/*",
-	"apps/point/core",
-	"apps/point/server",
-]
+members = ["apps/manager", "apps/courier/crates/*", "apps/point/core", "apps/point/server"]
 # The Flutter bridge keeps its own lockfile and per-ABI output layout.
 exclude = ["apps/point/app/rust"]
 

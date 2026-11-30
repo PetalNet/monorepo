@@ -18,7 +18,6 @@ members = [
     "courier-googlechat",
     "envgen",
     "janet-desk",
-    "janet-dictate",
     "janet-dictation-model",
     "janet-line",
     "janet-phone",
@@ -893,29 +892,6 @@ requires-dist = [
     { name = "pysilero-vad", specifier = ">=3" },
     { name = "sounddevice" },
     { name = "wyoming", specifier = ">=1.8,<2" },
-]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8,<10" }]
-
-[[package]]
-name = "janet-dictate"
-version = "0.1.0"
-source = { editable = "apps/janet-dictate" }
-dependencies = [
-    { name = "janet-turn" },
-    { name = "websockets" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "janet-turn", editable = "packages/janet-turn" },
-    { name = "websockets", specifier = ">=15,<17" },
 ]
 
 [package.metadata.requires-dev]

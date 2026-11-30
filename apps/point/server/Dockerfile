@@ -5,9 +5,6 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 # Cargo loads every workspace member, even when building only Point.
 COPY apps/manager/ apps/manager/
-COPY apps/dispatcher/ apps/dispatcher/
-COPY apps/box-agent/ apps/box-agent/
-COPY apps/control-plane/ apps/control-plane/
 COPY apps/courier/crates/ apps/courier/crates/
 COPY apps/point/core/ apps/point/core/
 COPY apps/point/server/ apps/point/server/

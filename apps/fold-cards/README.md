@@ -1,5 +1,7 @@
 # fold-cards
 
+Amp does not use fold-cards. It is kept for the manager.
+
 The recall index behind Janet's claude-fold mods. It turns finished stretches of Claude Code transcripts into snippet cards, mirrors directories of Markdown notes and documents beside them, and answers a prompt with the few items likely to help, usually none. It needs `python3` with SQLite FTS5. The optional local embedder needs `bin/embed-setup`.
 
 ```sh

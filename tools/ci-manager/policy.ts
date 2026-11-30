@@ -22,9 +22,6 @@ const appCheck = (owner: RegExp): JobRule => ({
 const rules: Record<Exclude<keyof SelectionDecisions, "js" | "python">, JobRule> = {
 	"manager-rust": appCheck(/^apps\/manager(?:\/|$)/u),
 	"courier-rust": appCheck(/^apps\/courier(?:\/|$)/u),
-	"dispatcher-rust": appCheck(/^apps\/dispatcher(?:\/|$)/u),
-	"control-plane-rust": appCheck(/^apps\/control-plane(?:\/|$)/u),
-	"box-agent-rust": appCheck(/^apps\/box-agent(?:\/|$)/u),
 	point: appCheck(/^apps\/point(?:\/|$)/u),
 	"codeql-js": {
 		inputs: [
