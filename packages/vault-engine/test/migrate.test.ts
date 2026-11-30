@@ -1,14 +1,14 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { describe, expect } from "@effect/vitest";
-import { Effect, FileSystem } from "effect";
-import { LoroDoc } from "loro-crdt";
+import { Effect } from "effect";
 
 import { Vault } from "../src/engine.ts";
 import { migrate } from "../src/migrate.ts";
 import type { ManifestEntry } from "../src/migrate.ts";
-import { lint, project } from "../src/project.ts";
+import { parseSource, renderSource } from "../src/notes.ts";
 import { recallPassages, reindex } from "../src/recall.ts";
 import {
 	OTHER,
@@ -130,15 +130,11 @@ describe("migration", () => {
 				heading: "Findings > Detail",
 			});
 
-			const out = yield* tempDir;
+			const note = yield* readText((yield* Vault).repo, `shared/sources/${id}.md`);
 
-			yield* project(out);
-
-			const note = yield* readText(path.join(out, `shared/Sources/research/${id}.md`));
-
+			// The repo is the markdown: each passage is a block Obsidian can link to, in order.
 			expect(note).toContain("## Detail\nMore.\n\n^s3\n");
-			expect(note).toMatch(/\^s1\n[\s\S]*\^s2\n[\s\S]*\^s3\n[\s\S]*## Dependents/);
-			expect((yield* lint(out)).problems).toEqual([]);
+			expect(note).toMatch(/\^s1\n[\s\S]*\^s2\n[\s\S]*\^s3\n$/);
 		}));
 
 	test("excludes out-of-scope and secret-bearing documents by path and stores none of their text", () =>
@@ -470,18 +466,31 @@ describe("migration", () => {
 					);
 				}
 
-				const doc = LoroDoc.fromSnapshot(yield* vault.snapshot("shared"));
+				// A hand commit past the engine's checks, the way a damaged repo would look.
+				const note = path.join(vault.repo, `shared/sources/${old}.md`);
 
-				doc.getMap("sourceStatus").set(old, {
-					status: "replaced",
-					replacedBy: failure === "cycle" ? old : other,
-					reason: "fixture",
-				});
+				yield* writeText(
+					note,
+					renderSource({
+						...parseSource(old, yield* readText(note)),
+						status: "replaced",
+						replacedBy: failure === "cycle" ? old : other,
+						reason: "fixture",
+					}),
+				);
 
-				doc.commit();
-				const fs = yield* FileSystem.FileSystem;
+				execFileSync("git", [
+					"-C",
+					vault.repo,
+					"-c",
+					"user.name=t",
+					"-c",
+					"user.email=t",
+					"commit",
+					"-qam",
+					"fixture",
+				]);
 
-				yield* fs.writeFile(vault.file("shared"), doc.export({ mode: "snapshot" }));
 				const before = yield* vault.history("shared");
 				const report = yield* migrate([document(at)], []);
 

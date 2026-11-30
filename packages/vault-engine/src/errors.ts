@@ -45,7 +45,7 @@ export class CaptureFailed extends Schema.TaggedError<
 	}
 }
 
-/** A tier file that Loro cannot read. */
+/** A note or the vault repo that cannot be read. */
 export class TierUnreadable extends Schema.TaggedError<
 	TierUnreadable,
 	{ readonly brand: unique symbol }
@@ -54,6 +54,6 @@ export class TierUnreadable extends Schema.TaggedError<
 	reason: Schema.String,
 }) {
 	override get message() {
-		return `The ${this.tier} tier file cannot be read: ${this.reason}`;
+		return `The vault ${this.tier} cannot be read: ${this.reason}`;
 	}
 }

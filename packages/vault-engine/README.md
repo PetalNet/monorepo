@@ -1,8 +1,8 @@
 # Vault engine
 
-`@petalnet/vault-engine` is the lab's knowledge store for agents. Loro CRDT documents are the
-source of truth; the Obsidian vault is a generated projection, and the claim index is a read
-replica. [`@petalnet/vault-cite`](../vault-cite) is the evidence layer underneath: it saves the
+`@petalnet/vault-engine` is the lab's knowledge store for agents. Markdown notes in a git repo are
+the source of truth, and the repo opens as an Obsidian vault; the claim index is a read replica
+rebuilt from it. [`@petalnet/vault-cite`](../vault-cite) is the evidence layer underneath: it saves the
 artifacts that claims cite.
 
 ## Model
@@ -19,36 +19,45 @@ artifacts that claims cite.
   claim carries a source type: `PRIMARY`, `DIRECT`, `DERIVED` or `GUESS`. Only a `GUESS` may have
   no source.
 
-Every record is an Effect Schema (`src/schema.ts`). Each sensitivity tier (`shared`, `personal`,
-`agent`) is its own Loro document at `<root>/docs/<tier>.loro`, so one tier's history is never
-inside another tier's file. A `shared` record cannot link into another tier, and a source ID lives
-in one tier only.
+Every record is an Effect Schema (`src/schema.ts`), stored as one note named by its ID in its
+sensitivity tier's folder (`shared`, `personal`, `agent`) of the repo at `<root>/notes`:
 
-Inside a document every map holds plain values keyed by ID. Anything two replicas may write at the
-same time has its own key: a claim's text (`claims`), its retirement (`retired`), its stale flag
-(`stale`), a source's record (`sources`), its status (`sourceStatus`) and each passage
-(`passages`, keyed `<source>#<passage>`). A quoted passage's ID is a hash of its text.
+```text
+<tier>/claims/c-xxxxxxxx.md   frontmatter (topic, heading, source type, status, …); the claim, then its links
+<tier>/sources/src-….md       frontmatter (kind, title, url, captured, status, …); the passages
+<tier>/topics/t-….md          frontmatter (title, hub, headings, shelf life); the summary
+<tier>/runs/run-….md          frontmatter (question, date, topics, answer, …); the summary
+```
+
+A claim's links are lines such as `- supports:: [[src-0123456789abcdef0123#^p1]]`, and every ID a
+record holds is a `[[wikilink]]`; titles are `aliases`, so Obsidian finds a note by name. Each
+passage opens with a `%% passage {"id":…,"length":…} %%` comment and ends with its block ID, so its
+text is taken by length and can never be read as structure. Frontmatter values are JSON, which YAML
+reads too. Parsing a note gives back exactly the record it was written from, and a note with
+anything else in it is refused. A `shared` record cannot link into another tier, and a source ID
+lives in one tier only.
 
 ## Write path
 
-`Vault.transact(tier, message, body)` runs one write under the vault's write lock (one lock for all tiers, since a write checks the others). The body gets a `Tx`
-whose methods are the only operations there are: add, replace or retract a claim; put a source,
-topic or run; add a passage; retire a source; flag dependents. The Loro document stays inside the
-service. Each operation checks its record strictly against its schema before writing it. A source
-is checked whole, with all its passages, before any part is written, and a passage never changes
-once written.
+`Vault.transact(tier, message, body)` runs one write under the vault's write lock (one lock for all
+tiers, since a write checks the others). The body gets a `Tx` whose methods are the only operations
+there are: add, replace or retract a claim; put a source, topic or run; add a passage; retire a
+source; flag dependents. Each operation checks its record strictly against its schema before
+staging it. A source is checked whole, with all its passages, before any part is staged, and a
+passage never changes once written.
 
-At commit, everything the write added to the op log, commit message included, passes the secret
-scan (`src/secrets.ts`, following the gitleaks rules); a hit refuses the whole write and names only
-the rule. The commit also confirms that every claim that existed is still there with the same core,
-that a retired claim stays exactly as it was retired, and that every ID a record in the tier holds
-(links, replacements, citations, hubs, run lists) names a record in that tier or in `shared`. The snapshot is written to a temporary file, synced, and renamed
-over the tier file only if that file still holds the bytes the write started from. The replaced
-version stays beside it as `<tier>.loro.prev`.
+At commit, every note the write changes, and the commit message, pass the secret scan
+(`src/secrets.ts`, following the gitleaks rules): a note once committed stays in history, so a hit
+refuses the whole write and names only the rule. The commit also confirms that every claim that
+existed is still there with the same core, that a retired claim stays exactly as it was retired,
+and that every ID a record in the tier holds (links, replacements, citations, hubs, run lists) names
+a record in that tier or in `shared`. The notes are then committed, only if HEAD is still the commit
+the write started from and the working tree holds nothing uncommitted; a write that changes nothing
+makes no commit. When the repo has an `origin`, a write pulls first and pushes after.
 
-Each agent on each host writes as its own Loro peer, and each write is one change with a timestamp
-and a message. `vault history <tier>` prints that log; `vault at <tier> <time>` prints the tier as
-it stood then.
+Each write is one commit, authored `agent@host`, dated at the write (never earlier than its parent)
+and carrying the write's message. `vault history <tier>` prints the commits that touched the tier;
+`vault at <tier> <time>` prints the tier as it stood at the last commit dated at or before then.
 
 Replacing or retracting a source flags every active claim that cites it, in every tier, and a claim
 written later against a retired source is flagged when it is written. `vault reconcile` finishes a
@@ -56,9 +65,9 @@ retirement that was interrupted between tiers.
 
 ## Read path
 
-`vault reindex` rebuilds `<root>/index.sqlite` and swaps it in with one rename. Each claim is
-indexed with its topic title and heading as retrieval context, and stored with its sources and
-their freshness. A source is `fresh` until it is older than its shelf life. Explicit source and topic
+`vault reindex` rebuilds `<root>/index.sqlite` from the notes and swaps it in with one rename. Each
+claim is indexed with its topic title and heading as retrieval context, and stored with its sources
+and their freshness. A source is `fresh` until it is older than its shelf life. Explicit source and topic
 `shelfLifeDays` values take precedence, in that order. Otherwise a topic may be classified as
 `rapidly-changing` (30 days), `evolving` (90 days), or `stable` (365 days). An unclassified topic
 uses the existing 365-day default. These are conservative policy starting points, not evidence of
@@ -74,35 +83,8 @@ check of a source restarts its freshness clock for that topic; a changed check m
 stale until it is checked unchanged or replaced. Source retirement and claim replacement remain
 explicit operations. `research_check` and recall expose the policy basis, correction and source
 check so callers can distinguish observations from defaults. Standalone passages have no topic
-context and use source overrides or the unclassified default. After upgrading, rebuild old indexes with `vault reindex`. `replaced` and `retracted` override age. Recall reads only this file,
-as does any other reader such as a per-prompt recall hook.
-
-`vault project [dir]` regenerates the Obsidian vault:
-
-```text
-Index.md
-<tier>/Topics/<title>.md          claims as list items under headings
-<tier>/Sources/<kind>/<id>.md     passages, then a generated Dependents list
-<tier>/Runs/<run-id>.md           the run tree root; links and embeds, never restates
-<tier>/Claims/<claim-id>.md       a claim that three or more other topics link to
-```
-
-A claim line looks like this:
-
-```markdown
-- Proposition indexing beats passage indexing. [supports:: [[src-0123456789abcdef0123#^p1|Dense X Retrieval]]] [basis:: PRIMARY] [verdict:: supported] ^c-7f3k2abc
-```
-
-Agent-supplied text is written literally: brackets, `::`, `<` and `%%` are escaped. A copied
-passage stays markdown with `<` and `%%` escaped outside code, and a fence it leaves open is closed
-after it.
-
-The projection owns `Index.md`, `.vault-projection.json` and one folder per tier. It writes the new
-tree into a fresh folder it creates, then renames each owned entry into place, so a write or
-removal never follows a link out of the folder, and everything else there (`.obsidian/`, your own
-notes) is left alone. Notes are read-only; a hand edit is reported and replaced on the next run.
-`vault lint [dir]` checks from the files that every claim ID appears exactly once, that every
-passage is a visible block, and that every generated link resolves to a note and block.
+context and use source overrides or the unclassified default. After upgrading, rebuild old indexes with `vault reindex`. `replaced` and `retracted` override age. Recall reads only this file and
+the transcript index (below), as does any other reader such as a per-prompt recall hook.
 
 ## Agent surface
 
@@ -120,9 +102,10 @@ runs the same operations, decoding its flags with each operation's input schema.
 | `source add\|replace\|retract`                                              | Capture a source through vault-cite; replace or retract one, flagging its claims.  |
 | `claim retract <id> --reason R`                                             | Retract a claim. Its ID stays.                                                     |
 | `reconcile`                                                                 | Flag claims whose sources were retired.                                            |
-| `project [dir]`, `lint [dir]`, `reindex`                                    | Regenerate and check the read side.                                                |
-| `history <tier>`, `at <tier> <time>`, `status`                              | The op log, time travel and counts.                                                |
-| `index`, `snapshot <tier>`                                                  | The claim index, or a tier's Loro snapshot, on stdout.                             |
+| `reindex [--transcripts]`                                                   | Rebuild the claim index, or the transcript index from the transcript store.        |
+| `history <tier>`, `at <tier> <time>`, `status`                              | The commit log, time travel and counts.                                            |
+| `index [--transcripts]`, `index-built [--transcripts]`                      | An index on stdout, for a read replica; when it was built.                         |
+| `import-loro <docs-dir>`, `verify-import <docs-dir> <old-root> <queries>`   | Move a Loro vault into an empty one, then check records, history and recall.       |
 | `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations. |
 | `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.       |
 | `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code transcripts into a scanned manifest, on the host that holds them. |
@@ -135,14 +118,14 @@ Run `pnpm --filter @petalnet/vault-engine vault <command>`, or `node src/cli.ts`
 - `VAULT_AGENT`: the writing agent's name.
 - `VAULT_CITE`: the vault-cite CLI as a command line, for example
   `node /checkout/packages/vault-cite/src/cli.ts`, or the same behind `ssh`.
-- `VAULT_PROJECTION`: an Obsidian folder kept current after each write.
 
 ## Hosts
 
 One host holds the vault and runs every write. `scripts/vault.sh` is the CLI with that host's
 settings, and `vault.sh serve` is the MCP server agents on that host connect to. Other hosts use
 `scripts/client.sh`, which runs each command there over ssh and, after a command that writes,
-copies the claim index back, so local readers never need the network. `client.sh tunnel` forwards
+copies the claim and transcript indexes back when they changed, so local readers never need the
+network. `client.sh tunnel` forwards
 the MCP port and keeps the index copy fresh while it runs. `vault serve` has no credentials: it
 binds loopback, serves only a loopback `Host` and refuses any request carrying an `Origin` (so a web
 page cannot reach it by DNS rebinding), and every write over MCP is attributed to the server's
@@ -218,11 +201,15 @@ parent is no longer read would emit that history again under new names. A day th
 UTC is left for a later run. The manifest is written mode 600. Collection runs where the
 transcripts are, so only filtered text leaves that host.
 
-`vault transcripts ingest` writes the manifest into the `personal` tier (or `agent`; never
-`shared`), a few megabytes per transaction. A source already in the vault is skipped and passages
-are never rewritten, so a rerun adds nothing; a present source whose passages differ is listed as
-`changed`. Transcript sources are left out of the Obsidian projection; recall reads them from the
-index.
+`vault transcripts ingest` writes the manifest into the transcript store for the `personal` tier
+(or `agent`; never `shared`): one note per source in `<root>/transcripts/<tier>/`, in the same
+format as a source note, outside the repo. Transcripts are large and written once, so they are
+never committed, and they have their own index, `<root>/transcripts.sqlite`, which an ingest adds
+to and `vault reindex --transcripts` rebuilds; rebuilding the claim index after a write never
+touches them. Each source is checked against its schema and secret-scanned whole before its note is
+written. A source already in the vault is skipped and passages are never rewritten, so a rerun adds
+nothing; a present source whose passages differ is listed as `changed`. A claim cannot cite a
+transcript; quote what it showed in a `direct` source instead.
 
 ## Outbound secret scanning
 
@@ -269,3 +256,14 @@ package does not schedule collection or configure remote transport.
 `recall` and `research_check` append what they returned to `<root>/log/recall.jsonl`. With the op
 log, which records the claims an agent went on to cite, this is the label source for a later
 reranker.
+
+## Moving off Loro
+
+Until 2026-11, each tier was a Loro CRDT document (`<root>/docs/<tier>.loro`). `vault import-loro
+<docs-dir>` reads those files, never changing them, into an empty vault: every Loro change becomes
+one commit with its author, time and message, and transcript sources go to the transcript store.
+`vault verify-import <docs-dir> <old-root> <queries>` then compares the vault with the Loro files
+record by record, checks counts and that every change is accounted for, and runs each query line
+against the old index and the new ones, which must match the same claims and passages. The engine
+refuses a root that still holds `.loro` files and no notes. Both commands, and `loro-crdt`, go once
+the old files are retired.

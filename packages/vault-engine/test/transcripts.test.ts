@@ -4,9 +4,15 @@ import path from "node:path";
 import { describe, expect } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 
-import { recallPassages, reindex } from "../src/recall.ts";
-import { TranscriptSource, collectTranscripts, ingestTranscripts } from "../src/transcripts.ts";
-import { readText, tempDir, test, writeText } from "./tools.ts";
+import { Vault } from "../src/engine.ts";
+import { recallPassages, reindex, transcriptIndexPath } from "../src/recall.ts";
+import {
+	TranscriptSource,
+	collectTranscripts,
+	ingestTranscripts,
+	reindexTranscripts,
+} from "../src/transcripts.ts";
+import { readText, remove, state, tempDir, test, writeText } from "./tools.ts";
 
 // Built at run time, so this file holds no token shape a scanner would flag.
 const TOKEN = ["ghp", "_", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"].join("");
@@ -220,6 +226,12 @@ describe("transcripts", () => {
 			expect(first).toMatchObject({ sources: 2, present: 0, refused: [] });
 			expect(again).toMatchObject({ sources: 0, passages: 0, present: 2, changed: [] });
 
+			// Notes an ingest wrote but did not get to index (it died, or the disk filled) are
+			// indexed by the next run.
+			yield* remove(transcriptIndexPath((yield* Vault).root));
+			yield* ingestTranscripts(sources);
+			expect(yield* recallPassages("synapse_auto_compressor")).toHaveLength(1);
+
 			// A source whose passages differ from the vault's is named, never rewritten.
 			const grown = sources.map((source, index) =>
 				index === 0 ? { ...source, passages: { ...source.passages, t9: "later text" } } : source,
@@ -230,12 +242,20 @@ describe("transcripts", () => {
 				changed: [sources[0]?.id],
 			});
 
+			// Transcripts never enter the repo; they live in the transcript store and its own index,
+			// which rebuilding the claim index leaves alone.
+			expect((yield* state("personal")).sources).toEqual({});
+			expect(yield* (yield* Vault).history("personal")).toEqual([]);
+
 			yield* reindex;
 
 			const [hit] = yield* recallPassages("synapse_auto_compressor");
 
 			expect(hit).toMatchObject({ tier: "personal", kind: "transcript" });
 			expect(hit?.text).toContain("synapse_auto_compressor finished");
+
+			expect(yield* reindexTranscripts).toEqual({ sources: 2, passages: first.passages });
+			expect((yield* recallPassages("synapse_auto_compressor"))[0]).toEqual(hit);
 		}));
 
 	test("splits a long day into parts and never cuts a passage past its size", () =>

@@ -4,7 +4,6 @@ import path from "node:path";
 import { describe, expect } from "@effect/vitest";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
-import { LoroDoc } from "loro-crdt";
 
 import { Vault } from "../src/engine.ts";
 import { SecretFound, WriteRejected } from "../src/errors.ts";
@@ -17,6 +16,7 @@ import {
 	claimInput,
 	exists,
 	seed,
+	readText,
 	remove,
 	seeded,
 	state,
@@ -30,7 +30,7 @@ import {
 const token = `ghp_${"a1B2".repeat(9)}`;
 
 describe("documents", () => {
-	test("stores claims and sources as plain values keyed by their ID, one document per tier", () =>
+	test("stores each record as a note named by its ID, in its tier's folder of the repo", () =>
 		Effect.gen(function* () {
 			const vault = yield* Vault;
 			const claim = yield* write("shared", (tx) =>
@@ -38,13 +38,17 @@ describe("documents", () => {
 					Effect.andThen(tx.addClaim(claimInput("Claims retrieve better than passages."))),
 				),
 			);
-			const doc = LoroDoc.fromSnapshot(yield* vault.snapshot("shared"));
+			const note = yield* readText(vault.repo, "shared", "claims", `${claim.id}.md`);
 
-			// A plain value comes back as a JS object; a nested Loro container would come back as a container.
-			expect(doc.getMap("claims").get(claim.id)).toMatchObject({ id: claim.id, text: claim.text });
-			expect(doc.getMap("sources").get(SOURCE)).toMatchObject({ id: SOURCE });
-			expect(yield* exists(vault.file("shared"))).toBe(true);
-			expect(yield* exists(vault.file("personal"))).toBe(false);
+			expect(note).toContain(`topic: "[[${TOPIC}]]"`);
+			expect(note).toContain(`\n---\n${claim.text}\n\n- supports:: [[${SOURCE}#^p1]]\n`);
+			expect(yield* exists(vault.repo, "shared", "sources", `${SOURCE}.md`)).toBe(true);
+			expect(yield* exists(vault.repo, "personal")).toBe(false);
+
+			// What a fresh engine reads back from the notes is what was written.
+			expect((yield* (yield* vaultAt(vault.root)).view).tiers.shared).toEqual(
+				yield* state("shared"),
+			);
 		}));
 
 	test("records each agent as its own peer, with time and message, and can travel back", () =>
@@ -65,7 +69,7 @@ describe("documents", () => {
 				["scout@test-host", `add claim in ${TOPIC}`],
 			]);
 
-			expect(new Set(history.map((change) => change.peer)).size).toBe(2);
+			expect(new Set(history.map((change) => change.commit)).size).toBe(2);
 			expect(history[1]?.timestamp).toBe(Date.parse("2026-11-18T12:00:00.000Z") / 1000);
 			expect((yield* vault.at("shared", new Date("2026-11-17T23:00:00.000Z"))).claims).toEqual({});
 
@@ -458,7 +462,7 @@ describe("tiers and locks", () => {
 				write("shared", (tx) =>
 					Effect.gen(function* () {
 						yield* tx.addClaim(claimInput("From the writer that lost its lock."));
-						yield* remove(path.join(path.dirname(vault.file("shared")), "vault.lock"));
+						yield* remove(path.join(vault.root, "vault.lock"));
 
 						yield* addClaim("shared", claimInput("From the writer that took over.")).pipe(
 							Effect.provideService(Vault, other),

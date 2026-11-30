@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
@@ -5,13 +6,12 @@ import { it } from "@effect/vitest";
 import { Effect, FileSystem, Layer } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { TestClock } from "effect/testing";
-import { LoroDoc } from "loro-crdt";
 
 import { Vault } from "../src/engine.ts";
 import type { NewClaim, Tx, VaultShape } from "../src/engine.ts";
 import { Cite } from "../src/research.ts";
 import type { Tier } from "../src/schema.ts";
-import { TierFiles } from "../src/store.ts";
+import { Repo } from "../src/store.ts";
 
 const files = <A>(use: (fs: FileSystem.FileSystem) => Effect.Effect<A, PlatformError>) =>
 	Effect.flatMap(FileSystem.FileSystem, use).pipe(Effect.orDie);
@@ -32,7 +32,7 @@ export const vaultAt = (root?: string, agent = "janet") =>
 		const dir = root ?? (yield* tempDir);
 
 		return yield* Vault.make({ root: dir, agent, host: "test-host" }).pipe(
-			Effect.provide(TierFiles.layer(dir, "test-host")),
+			Effect.provide(Repo.layer(dir, "test-host")),
 		);
 	});
 
@@ -74,17 +74,18 @@ export const write = <A, E, R>(
 export const state = (tier: Tier) =>
 	Effect.flatMap(Vault, (vault) => Effect.map(vault.view, (view) => view.tiers[tier]));
 
-/**
- * Everything a tier's document holds, history included, as searchable text. A snapshot is
- * compressed, so searching its bytes proves nothing.
- */
+/** Everything the repo holds for a tier, history and commit messages included, as text. */
 export const stored = (tier: Tier, vault?: VaultShape) =>
-	Effect.map(
-		vault === undefined
-			? Effect.flatMap(Vault, (provided) => provided.snapshot(tier))
-			: vault.snapshot(tier),
-		(bytes) => JSON.stringify(LoroDoc.fromSnapshot(bytes).exportJsonUpdates()),
-	);
+	Effect.map(vault === undefined ? Vault : Effect.succeed(vault), (found) => {
+		try {
+			return execFileSync("git", ["-C", found.repo, "log", "-p", "--format=%B", "--", `${tier}/`], {
+				encoding: "utf8",
+				maxBuffer: 1 << 30,
+			});
+		} catch {
+			return "";
+		}
+	});
 
 export const SOURCE = "src-0123456789abcdef0123";
 export const OTHER = "src-aaaaaaaaaaaaaaaaaaaa";
