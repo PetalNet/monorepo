@@ -213,7 +213,9 @@ directory or the line drops the line. Either way the result of a dropped tool ca
 denied Read's result need not name the denied subject, and a refused `vault get`'s result is the
 secret. `--deny` is required, and collection exits 2 when the scanner is unavailable. A message
 copied into a later file (forks and resumed sessions copy their parent's) is kept only in the
-oldest file. A day that has not ended in UTC is left for a later run. Collection runs where the
+oldest file, so always collect the same roots: a source is named by its file, and a fork whose
+parent is no longer read would emit that history again under new names. A day that has not ended in
+UTC is left for a later run. The manifest is written mode 600. Collection runs where the
 transcripts are, so only filtered text leaves that host.
 
 `vault transcripts ingest` writes the manifest into the `personal` tier (or `agent`; never

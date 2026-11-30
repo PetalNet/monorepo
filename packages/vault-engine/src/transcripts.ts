@@ -298,7 +298,8 @@ export const collectTranscripts = (
 		};
 
 		const seen = new Set<string>();
-		const sink = createWriteStream(out);
+		// Private-tier text: readable by its owner only, here and wherever it is copied.
+		const sink = createWriteStream(out, { mode: 0o600 });
 
 		const emit = async (source: NewSource) => {
 			if (!sink.write(`${JSON.stringify(source)}\n`)) {
