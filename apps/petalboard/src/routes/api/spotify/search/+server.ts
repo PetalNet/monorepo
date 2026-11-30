@@ -1,24 +1,36 @@
 import { error } from "@sveltejs/kit";
 
 import { prisma } from "#lib/server/prisma.ts";
+import { clientIp, SPOTIFY_SEARCH_LIMIT, take } from "#lib/server/rateLimit.ts";
 import { searchTracks, refreshAccessToken } from "#lib/server/spotify.ts";
 
 import type { RequestHandler } from "./$types";
 
-export const GET: RequestHandler = async ({ url, locals }) => {
-	const query = url.searchParams.get("q");
+export const GET: RequestHandler = async ({ url, locals, request, getClientAddress }) => {
+	const query = url.searchParams.get("q")?.trim();
 	const eventCode = url.searchParams.get("eventCode");
 
-	if (!query) {
-		throw error(400, "Missing query parameter");
+	if (!query || query.length > 100) {
+		throw error(400, "Missing or overlong query parameter");
 	}
 
 	let userId: string;
 
-	// If eventCode is provided, use the event host's Spotify token (for guest RSVP)
+	// Guests answering an event's song question search with the host's Spotify token. That is all the
+	// token does for anyone but the host, so only events with a song question lend it, rate-limited.
 	if (eventCode) {
-		const event = await prisma.event.findUnique({
-			where: { publicCode: eventCode },
+		if (
+			!take(
+				`spotify-search:${clientIp(request, getClientAddress)}`,
+				SPOTIFY_SEARCH_LIMIT.limit,
+				SPOTIFY_SEARCH_LIMIT.windowMs,
+			)
+		) {
+			throw error(429, "Too many searches. Try again in a few minutes.");
+		}
+
+		const event = await prisma.event.findFirst({
+			where: { publicCode: eventCode, questions: { some: { type: "spotify_playlist" } } },
 			select: { userId: true },
 		});
 

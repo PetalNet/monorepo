@@ -7,25 +7,15 @@
 		required?: boolean;
 		eventCode?: string; // Optional: for guest RSVP, uses host's token
 		limit?: number | null;
-		playlistId?: string | null; // Spotify playlist ID for removing tracks
-		questionId?: string; // Question ID for tracking
 	}
 
-	let {
-		value = "",
-		name,
-		required = false,
-		eventCode,
-		limit = null,
-		playlistId = null,
-		questionId,
-	}: Props = $props();
+	let { value = "", name, required = false, eventCode, limit = null }: Props = $props();
 
 	let searchQuery = $state("");
 	let searchResults = $state<SpotifyTrack[]>([]);
 	let isSearching = $state(false);
+	let searchError = $state<string | null>(null);
 	let selectedTracks = $state<SpotifyTrack[]>([]);
-	let initialTracks = $state<Set<string>>(new Set()); // Track IDs that were there initially
 	let searchTimeout: ReturnType<typeof setTimeout> | null = null;
 	let showResults = $state(false);
 	let lastValue = $state<string | null>(null);
@@ -37,7 +27,6 @@
 	function parseValue(raw: string | null | undefined) {
 		if (!raw) {
 			selectedTracks = [];
-			initialTracks = new Set();
 
 			return;
 		}
@@ -47,11 +36,8 @@
 
 			if (Array.isArray(parsed)) {
 				selectedTracks = parsed;
-				// Store initial track IDs
-				initialTracks = new Set(parsed.map((t: SpotifyTrack) => t.id));
 			} else if (parsed && typeof parsed === "object") {
 				selectedTracks = [parsed as SpotifyTrack];
-				initialTracks = new Set([parsed.id]);
 			}
 		} catch (error) {
 			console.warn("Failed to parse Spotify selection", error);
@@ -76,6 +62,7 @@
 		}
 
 		isSearching = true;
+		searchError = null;
 		showResults = true;
 
 		try {
@@ -91,6 +78,9 @@
 				searchResults = data.tracks.items;
 			} else {
 				searchResults = [];
+
+				searchError =
+					response.status === 429 ? "Too many searches. Try again in a few minutes." : null;
 			}
 		} catch (error) {
 			console.error("Search error:", error);
@@ -124,36 +114,9 @@
 		searchResults = [];
 	}
 
+	// The playlist is rebuilt from the saved RSVPs, so dropping a track only changes this answer.
 	function removeTrack(trackId: string) {
-		const track = selectedTracks.find((t) => t.id === trackId);
-
 		selectedTracks = selectedTracks.filter((track) => track.id !== trackId);
-
-		// Only remove from Spotify if it was added in this session (not there initially)
-		if (playlistId && track?.uri && questionId && !initialTracks.has(trackId)) {
-			removeTrackFromSpotify(track.uri);
-		}
-	}
-
-	async function removeTrackFromSpotify(trackUri: string) {
-		try {
-			const response = await fetch("/api/spotify/remove", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					playlistId,
-					trackUri,
-					questionId,
-					eventCode,
-				}),
-			});
-
-			if (!response.ok) {
-				console.error("Failed to remove track from Spotify playlist");
-			}
-		} catch (error) {
-			console.error("Error removing track from Spotify:", error);
-		}
 	}
 
 	function handleInputChange(event: Event) {
@@ -213,6 +176,7 @@
 			<input
 				type="text"
 				class="input-field"
+				maxlength="100"
 				placeholder={limit
 					? `Search for a song... (${selectedTracks.length}/${limit})`
 					: "Search for a song..."}
@@ -291,7 +255,7 @@
 				<div
 					class="absolute z-20 mt-2 w-full rounded-xl bg-white p-4 text-center text-gray-500 shadow-2xl"
 				>
-					No songs found
+					{searchError ?? "No songs found"}
 				</div>
 			{/if}
 		</div>
