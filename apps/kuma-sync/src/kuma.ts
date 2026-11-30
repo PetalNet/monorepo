@@ -38,6 +38,7 @@ export class Kuma {
 	static connect(base: string, timeoutMs = 20_000): Promise<Kuma> {
 		const ws = new WebSocket(`${base.replace(/^http/, "ws")}/socket.io/?EIO=4&transport=websocket`);
 		const kuma = new Kuma(ws);
+
 		return new Promise((resolve, reject) => {
 			const seen = new Set<string>();
 			const fail = (error: Error) => {
@@ -45,6 +46,7 @@ export class Kuma {
 				ws.close();
 				reject(error);
 			};
+
 			const timer = setTimeout(() => {
 				fail(
 					new Error(
@@ -52,19 +54,25 @@ export class Kuma {
 					),
 				);
 			}, timeoutMs);
+
 			ws.addEventListener("error", () => {
 				fail(new Error(`cannot reach Kuma at ${base}`));
 			});
+
 			ws.addEventListener("close", () => {
 				kuma.#closed = new Error("Kuma closed the connection");
+
 				for (const ack of kuma.#acks.values()) {
 					ack.reject(kuma.#closed);
 				}
+
 				kuma.#acks.clear();
 				fail(kuma.#closed);
 			});
+
 			ws.addEventListener("message", ({ data }) => {
 				const text = String(data);
+
 				if (text.startsWith("0")) {
 					ws.send("40");
 				} else if (text === "2") {
@@ -73,21 +81,28 @@ export class Kuma {
 					fail(new Error(`Kuma refused the Socket.IO connection: ${text.slice(2)}`));
 				} else if (text.startsWith("43")) {
 					const [, id, body] = /^43(\d+)(.*)$/s.exec(text) ?? [];
+
 					kuma.#acks.get(Number(id))?.resolve(JSON.parse(body ?? "[]") as unknown[]);
 					kuma.#acks.delete(Number(id));
 				} else if (text.startsWith("42")) {
 					const [event, payload] = JSON.parse(text.slice(2)) as [string, unknown];
+
 					if (event === "loginRequired") {
 						fail(new Error("Kuma asks for a login; kuma-sync expects disableAuth"));
+
 						return;
 					}
+
 					if (event === "monitorList") {
 						kuma.monitors = payload as Kuma["monitors"];
 					}
+
 					if (event === "dockerHostList") {
 						kuma.dockerHosts = payload as DockerHost[];
 					}
+
 					seen.add(event);
+
 					if (NEEDED.every((e) => seen.has(e))) {
 						clearTimeout(timer);
 						resolve(kuma);
@@ -101,18 +116,23 @@ export class Kuma {
 		if (this.#closed) {
 			throw this.#closed;
 		}
+
 		const id = this.#next++;
 		const reply = new Promise<unknown[]>((resolve, reject) => {
 			this.#acks.set(id, { resolve, reject });
+
 			setTimeout(() => {
 				reject(new Error(`Kuma did not answer ${event}`));
 			}, 30_000).unref();
 		});
+
 		this.#ws.send(`42${String(id)}${JSON.stringify([event, ...args])}`);
 		const [ack] = (await reply) as [Ack];
+
 		if (!ack.ok) {
 			throw new Error(`Kuma ${event} failed: ${ack.msg ?? "no reason given"}`);
 		}
+
 		return ack;
 	}
 

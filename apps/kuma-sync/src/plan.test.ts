@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-	backend,
-	description,
+	created,
 	edited,
 	parseSnapshot,
 	plan,
@@ -116,7 +115,14 @@ describe("plan", () => {
 				service: "board",
 			},
 		];
-		expect(backend("x.example.dev", sneaky, services)).toBe("http://127.0.0.1:4173");
+
+		const x = plan(
+			{ ...snapshot, apps: [proxy("x", "X", "https://x.example.dev")], routers: sneaky },
+			[],
+			config,
+		);
+
+		expect(x.desired[0]?.target).toEqual({ type: "docker", docker_container: "board-app" });
 	});
 
 	it("finds a host listed second in a router rule and keeps a remote backend's address", () => {
@@ -137,6 +143,7 @@ describe("plan", () => {
 			["gone.example.dev", "no Traefik route"],
 			["local.example.dev", "listens on 127.0.0.1:7682 only, which Kuma's container can't reach"],
 		]);
+
 		expect(p.desired.map((d) => d.host)).toEqual([
 			"board.example.dev",
 			"cloud.example.dev",
@@ -148,19 +155,24 @@ describe("plan", () => {
 
 describe("reconcile", () => {
 	const first = plan(snapshot, [], config);
-	const as = (id: number, host: string, over: Partial<KumaMonitor> = {}): KumaMonitor => {
-		const d = first.desired.find((x) => x.host === host)!;
-		return {
-			id,
-			name: d.name,
-			type: d.target.type,
-			description: description(d),
-			url: d.target.type === "http" ? d.target.url : "https://",
-			docker_container: d.target.type === "docker" ? d.target.docker_container : "",
-			active: true,
-			...over,
-		};
+	const wanted = (host: string) => {
+		const d = first.desired.find((x) => x.host === host);
+
+		if (!d) {
+			throw new Error(`no desired monitor for ${host}`);
+		}
+
+		return d;
 	};
+
+	// A monitor as kuma-sync created it, the way Kuma's monitorList returns it.
+	const as = (id: number, host: string, over: Partial<KumaMonitor> = {}): KumaMonitor => ({
+		...created(wanted(host), 1),
+		id,
+		active: true,
+		...over,
+	});
+
 	const all = () => first.desired.map((d, i) => as(i + 1, d.host));
 	const unchanged = (p: ReturnType<typeof plan>) => [p.create, p.update, p.resume, p.pause];
 
@@ -175,6 +187,7 @@ describe("reconcile", () => {
 			listeners: { containers: new Map(), lanPorts: listeners.lanPorts },
 		};
 		const p = plan(down, all(), config);
+
 		expect(p.skipped.find((s) => s.host === "board.example.dev")?.reason).toMatch(/can't reach/);
 		expect(unchanged(p)).toEqual([[], [], [], []]);
 	});
@@ -201,12 +214,14 @@ describe("reconcile", () => {
 			},
 		];
 		const p = plan(snapshot, monitors, config);
+
 		expect(p.update.map((u) => u.id)).toEqual([1]);
 		expect(p.pause).toEqual([{ id: 8, host: "old.example.dev" }]);
 	});
 
 	it("resumes a paused monitor whose app is back", () => {
 		const monitors = [as(1, "board.example.dev", { active: false }), ...all().slice(1)];
+
 		expect(plan(snapshot, monitors, config).resume).toEqual([1]);
 	});
 
@@ -219,6 +234,7 @@ describe("reconcile", () => {
 			description: null,
 		};
 		const p = plan(snapshot, [hand], config);
+
 		expect(p.overlaps).toEqual([{ id: 9, name: "Board (public)", host: "board.example.dev" }]);
 		expect([...p.update, ...p.pause].some((x) => x.id === 9)).toBe(false);
 	});
@@ -232,14 +248,15 @@ describe("reconcile", () => {
 			interval: 300,
 			maxretries: 5,
 		};
-		const d = first.desired.find((x) => x.host === "board.example.dev")!;
-		const out = edited(existing, d, 2);
+		const out = edited(existing, wanted("board.example.dev"), 2);
+
 		expect(out).toMatchObject({
 			notificationIDList: { 3: true },
 			parent: 7,
 			interval: 300,
 			maxretries: 5,
 		});
+
 		expect(out).toMatchObject({
 			name: "Board",
 			type: "docker",
@@ -257,10 +274,12 @@ describe("parseSnapshot", () => {
 		const ss = ["0.0.0.0:32810", "127.0.0.1:7682", "[::]:9010", "*:8080"];
 		const stdout = `${[[], [], [], ps, ss].map((x) => JSON.stringify(x)).join("\n")}\n`;
 		const s = parseSnapshot(stdout);
+
 		expect([...s.listeners.containers]).toEqual([
 			[4173, "board-app"],
 			[2283, "board-app"],
 		]);
+
 		expect([...s.listeners.lanPorts]).toEqual([32810, 9010, 8080]);
 		expect(() => parseSnapshot("[]\n[]\n")).toThrow(/expected 5 lines/);
 	});

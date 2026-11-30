@@ -27,7 +27,8 @@ const config: Config = {
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
 const force = args.includes("--force");
-const host = args.includes("--host") ? args[args.indexOf("--host") + 1]! : "docker@10.10.10.14";
+const host =
+	(args.includes("--host") ? args[args.indexOf("--host") + 1] : undefined) ?? "docker@10.10.10.14";
 
 // Prints the five JSON lines parseSnapshot reads. Any failed read fails the whole run (set -e), so an Authentik
 // outage can't look like "no apps". The token stays in shell variables and reaches curl on a file descriptor,
@@ -62,10 +63,13 @@ const out = spawnSync(
 	],
 	{ encoding: "utf8", maxBuffer: 64 << 20 },
 );
+
 if (out.status !== 0) {
 	throw new Error(`reading the docker host failed (ssh exit ${String(out.status)})`);
 }
+
 const snapshot = parseSnapshot(out.stdout);
+
 if (snapshot.apps.length === 0) {
 	throw new Error("Authentik returned no applications; refusing to plan");
 }
@@ -94,10 +98,12 @@ const sleep = (ms: number) =>
 // The forward takes a moment to listen; try for about ten seconds.
 async function connect(tries: number): Promise<Kuma> {
 	await sleep(500);
+
 	return Kuma.connect(`http://127.0.0.1:${String(port)}`).catch((error: unknown) => {
 		if (tries <= 1) {
 			throw error;
 		}
+
 		return connect(tries - 1);
 	});
 }
@@ -107,6 +113,7 @@ function show(d: Desired) {
 }
 
 let kuma: Kuma | undefined;
+
 try {
 	kuma = await connect(20);
 	const monitors = Object.values(kuma.monitors);
@@ -122,9 +129,11 @@ try {
 		...(p.overlaps.length > 0 ? ["hand-made monitors on a managed host, left as they are:"] : []),
 		...p.overlaps.map((o) => `  = #${String(o.id)} ${o.name} <${o.host}>`),
 	];
+
 	console.log(report.join("\n"));
 
 	const managed = monitors.filter((m) => managedHost(m)).length;
+
 	if (p.pause.length > 0 && p.pause.length * 2 >= managed && !force) {
 		throw new Error(
 			`would pause ${String(p.pause.length)} of ${String(managed)} managed monitors; pass --force if that is right`,
@@ -134,14 +143,17 @@ try {
 	if (apply) {
 		let dockerHost =
 			kuma.dockerHosts.find((h) => h.dockerDaemon === "/var/run/docker.sock")?.id ?? null;
+
 		if (dockerHost === null && p.desired.some((d) => d.target.type === "docker")) {
 			const added = await kuma.call(
 				"addDockerHost",
 				{ name: "rackbaby (.14)", dockerType: "socket", dockerDaemon: "/var/run/docker.sock" },
 				null,
 			);
+
 			dockerHost = added.id ?? null;
 		}
+
 		const k = kuma;
 		// One change at a time: Kuma starts each monitor as it saves it, and the lab box has 4 CPUs. Resume comes
 		// after edit, which leaves a paused monitor paused.
@@ -149,11 +161,15 @@ try {
 			...p.create.map((d) => () => k.call("add", created(d, dockerHost))),
 			...p.update.map(
 				(u) => () =>
-					k.call("editMonitor", { ...edited(k.monitors[u.id]!, u.desired, dockerHost), id: u.id }),
+					k.call("editMonitor", {
+						...edited(k.monitors[u.id] ?? {}, u.desired, dockerHost),
+						id: u.id,
+					}),
 			),
 			...p.resume.map((id) => () => k.call("resumeMonitor", id)),
 			...p.pause.map((x) => () => k.call("pauseMonitor", x.id)),
 		];
+
 		await steps.reduce<Promise<unknown>>((done, step) => done.then(step), Promise.resolve());
 		console.log("applied");
 	} else {

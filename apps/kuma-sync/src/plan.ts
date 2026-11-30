@@ -85,7 +85,7 @@ export interface Plan {
 
 const MARK = "kuma-sync ";
 
-export const description = (d: Desired) => `${MARK}${d.host} (authentik: ${d.slugs.join(", ")})`;
+const description = (d: Desired) => `${MARK}${d.host} (authentik: ${d.slugs.join(", ")})`;
 
 export const managedHost = (m: KumaMonitor) =>
 	m.description?.startsWith(MARK) ? (m.description.slice(MARK.length).split(" ")[0] ?? null) : null;
@@ -94,6 +94,7 @@ const hostOf = (url: string | null | undefined) => {
 	if (!url || !/^https?:\/\//.test(url)) {
 		return null;
 	}
+
 	try {
 		return new URL(url).hostname;
 	} catch {
@@ -115,45 +116,55 @@ const isOutpost = (rule: string) =>
 // The router that serves the app's pages: never Authentik's outpost callback, a plain Host rule over a
 // path-specific one (an analytics script or API path routed elsewhere is not the app), and the first one whose
 // service has a server (an http-to-https redirect router has none).
-export function backend(host: string, routers: TraefikRouter[], services: TraefikService[]) {
+function backend(host: string, routers: TraefikRouter[], services: TraefikService[]) {
 	const candidates = routers
-		.filter((r) => r.status !== "disabled" && r.rule && routerHosts(r.rule).includes(host))
-		.filter((r) => !isOutpost(r.rule!))
+		.flatMap((r) => (r.status !== "disabled" && r.rule ? [{ ...r, rule: r.rule }] : []))
+		.filter((r) => routerHosts(r.rule).includes(host) && !isOutpost(r.rule))
 		.toSorted((a, b) => {
-			const pa = a.rule!.includes("Path") ? 1 : 0;
-			const pb = b.rule!.includes("Path") ? 1 : 0;
+			const pa = a.rule.includes("Path") ? 1 : 0;
+			const pb = b.rule.includes("Path") ? 1 : 0;
+
 			return pa - pb || (b.priority ?? 0) - (a.priority ?? 0);
 		});
+
 	for (const router of candidates) {
 		const provider = router.name.split("@")[1];
 		const name =
 			router.service.includes("@") || !provider ? router.service : `${router.service}@${provider}`;
 		const service = services.find((s) => s.name === name || s.name === router.service);
 		const url = service?.loadBalancer?.servers?.[0]?.url;
+
 		if (url) {
 			return url;
 		}
 	}
+
 	return null;
 }
 
-export function target(url: string, config: Config, listeners: Listeners): Target | string {
+function target(url: string, config: Config, listeners: Listeners): Target | string {
 	const u = new URL(url);
 	const scheme = u.protocol === "https:" ? "https:" : "http:";
+
 	if (u.hostname.endsWith(".ts.net")) {
 		return "served from a Mac over Tailscale, which sleeps";
 	}
+
 	if (!["127.0.0.1", "localhost", "[::1]", config.self].includes(u.hostname)) {
 		return { type: "http", url: scheme === u.protocol ? url : `${scheme}//${u.host}${u.pathname}` };
 	}
+
 	const port = Number(u.port || (scheme === "https:" ? 443 : 80));
 	const container = listeners.containers.get(port);
+
 	if (container) {
 		return { type: "docker", docker_container: container };
 	}
+
 	if (listeners.lanPorts.has(port)) {
 		return { type: "http", url: `${scheme}//${config.self}:${String(port)}${u.pathname}` };
 	}
+
 	return `listens on ${u.hostname}:${String(port)} only, which Kuma's container can't reach`;
 }
 
@@ -161,8 +172,10 @@ export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config
 	const { apps, routers, services, listeners } = snapshot;
 	const skip = new RegExp(config.skip, "i");
 	const byHost = new Map<string, AuthentikApp[]>();
+
 	for (const app of apps) {
 		const host = hostOf(app.launch_url ?? app.meta_launch_url);
+
 		if (host) {
 			byHost.set(host, [...(byHost.get(host) ?? []), app]);
 		}
@@ -172,60 +185,83 @@ export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config
 	const skipped: Skipped[] = [];
 	// Lab apps that should have a monitor, whether or not this run could resolve their backend.
 	const lab = new Set<string>();
+
 	for (const [host, group] of [...byHost].toSorted(([a], [b]) => a.localeCompare(b))) {
 		const slugs = group.map((a) => a.slug);
 		const no = (reason: string) => skipped.push({ host, slugs, reason });
+
 		if (!config.domains.some((d) => host === d || host.endsWith(`.${d}`))) {
 			no("outside the lab's domains");
+
 			continue;
 		}
+
 		const live = group.filter((a) => !skip.test(a.slug) && !skip.test(a.name));
+
 		if (live.length === 0) {
 			no("demo or preview");
+
 			continue;
 		}
+
 		lab.add(host);
 		const url = backend(host, routers, services);
+
 		if (!url) {
 			no("no Traefik route");
+
 			continue;
 		}
+
 		const t = target(url, config, listeners);
+
 		if (typeof t === "string") {
 			no(t);
+
 			continue;
 		}
+
 		// The proxy app's name is the human one; its OIDC twin is usually "<name> (OIDC)".
 		const named =
-			live.find((a) => a.provider_obj?.component === "ak-provider-proxy-form") ?? live[0]!;
-		desired.push({ host, name: named.name, slugs: live.map((a) => a.slug), target: t });
+			live.find((a) => a.provider_obj?.component === "ak-provider-proxy-form") ?? live[0];
+
+		desired.push({ host, name: named?.name ?? host, slugs: live.map((a) => a.slug), target: t });
 	}
 
 	const managed = new Map<string, KumaMonitor>();
+
 	for (const m of monitors) {
 		const host = managedHost(m);
+
 		if (host) {
 			managed.set(host, m);
 		}
 	}
+
 	const wanted = new Set(desired.map((d) => d.host));
 
 	const create: Desired[] = [];
 	const update: Plan["update"] = [];
 	const resume: number[] = [];
+
 	for (const d of desired) {
 		const m = managed.get(d.host);
+
 		if (!m) {
 			create.push(d);
+
 			continue;
 		}
+
 		if (differs(m, d)) {
 			update.push({ id: m.id, desired: d });
 		}
+
 		if (!m.active) {
 			resume.push(m.id);
 		}
 	}
+
 	const pause = [...managed]
 		.filter(([host, m]) => !lab.has(host) && Boolean(m.active))
 		.map(([host, m]) => ({ id: m.id, host }));
@@ -233,6 +269,7 @@ export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config
 		.filter((m) => !managedHost(m))
 		.flatMap((m) => {
 			const host = hostOf(m.url);
+
 			return host && wanted.has(host) ? [{ id: m.id, name: m.name, host }] : [];
 		});
 
@@ -243,6 +280,7 @@ function differs(m: KumaMonitor, d: Desired) {
 	if (m.name !== d.name || m.type !== d.target.type || m.description !== description(d)) {
 		return true;
 	}
+
 	return d.target.type === "docker"
 		? m.docker_container !== d.target.docker_container
 		: m.url !== d.target.url;
@@ -250,7 +288,7 @@ function differs(m: KumaMonitor, d: Desired) {
 
 // The fields kuma-sync owns. An update sends only these over the existing monitor, so notifications, groups,
 // intervals and anything else a person tuned stay as they are.
-export function owned(d: Desired, dockerHost: number | null) {
+function owned(d: Desired, dockerHost: number | null) {
 	return {
 		type: d.target.type,
 		name: d.name,
@@ -321,9 +359,11 @@ export function created(d: Desired, dockerHost: number | null) {
 // `docker ps` and the listening addresses.
 export function parseSnapshot(stdout: string): Snapshot {
 	const lines = stdout.split("\n").filter(Boolean);
+
 	if (lines.length !== 5) {
 		throw new Error(`expected 5 lines from the docker host, got ${String(lines.length)}`);
 	}
+
 	const [apps, routers, services, ps, ss] = lines.map((l): unknown => JSON.parse(l)) as [
 		AuthentikApp[],
 		TraefikRouter[],
@@ -332,16 +372,20 @@ export function parseSnapshot(stdout: string): Snapshot {
 		string[],
 	];
 	const listeners: Listeners = { containers: new Map(), lanPorts: new Set() };
+
 	for (const { Names, Ports } of ps) {
 		for (const m of Ports.matchAll(/(?:[\d.]+|\[::\]):(\d+)->\d+\/tcp/g)) {
 			listeners.containers.set(Number(m[1]), Names);
 		}
 	}
+
 	for (const addr of ss) {
 		const m = /^(0\.0\.0\.0|\*|\[::\]):(\d+)$/.exec(addr);
+
 		if (m) {
 			listeners.lanPorts.add(Number(m[2]));
 		}
 	}
+
 	return { apps, routers, services, listeners };
 }
