@@ -10,13 +10,13 @@ import { randomBytes } from "node:crypto";
 
 import { Kuma } from "./kuma.ts";
 import {
+	afterApply,
 	created,
 	edited,
 	managedHost,
 	parseSnapshot,
 	plan,
 	probeTargets,
-	type KumaMonitor,
 	type Config,
 	type Desired,
 } from "./plan.ts";
@@ -162,59 +162,43 @@ try {
 
 		const k = kuma;
 		const token = () => randomBytes(24).toString("base64url");
-		// What Kuma holds once the steps below are done, for kuma-probe's target list.
-		const after = new Map<number | string, KumaMonitor & Record<string, unknown>>(
-			monitors.map((m) => [m.id, m]),
+		const creates = p.create.map((d) => created(d, dockerHost, token()));
+		const edits = p.update.map((u) => ({
+			...edited(k.monitors[u.id] ?? {}, u.desired, dockerHost, token()),
+			id: u.id,
+		}));
+		// Kuma's error text can quote the saved row; keep push tokens out of what this run prints.
+		const tokens = [...creates, ...edits].flatMap((m) =>
+			"pushToken" in m && typeof m.pushToken === "string" ? [m.pushToken] : [],
 		);
-		const creates = p.create.map((d, i) => {
-			const monitor = { ...created(d, dockerHost, token()), id: 0 };
-
-			after.set(`new-${String(i)}`, monitor);
-
-			return monitor;
-		});
-		const edits = p.update.map((u) => {
-			const monitor = {
-				...edited(k.monitors[u.id] ?? {}, u.desired, dockerHost, token()),
-				id: u.id,
-			};
-
-			after.set(u.id, monitor as KumaMonitor & Record<string, unknown>);
-
-			return monitor;
-		});
-
-		for (const id of p.resume) {
-			const m = after.get(id);
-
-			if (m) {
-				after.set(id, { ...m, active: true });
-			}
-		}
-
-		for (const { id } of p.pause) {
-			const m = after.get(id);
-
-			if (m) {
-				after.set(id, { ...m, active: false });
-			}
-		}
-
+		const redacted = (call: Promise<unknown>) =>
+			call.catch((error: unknown) => {
+				throw new Error(tokens.reduce((msg, t) => msg.replaceAll(t, "***"), String(error)));
+			});
 		// One change at a time: Kuma starts each monitor as it saves it, and the lab box has 4 CPUs. Resume comes
-		// after edit, which leaves a paused monitor paused.
+		// after edit, which leaves a paused monitor paused. If a step fails, kuma-probe's list isn't rewritten; the
+		// next run starts from Kuma's own monitors and writes it whole.
 		const steps = [
-			...creates.map(
-				({ id: _, ...monitor }) =>
-					() =>
-						k.call("add", monitor),
-			),
-			...edits.map((monitor) => () => k.call("editMonitor", monitor)),
+			...creates.map((monitor) => () => redacted(k.call("add", monitor))),
+			...edits.map((monitor) => () => redacted(k.call("editMonitor", monitor))),
 			...p.resume.map((id) => () => k.call("resumeMonitor", id)),
 			...p.pause.map((x) => () => k.call("pauseMonitor", x.id)),
 		];
 
 		await steps.reduce<Promise<unknown>>((done, step) => done.then(step), Promise.resolve());
-		writeProbeTargets(probeTargets([...after.values()]));
+
+		writeProbeTargets(
+			probeTargets(
+				afterApply(
+					monitors,
+					creates,
+					edits,
+					p.resume,
+					p.pause.map((x) => x.id),
+				),
+			),
+		);
+
 		console.log("applied");
 	} else {
 		console.log("dry run; pass --apply to write");

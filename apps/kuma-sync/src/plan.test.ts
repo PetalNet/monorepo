@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+	afterApply,
 	created,
 	edited,
 	parseSnapshot,
@@ -146,6 +147,20 @@ describe("plan", () => {
 			type: "push",
 			url: "http://127.0.0.1:7682/",
 		});
+
+		const v6 = plan(
+			{
+				...snapshot,
+				apps: [{ slug: "l", name: "L", launch_url: "https://local.example.dev" }],
+				services: [
+					{ name: "local@file", loadBalancer: { servers: [{ url: "http://[::1]:7682/" }] } },
+				],
+			},
+			[],
+			config,
+		);
+
+		expect(v6.desired[0]?.target).toEqual({ type: "push", url: "http://[::1]:7682/" });
 	});
 
 	it("skips what it cannot or should not check, with the reason, matching demo only as a word", () => {
@@ -312,9 +327,16 @@ describe("push monitors", () => {
 			pushToken: "kept",
 		});
 
-		expect(edited({ id: 3, type: "http" }, local, 1, "new")).toMatchObject({
+		expect(edited({ id: 3, type: "http", interval: 60 }, local, 1, "new")).toMatchObject({
 			type: "push",
 			pushToken: "new",
+			interval: 120,
+		});
+
+		expect(
+			edited({ id: 3, type: "push", interval: 300, pushToken: "k" }, local, 1, "n"),
+		).toMatchObject({
+			interval: 300,
 		});
 	});
 
@@ -338,6 +360,46 @@ describe("push monitors", () => {
 		expect(probeTargets(monitors)).toEqual([
 			{ host: "local.example.dev", url: "http://127.0.0.1:7682/", token: "tok" },
 		]);
+	});
+});
+
+describe("afterApply feeds kuma-probe", () => {
+	const local = plan(snapshot, [], config).desired.find((d) => d.host === "local.example.dev");
+
+	if (!local) {
+		throw new Error("no local");
+	}
+
+	const push = (id: number, token: string, active = true): KumaMonitor => ({
+		...created(local, 1, token),
+		id,
+		active,
+	});
+
+	it("lists new and converted push monitors with their payload tokens, and drops paused ones", () => {
+		const http: KumaMonitor = {
+			id: 4,
+			name: "Local",
+			type: "http",
+			url: "http://x/",
+			description: "kuma-sync local.example.dev (authentik: l)",
+			active: true,
+		};
+		const existing: KumaMonitor[] = [
+			push(1, "keep"),
+			push(2, "to-pause"),
+			push(3, "to-resume", false),
+			http,
+			{ ...push(5, "hand"), description: "hand-made" },
+		];
+		const converted = { ...edited({ ...http }, local, 1, "converted"), id: 4 };
+		const after = afterApply(existing, [created(local, 1, "new")], [converted], [3], [2]);
+
+		expect(
+			probeTargets(after)
+				.map((t) => t.token)
+				.toSorted(),
+		).toEqual(["converted", "keep", "new", "to-resume"]);
 	});
 });
 

@@ -174,7 +174,10 @@ function target(url: string, config: Config, listeners: Listeners): Target | str
 	}
 
 	if (listeners.loopbackPorts.has(port)) {
-		return { type: "push", url: `${scheme}//127.0.0.1:${String(port)}${u.pathname}` };
+		// Traefik reaches it on the route's own loopback address, so kuma-probe does too.
+		const loopback = u.hostname === "[::1]" ? "[::1]" : "127.0.0.1";
+
+		return { type: "push", url: `${scheme}//${loopback}:${String(port)}${u.pathname}` };
 	}
 
 	return `nothing listens on port ${String(port)}`;
@@ -311,7 +314,7 @@ function owned(d: Desired, dockerHost: number | null) {
 	};
 }
 
-// A monitor that becomes a push monitor keeps its push token, or takes the new one.
+// A monitor that becomes a push monitor takes kuma-probe's interval, and keeps its push token or takes the new one.
 export const edited = (
 	existing: Record<string, unknown>,
 	d: Desired,
@@ -320,6 +323,7 @@ export const edited = (
 ) => ({
 	...existing,
 	...owned(d, dockerHost),
+	...(d.target.type === "push" && existing["type"] !== "push" ? { interval: 120 } : {}),
 	...(d.target.type === "push" && !existing["pushToken"] ? { pushToken: token } : {}),
 });
 
@@ -429,4 +433,38 @@ export function probeTargets(monitors: KumaMonitor[]): ProbeTarget[] {
 			? [{ host, url: m.url, token: m.pushToken }]
 			: [];
 	});
+}
+
+// What Kuma holds once an apply's steps are done: its monitors, with the edits, new monitors, resumes and pauses.
+export function afterApply(
+	monitors: KumaMonitor[],
+	creates: Record<string, unknown>[],
+	edits: (Record<string, unknown> & { id: number })[],
+	resume: number[],
+	pause: number[],
+): KumaMonitor[] {
+	const after = new Map<number | string, KumaMonitor>(monitors.map((m) => [m.id, m]));
+
+	for (const [i, m] of creates.entries()) {
+		after.set(`new-${String(i)}`, { ...m, id: 0, active: true } as KumaMonitor);
+	}
+
+	for (const m of edits) {
+		after.set(m.id, m as unknown as KumaMonitor);
+	}
+
+	for (const [ids, active] of [
+		[resume, true],
+		[pause, false],
+	] as const) {
+		for (const id of ids) {
+			const m = after.get(id);
+
+			if (m) {
+				after.set(id, { ...m, active });
+			}
+		}
+	}
+
+	return [...after.values()];
 }
