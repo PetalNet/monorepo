@@ -1,7 +1,7 @@
 // Usage source readers and parsers for every limited service and account the lab uses:
 //   claude         claude.ai's OAuth usage endpoint, through `claude-usage --json` (plain-text fallback)
 //   google-ai      agy -p /quota (remaining % inverted to % used)
-//   codex          OpenAI's usage report for the ChatGPT login, through apps/astrolabe/feed/codex-usage.ts
+//   codex          OpenAI's usage report for the ChatGPT login, through codex-usage.ts
 //   cloudflare-ai  Workers AI daily neurons via GraphQL (token from `vault get cf-janet-full-token`)
 //   github-actions PetalNet org monthly Actions compute dollars (token from shared/github-pat)
 //   tmobile        1.2 TB cycle + priority-week meter from dot14 ~/.claude/state/data-budget.json
@@ -178,7 +178,7 @@ export function sourceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sourc
 		codexUsageScript: envOr(
 			env,
 			"QUOTA_CODEX_USAGE_SCRIPT",
-			fileURLToPath(new URL("../../../apps/astrolabe/feed/codex-usage.ts", import.meta.url)),
+			fileURLToPath(new URL("./codex-usage.ts", import.meta.url)),
 		),
 		ampCmd: envOr(env, "QUOTA_AMP_CMD", "amp"),
 		localLlmUrl: envOr(env, "QUOTA_LOCAL_LLM_URL", "http://10.10.10.152:8080"),
@@ -852,13 +852,16 @@ export function parseCodexSnapshot(raw: unknown, nowMs: number, timeZone: string
 		const resetAtMs = resetSec === undefined ? undefined : resetSec * 1_000;
 		const minutes = asNumber(entry["window_minutes"]);
 		const length = minutes === undefined ? undefined : minutes >= 1_440 ? "7d" : "5h";
-		const sameAsMain =
-			name === "rate_limit.primary_window" ||
-			name === "rate_limit.secondary_window" ||
-			name === "primary" ||
-			name === "secondary";
+		// The window already reported as codex:5h or codex:7d, whatever path it came from.
+		const sameAsMain = main.limits.some(
+			(limit) =>
+				limit.id === `codex:${length ?? ""}` &&
+				limit.usedPct === pct &&
+				limit.resetAtMs === resetAtMs,
+		);
 
-		if (pct === undefined || name === undefined || sameAsMain) {
+		// A spend cap is dollars, not a usage window, so it is logged but never alerted on.
+		if (pct === undefined || name === undefined || sameAsMain || name.startsWith("spend_control")) {
 			continue;
 		}
 
@@ -922,7 +925,9 @@ export function parseCodexSnapshot(raw: unknown, nowMs: number, timeZone: string
 
 /** Reads Codex usage with codex-usage.ts, which asks OpenAI's usage endpoint and runs no Codex. */
 export async function readCodex(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
-	const result = await deps.exec(process.execPath, [config.codexUsageScript, "--json"], 60_000);
+	// Long enough for a token refresh to finish: a kill between OpenAI rotating the refresh token
+	// and the save would lose the login.
+	const result = await deps.exec(process.execPath, [config.codexUsageScript, "--json"], 150_000);
 	let raw: unknown;
 
 	try {

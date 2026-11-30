@@ -137,6 +137,8 @@ export default (({ strict }) => ({
 				"src/main-thread-budget-run.ts!",
 				"src/main-thread-budget-notify.ts!",
 				"src/wake-filter.ts!",
+				// quota-sources and the router run it with Node by path.
+				"src/codex-usage.ts!",
 				"src/sessionstart-objectives.ts!",
 				"src/objectives-prune.ts!",
 				"src/janet-voice.ts!",

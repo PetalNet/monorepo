@@ -397,8 +397,9 @@ describe("token safety and reader behavior", () => {
 			readFile: () => "",
 		});
 		const snapshot = {
-			five_hour_pct: null,
-			five_hour_resets_at: null,
+			// Filled from the shared allowance below, which must not also alert under its own id.
+			five_hour_pct: 30,
+			five_hour_resets_at: nowSec + 3_600,
 			seven_day_pct: 100,
 			seven_day_resets_at: nowSec + 86_400,
 			plan: "prolite",
@@ -430,13 +431,13 @@ describe("token safety and reader behavior", () => {
 			status: "ok",
 			plan: "prolite",
 			observedAtMs: nowSec * 1_000,
-			inactiveLimits: ["codex:5h"],
+			inactiveLimits: [],
 		});
 
-		// The weekly window is not repeated under its report path; the new pool gets its own id.
+		// Each window appears once, under the id its length gives it.
 		expect(report.limits.map(({ id, usedPct }) => [id, usedPct])).toEqual([
+			["codex:5h", 30],
 			["codex:7d", 100],
-			["codex:shared-allowance-five-hour:5h", 30],
 		]);
 
 		expect(report.summary).toContain("limit reached");

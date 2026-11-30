@@ -175,13 +175,12 @@ function decodeReading(value: unknown): Reading[] {
 }
 
 async function readPacingCodex(): Promise<ServiceReport> {
-	const script = fileURLToPath(
-		new URL("../../../apps/astrolabe/feed/codex-usage.ts", import.meta.url),
-	);
+	const script = fileURLToPath(new URL("../../harness-hooks/src/codex-usage.ts", import.meta.url));
 	const answer = await defaultSourceDeps().exec(
 		process.execPath,
 		[script, "--json", "--live-only"],
-		25_000,
+		// Long enough for a token refresh to finish and be saved; see readCodex.
+		150_000,
 	);
 	const raw = answer.code === 0 ? parseJson(answer.stdout) : undefined;
 	const reading = record(raw);

@@ -182,12 +182,12 @@ rec {
       (hooks + "/quota-sources.ts")
       (hooks + "/quota-watch.ts")
       # The Codex source runs the usage reader with Node.
-      (feed + "/codex-usage.ts")
-      ../apps/astrolabe/src/lib/format.ts
+      (hooks + "/codex-usage.ts")
     ];
     commands = {
       quota = "packages/harness-hooks/src/quota.ts";
       usage = "packages/harness-hooks/src/quota.ts";
+      codex-usage = "packages/harness-hooks/src/codex-usage.ts";
     };
   };
 
@@ -200,8 +200,6 @@ rec {
       (router + "/bin/quota-pace-reminder")
       hooks
       ../packages/harness-hooks/package.json
-      (feed + "/codex-usage.ts")
-      ../apps/astrolabe/src/lib/format.ts
     ];
     commands = {
       route = "packages/router/src/route.ts";
