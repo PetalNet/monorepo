@@ -175,4 +175,45 @@ describe("client scripts", () => {
 		expect(copies()).toBe(2);
 		expect(readFileSync(path.join(replica, "index.sqlite"), "utf8")).toBe("second");
 	});
+
+	test("a pull killed while it asks when the index was built leaves no lock behind", async () => {
+		const { dir, env } = fakeSsh(
+			(root) =>
+				`case "$*" in *index-built*) echo $$ >'${root}/ssh.pid'; exec sleep 30;; esac\nprintf 'an index'`,
+		);
+		const replica = path.join(dir, "replica");
+
+		writeFileSync(
+			path.join(dir, "env"),
+			`VAULT_HOST=vault-host\nVAULT_REMOTE=/vault.sh\nVAULT_REPLICA=${replica}\n`,
+		);
+		stops.push(() => {
+			if (existsSync(path.join(dir, "ssh.pid"))) {
+				try {
+					process.kill(Number(readFileSync(path.join(dir, "ssh.pid"), "utf8")));
+				} catch {
+					// already gone
+				}
+			}
+		});
+
+		const pull = spawn(path.join(scripts, "client.sh"), ["pull-index"], {
+			env: { ...env, VAULT_ENV: path.join(dir, "env") },
+			stdio: "ignore",
+		});
+		const exited = once(pull, "exit");
+
+		await vi.waitFor(
+			() => {
+				expect(existsSync(path.join(dir, "ssh.pid"))).toBe(true);
+			},
+			{ timeout: 10_000, interval: 25 },
+		);
+		expect(existsSync(path.join(replica, "pull.lock"))).toBe(true);
+
+		pull.kill("SIGTERM");
+		await exited;
+
+		expect(existsSync(path.join(replica, "pull.lock"))).toBe(false);
+	}, 20_000);
 });
