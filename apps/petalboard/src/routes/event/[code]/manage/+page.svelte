@@ -301,7 +301,7 @@
 				>
 			</div>
 			<div>
-				<strong class="text-primary-50 mb-2 block">Management link (keep this private):</strong>
+				<strong class="text-primary-50 mb-2 block">Management link (only you can open it):</strong>
 				<code class="block rounded-lg bg-white/20 px-4 py-3 font-mono text-sm"
 					>{page.url.href.replace("?new", "")}</code
 				>

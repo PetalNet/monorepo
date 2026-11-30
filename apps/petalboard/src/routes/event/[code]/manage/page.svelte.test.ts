@@ -17,7 +17,7 @@ vi.mock("$app/forms", () => ({
 }));
 
 vi.mock("$app/state", () => ({
-	page: { url: new URL("http://localhost/event/manage/token") },
+	page: { url: new URL("http://localhost/event/pc1/manage") },
 }));
 
 vi.mock("$app/env/public", () => ({ PUBLIC_GOOGLE_MAPS_API_KEY: "" }));
@@ -113,7 +113,7 @@ describe("manage page: add question", () => {
 		}
 
 		const after = await submit({
-			action: new URL("http://localhost/event/manage/token?/addQuestion"),
+			action: new URL("http://localhost/event/pc1/manage?/addQuestion"),
 			formData: new FormData(form),
 			formElement: form,
 			controller: new AbortController(),
@@ -126,14 +126,14 @@ describe("manage page: add question", () => {
 		}
 
 		await after({
-			action: new URL("http://localhost/event/manage/token?/addQuestion"),
+			action: new URL("http://localhost/event/pc1/manage?/addQuestion"),
 			formData: new FormData(form),
 			formElement: form,
 			result: {
 				type: "success",
 				status: 200,
 				data: { success: true, question: added },
-				location: "/event/manage/token",
+				location: "/event/pc1/manage",
 			},
 			// SvelteKit's update() reruns load and hands the page fresh data.
 			update: async () => {
