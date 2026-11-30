@@ -215,7 +215,7 @@ describe("reconcile", () => {
 			{ slug: "tv-a", name: "Alpha", launch_url: "https://tv.example.dev" },
 		];
 		const names = [twins, twins.toReversed()].map(
-			(apps) => plan({ ...snapshot, apps }, [], config).desired[0]?.name,
+			(order) => plan({ ...snapshot, apps: order }, [], config).desired[0]?.name,
 		);
 
 		expect(names).toEqual(["Alpha", "Alpha"]);
