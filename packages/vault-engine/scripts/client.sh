@@ -34,8 +34,13 @@ pull() {
 		sleep 1
 		waited=$((waited + 1))
 	done
+	# Set before the first remote call, so a pull killed at any point leaves no lock behind.
+	unlock="rmdir $(printf '%q' "$replica/pull.lock") 2>/dev/null"
+	# shellcheck disable=SC2064
+	trap "$unlock" EXIT
 	copy || status=$?
 	rmdir "$replica/pull.lock" 2>/dev/null || true
+	trap - EXIT
 	return "$status"
 }
 
@@ -54,16 +59,18 @@ copy() {
 	# A pull that is killed part way removes its partial copy. The path is expanded now, because
 	# tmp is local and is out of scope when the trap runs.
 	# shellcheck disable=SC2064
-	trap "rm -f $(printf '%q' "$tmp"); rmdir $(printf '%q' "$replica/pull.lock") 2>/dev/null" EXIT
+	trap "rm -f $(printf '%q' "$tmp"); $unlock" EXIT
 	if remote index >"$tmp" && [ -s "$tmp" ]; then
 		mv "$tmp" "$replica/index.sqlite"
 		# Written after the copy: an index rebuilt in between is newer than this stamp says, and the
 		# next pull copies it again.
 		printf '%s\n' "$built" >"$replica/index.built"
-		trap - EXIT
+		# shellcheck disable=SC2064
+		trap "$unlock" EXIT
 	else
 		rm -f "$tmp"
-		trap - EXIT
+		# shellcheck disable=SC2064
+		trap "$unlock" EXIT
 		echo "vault: index copy failed; the local replica is stale" >&2
 		return 1
 	fi
