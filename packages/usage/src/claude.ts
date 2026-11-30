@@ -147,6 +147,31 @@ export function parseClaudeUsageJson(text: string, nowMs: number, timeZone: stri
 	};
 }
 
+/**
+ * A scoped weekly segment such as "Fable 17%": a name, whitespace, then the percent. Parsed by
+ * splitting at the last whitespace, since a regex with a lazy name and `\s+` backtracks
+ * polynomially.
+ */
+function parseScoped(seg: string): { name: string; usedPct: number } | undefined {
+	if (!seg.endsWith("%")) {
+		return undefined;
+	}
+
+	const body = seg.slice(0, -1);
+	let cut = body.length;
+
+	while (cut > 0 && !/\s/u.test(body.charAt(cut - 1))) {
+		cut -= 1;
+	}
+
+	const name = body.slice(0, cut).trimEnd();
+	const pct = body.slice(cut);
+
+	return cut > 0 && /^[A-Za-z][\w -]*$/u.test(name) && /^\d+(?:\.\d+)?$/u.test(pct)
+		? { name, usedPct: Number(pct) }
+		: undefined;
+}
+
 /** Parses plain-text output from `~/.claude/bin/usage` ("5h … · 7d N% · Fable N%"). */
 export function parseClaudeUsageText(text: string, _nowMs: number): ServiceReport {
 	const line = text.trim().split(/\r?\n/u)[0]?.trim() ?? "";
@@ -196,15 +221,13 @@ export function parseClaudeUsageText(text: string, _nowMs: number): ServiceRepor
 			continue;
 		}
 
-		const scopedMatch = /^([A-Za-z][A-Za-z0-9 _-]*?)\s+(\d+(?:\.\d+)?)%$/u.exec(seg);
+		const scoped = parseScoped(seg);
 
-		if (scopedMatch) {
-			const name = scopedMatch[1]?.trim() ?? "scoped";
-
+		if (scoped) {
 			limits.push({
-				id: `claude:${slug(name)}`,
-				label: `Claude ${name}`,
-				usedPct: Number(scopedMatch[2]),
+				id: `claude:${slug(scoped.name)}`,
+				label: `Claude ${scoped.name}`,
+				usedPct: scoped.usedPct,
 			});
 		}
 	}

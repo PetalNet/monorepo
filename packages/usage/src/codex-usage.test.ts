@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -99,14 +100,18 @@ const openai = async (answers: Record<string, unknown>, onRequest?: (url: string
 	});
 
 	const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+	// The reader's OpenAI hosts are fixed, so a preload sends those two hosts to this server instead.
+	const preload = path.join(host(), "openai-here.mjs");
 
-	return {
-		seen,
-		env: {
-			CODEX_USAGE_URL: `${base}/backend-api/wham/usage`,
-			CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${base}/oauth/token`,
-		},
-	};
+	writeFileSync(
+		preload,
+		`const real = globalThis.fetch;
+globalThis.fetch = (input, init) =>
+	real(String(input).replace(/^https:\\/\\/(?:chatgpt\\.com|auth\\.openai\\.com)\\//u, ${JSON.stringify(`${base}/`)}), init);
+`,
+	);
+
+	return { seen, env: { NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` } };
 };
 
 const usage = async (home: string, env: Record<string, string>, args = ["--json"]) => {

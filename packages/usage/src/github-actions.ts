@@ -132,7 +132,12 @@ export async function readGitHubActions(
 		Accept: "application/vnd.github+json",
 		"X-GitHub-Api-Version": "2022-11-28",
 	};
-	const base = config.githubApiUrl.replace(/\/+$/u, "");
+	let base = config.githubApiUrl;
+
+	while (base.endsWith("/")) {
+		base = base.slice(0, -1);
+	}
+
 	const org = encodeURIComponent(config.githubOrg);
 
 	async function fetchPublicRepos(page = 1, names = new Set<string>()): Promise<Set<string>> {

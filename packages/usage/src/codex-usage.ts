@@ -132,15 +132,14 @@ const rolloutRateLimits = (): Reading | null => {
 const codexHome = () => process.env["CODEX_HOME"] ?? path.join(homedir(), ".codex");
 
 /** The usage endpoint the Codex CLI's `account/rateLimits/read` asks; reading it spends nothing. */
-const USAGE_URL = process.env["CODEX_USAGE_URL"] ?? "https://chatgpt.com/backend-api/wham/usage";
+const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 
 /**
- * The Codex CLI's own OAuth client and token endpoint. Both are fixed here rather than taken from
- * auth.json's `oauth_provenance`, so the refresh token only ever goes to OpenAI's host.
+ * The Codex CLI's own OAuth client and token endpoint. Both hosts are fixed, with no environment or
+ * auth.json override, so the access and refresh tokens only ever go to OpenAI.
  */
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
-const TOKEN_URL =
-	process.env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] ?? "https://auth.openai.com/oauth/token";
+const TOKEN_URL = "https://auth.openai.com/oauth/token";
 
 /** The Codex CLI refreshes a token this close to expiry, or a login refreshed this long ago. */
 const REFRESH_BEFORE_EXPIRY_SECONDS = 5 * 60;

@@ -148,10 +148,12 @@ export function defaultSourceDeps(): SourceDeps {
 }
 
 export function slug(text: string): string {
+	// Split and join rather than trimming dashes with /^-+|-+$/, which backtracks polynomially.
 	return text
 		.toLowerCase()
-		.replace(/[^a-z0-9]+/gu, "-")
-		.replace(/^-+|-+$/gu, "");
+		.split(/[^a-z0-9]+/u)
+		.filter(Boolean)
+		.join("-");
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
