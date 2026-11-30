@@ -457,4 +457,22 @@ describe("codex-usage", { timeout: 30_000 }, () => {
 		expect(snapshot).toHaveProperty("snapshot_age_sec", expect.closeTo(3600, -2));
 		expect(stderr).toContain("using rollouts");
 	});
+
+	it("takes an older rollout's unsized windows by slot: primary 5-hour, secondary weekly", async () => {
+		const home = host();
+		const sessions = path.join(home, ".codex", "sessions");
+
+		mkdirSync(sessions, { recursive: true });
+
+		writeFileSync(
+			path.join(sessions, "rollout.jsonl"),
+			JSON.stringify({
+				rate_limits: { primary: { used_percent: 17 }, secondary: { used_percent: 63 } },
+			}),
+		);
+
+		const { stdout } = await usage(home, {});
+
+		expect(JSON.parse(stdout)).toMatchObject({ five_hour_pct: 17, seven_day_pct: 63 });
+	});
 });

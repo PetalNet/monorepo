@@ -493,16 +493,21 @@ const currentRateLimits = async (liveOnly = false): Promise<Reading | null> => {
 };
 
 /**
- * The 5-hour and weekly windows. Some plans report the weekly window as `primary` with no
- * `secondary`, so the slot says nothing.
+ * The 5-hour and weekly windows, told apart by length: some plans report the weekly window as
+ * `primary` with no `secondary`. Rollouts from older Codex CLIs give no length, and then the slot
+ * decides, `primary` being the 5-hour window.
  */
 const windowsOf = (limits: JsonRecord): { short: JsonRecord; week: JsonRecord } => {
 	const windows = { short: {}, week: {} };
 
-	for (const window of [limits["primary"], limits["secondary"]]) {
+	for (const [slot, window] of [
+		["short", limits["primary"]],
+		["week", limits["secondary"]],
+	] as const) {
 		if (isRecord(window)) {
-			windows[(numberOrNull(window["window_minutes"]) ?? 0) >= DAY_MINUTES ? "week" : "short"] =
-				window;
+			const minutes = numberOrNull(window["window_minutes"]);
+
+			windows[minutes === null ? slot : minutes >= DAY_MINUTES ? "week" : "short"] = window;
 		}
 	}
 
