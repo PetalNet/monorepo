@@ -679,6 +679,15 @@ importers:
 
   apps/fold-cards: {}
 
+  apps/gh-matrix-notify:
+    devDependencies:
+      '@petalnet/tsconfig':
+        specifier: workspace:*
+        version: link:../../packages/tsconfig
+      '@types/node':
+        specifier: catalog:types
+        version: 26.6.6
+
   apps/github-plantuml:
     devDependencies:
       '@petalnet/tsconfig':
