@@ -40,8 +40,6 @@ export interface SpotifyTokenResponse {
 let clientCredentialsToken: { accessToken: string; expiresAt: number } | undefined;
 let clientCredentialsTokenRequest: Promise<string> | undefined;
 
-export class SpotifySearchUnauthorizedError extends Error {}
-
 export function getSpotifyAuthUrl(state: string): string {
 	const scopes = [
 		"playlist-modify-public",
@@ -164,17 +162,18 @@ export function invalidateClientCredentialsToken(failedToken?: string): void {
 	}
 }
 
+/** Search tracks. null means Spotify rejected the token (401), so the caller can remint. */
 export async function searchTracks(
 	query: string,
 	accessToken: string,
-): Promise<SpotifySearchResult> {
+): Promise<SpotifySearchResult | null> {
 	const params = new URLSearchParams({ q: query, type: "track", limit: "20" });
 	const response = await fetch(`https://api.spotify.com/v1/search?${params.toString()}`, {
 		headers: { Authorization: `Bearer ${accessToken}` },
 	});
 
 	if (response.status === 401) {
-		throw new SpotifySearchUnauthorizedError();
+		return null;
 	}
 
 	if (!response.ok) {

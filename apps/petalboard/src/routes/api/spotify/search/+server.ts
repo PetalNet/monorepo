@@ -6,8 +6,6 @@ import {
 	getClientCredentialsToken,
 	invalidateClientCredentialsToken,
 	searchTracks,
-	SpotifySearchUnauthorizedError,
-	type SpotifySearchResult,
 } from "#lib/server/spotify.ts";
 
 import type { RequestHandler } from "./$types";
@@ -46,19 +44,16 @@ export const GET: RequestHandler = async ({ url, locals, request, getClientAddre
 	}
 
 	try {
-		let results: SpotifySearchResult;
-
 		const token = await getClientCredentialsToken();
+		let results = await searchTracks(query, token);
 
-		try {
-			results = await searchTracks(query, token);
-		} catch (err) {
-			if (!(err instanceof SpotifySearchUnauthorizedError)) {
-				throw err;
-			}
-
+		if (results === null) {
 			invalidateClientCredentialsToken(token);
 			results = await searchTracks(query, await getClientCredentialsToken());
+		}
+
+		if (results === null) {
+			throw new Error("Spotify rejected a freshly minted app token");
 		}
 
 		return Response.json(results);

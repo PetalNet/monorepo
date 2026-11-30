@@ -29,7 +29,6 @@ vi.mock("#lib/server/spotify.ts", () => ({
 	searchTracks,
 	getClientCredentialsToken: vi.fn(async () => "app-token"),
 	invalidateClientCredentialsToken: vi.fn(),
-	SpotifySearchUnauthorizedError: class extends Error {},
 }));
 
 const dir = mkdtempSync(path.join(tmpdir(), "petalboard-spotify-search-"));
