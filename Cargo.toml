@@ -2,15 +2,7 @@
 # project, see apps/courier/README.md § Renaming.
 [workspace]
 resolver = "3"
-members = [
-	"apps/box-agent",
-	"apps/control-plane",
-	"apps/dispatcher",
-	"apps/manager",
-	"apps/courier/crates/*",
-	"apps/point/core",
-	"apps/point/server",
-]
+members = ["apps/manager", "apps/courier/crates/*", "apps/point/core", "apps/point/server"]
 # The Flutter bridge keeps its own lockfile and per-ABI output layout.
 exclude = ["apps/point/app/rust"]
 
@@ -30,14 +22,14 @@ futures-util = "0.3"
 matrix-sdk = { version = "0.19", default-features = false, features = [
 	"e2e-encryption",
 	"sqlite",
+	# The removed dispatcher crates bundled SQLite through rusqlite; keep it bundled here.
+	"bundled-sqlite",
 	"rustls-aws-lc-rs",
 ] }
 mime = "0.3"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rpassword = "7"
-# matrix-sdk-sqlite 0.19 requires rusqlite ^0.40; Cargo permits one sqlite3 links version.
-rusqlite = { version = "0.40", features = ["bundled"] }
 serde = "1"
 serde_json = "1"
 serde_yaml = "0.9"

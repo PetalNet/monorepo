@@ -48,7 +48,7 @@ mis = "mis"
 # Proper nouns + identifiers that look like typos but aren't.
 Hass = "Hass"
 hass = "hass"
-# Decision-log identifiers (BA1..BA9 in apps/box-agent/DECISIONS).
+# Hex fragments in commit references and wasm-bindgen hashes (e.g. ba4f7c3 in apps/clarity).
 BA = "BA"
 ba = "ba"
 # svelte-effect-runtime's acronym, used across the console docs and briefs.

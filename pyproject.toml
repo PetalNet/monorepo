@@ -13,7 +13,6 @@ members = [
 	"apps/courier/ops/googlechat",
 	"apps/envgen",
 	"apps/janet-desk",
-	"apps/janet-dictate",
 	"apps/janet-dictation-model",
 	"apps/janet-phone",
 	"apps/janet-voice-gateway",

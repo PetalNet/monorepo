@@ -28,9 +28,6 @@ jobs:
     outputs:
       manager-rust: ${{ steps.select.outputs.manager-rust }}
       courier-rust: ${{ steps.select.outputs.courier-rust }}
-      dispatcher-rust: ${{ steps.select.outputs.dispatcher-rust }}
-      control-plane-rust: ${{ steps.select.outputs.control-plane-rust }}
-      box-agent-rust: ${{ steps.select.outputs.box-agent-rust }}
       point: ${{ steps.select.outputs.point }}
       rust: ${{ steps.select.outputs.rust }}
       js: ${{ steps.select.outputs.js }}
@@ -259,63 +256,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: turbo --skip-infer run check lint build test --filter=courier
 
-  dispatcher-rust:
-    permissions:
-      contents: read
-      id-token: write
-    needs: select
-    if: needs.select.outputs.dispatcher-rust == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustup component add rustfmt clippy
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest@0.9.152
-      - uses: $/.github/actions/setup-turbo
-      - run: turbo --skip-infer run fmt:check check lint test --filter=dispatcher
-
-  control-plane-rust:
-    permissions:
-      contents: read
-      id-token: write
-    needs: select
-    if: needs.select.outputs.control-plane-rust == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustup component add rustfmt clippy
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest@0.9.152
-      - uses: $/.github/actions/setup-turbo
-      - run: turbo --skip-infer run fmt:check check lint test --filter=control-plane
-
-  box-agent-rust:
-    permissions:
-      contents: read
-      id-token: write
-    needs: select
-    if: needs.select.outputs.box-agent-rust == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustup component add rustfmt clippy
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest@0.9.152
-      - uses: $/.github/actions/setup-turbo
-      - run: turbo --skip-infer run fmt:check check lint test --filter=box-agent
-
   point:
     permissions:
       contents: read
@@ -416,9 +356,6 @@ jobs:
       - build
       - manager-rust
       - courier-rust
-      - dispatcher-rust
-      - control-plane-rust
-      - box-agent-rust
       - point
       - zizmor
       - codeql-js

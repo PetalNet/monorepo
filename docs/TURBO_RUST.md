@@ -1,6 +1,6 @@
 # Native Cargo support in Turborepo
 
-Turbo 2.11.7 discovers the root `petalnet-rust` Cargo workspace and its eleven
+Turbo 2.11.7 discovers the root `petalnet-rust` Cargo workspace and its eight
 service crates without `package.json` wrappers. The standalone Point Flutter
 bridge is excluded and retains `apps/point/app/rust/target` outputs.
 
@@ -49,8 +49,7 @@ Results use `data.affectedPackages.items[]` with `name`, `path`, and
 `reason.__typename`. Check GraphQL `errors` as well as the process exit status:
 query errors can return exit zero. Native querying requires Rust.
 
-Verified single-file comparisons select Dispatcher plus Box Agent and Control
-Plane; Point core plus Point server; and Courier core plus all four other
+Verified single-file comparisons select Point core plus Point server; and Courier core plus all four other
 Courier crates. Each also selects synthetic `petalnet-rust` with
 `DependencyChanged`; that aggregate must not imply every native lane changed.
 Package graph fields `directDependencies` and `allDependents` expose ownership

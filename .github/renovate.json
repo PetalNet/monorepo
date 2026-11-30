@@ -48,11 +48,6 @@
 			"automerge": true
 		},
 		{
-			"description": "matrix-sdk-sqlite requires a specific rusqlite and Cargo allows one libsqlite3-sys links version, so rusqlite moves only with matrix-sdk (#290 pinned 0.40; #512 wanted 0.42 and could not resolve). Lift when matrix-sdk-sqlite accepts a newer rusqlite.",
-			"matchPackageNames": ["rusqlite"],
-			"allowedVersions": "<0.41"
-		},
-		{
 			"description": "dev.flutter.flutter-plugin-loader (apps/point/app/android/settings.gradle.kts) is served by the Flutter SDK's includeBuild, not by any Maven repository, so its lookup always fails and puts the package lookup failure warning on the Dependency Dashboard.",
 			"matchManagers": ["gradle"],
 			"matchPackageNames": ["/^dev\\.flutter\\./"],

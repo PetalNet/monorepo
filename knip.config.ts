@@ -83,10 +83,6 @@ export default (({ strict }) => ({
 			// The TLS tests mint throwaway certificates with the system openssl, not an npm package.
 			ignoreBinaries: ["openssl"],
 		},
-		"apps/numbat-sheet": {
-			// build:wasm needs the Rust wasm-bindgen CLI, which is not an npm package.
-			ignoreBinaries: ["wasm-bindgen"],
-		},
 		"apps/petalboard": {
 			// SvelteKit loads src/env.ts by convention.
 			entry: ["src/env.ts!"],
@@ -125,10 +121,6 @@ export default (({ strict }) => ({
 		},
 		"apps/storybook": {
 			entry: [".storybook/*.ts!", "src/**/*.stories.ts!", "src/**/*.svelte!"],
-		},
-		"apps/janet-matrix-comms": {
-			// Each tool is a command line entry run by path under Node type stripping; archive.ts is imported by both.
-			entry: ["src/{matrix-search,janet-matrix-comms-ingest}.ts!"],
 		},
 		"packages/better-auth-effect-qb-adapter": {
 			entry: ["test/**/*.ts"],

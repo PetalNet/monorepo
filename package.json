@@ -67,16 +67,12 @@
 	"typesync": {
 		"ignoreProjects": [
 			"apps/app-store",
-			"apps/box-agent",
 			"apps/chatterbox-wyoming",
-			"apps/control-plane",
 			"apps/courier",
-			"apps/dispatcher",
 			"apps/envgen",
 			"apps/fold-cards",
 			"apps/janet-conversation",
 			"apps/janet-desk",
-			"apps/janet-dictate",
 			"apps/janet-dictation-model",
 			"apps/janet-mac",
 			"apps/janet-call-android",

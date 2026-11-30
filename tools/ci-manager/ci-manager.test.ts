@@ -8,9 +8,6 @@ import { selectJobs } from "./policy.ts";
 const disabled = {
 	"manager-rust": "false",
 	"courier-rust": "false",
-	"dispatcher-rust": "false",
-	"control-plane-rust": "false",
-	"box-agent-rust": "false",
 	point: "false",
 	rust: "false",
 	js: "false",
@@ -37,9 +34,6 @@ const scenarios = [
 			test: "success",
 			"manager-rust": "skipped",
 			"courier-rust": "skipped",
-			"dispatcher-rust": "skipped",
-			"control-plane-rust": "skipped",
-			"box-agent-rust": "skipped",
 			point: "skipped",
 			"codeql-js": "success",
 			"codeql-python": "skipped",
@@ -55,9 +49,6 @@ const scenarios = [
 			test: "skipped",
 			"manager-rust": "skipped",
 			"courier-rust": "skipped",
-			"dispatcher-rust": "skipped",
-			"control-plane-rust": "skipped",
-			"box-agent-rust": "skipped",
 			point: "success",
 			"codeql-js": "skipped",
 			"codeql-python": "skipped",
@@ -70,9 +61,6 @@ const scenarios = [
 		selection: {
 			"manager-rust": "true",
 			"courier-rust": "true",
-			"dispatcher-rust": "true",
-			"control-plane-rust": "true",
-			"box-agent-rust": "true",
 			point: "true",
 			rust: "true",
 			js: "true",
@@ -86,9 +74,6 @@ const scenarios = [
 			test: "success",
 			"manager-rust": "success",
 			"courier-rust": "success",
-			"dispatcher-rust": "success",
-			"control-plane-rust": "success",
-			"box-agent-rust": "success",
 			point: "success",
 			"codeql-js": "success",
 			"codeql-python": "success",
@@ -104,9 +89,6 @@ const scenarios = [
 			test: "skipped",
 			"manager-rust": "skipped",
 			"courier-rust": "skipped",
-			"dispatcher-rust": "skipped",
-			"control-plane-rust": "skipped",
-			"box-agent-rust": "skipped",
 			point: "skipped",
 			"codeql-js": "skipped",
 			"codeql-python": "skipped",
@@ -122,9 +104,6 @@ const scenarios = [
 			test: "skipped",
 			"manager-rust": "skipped",
 			"courier-rust": "skipped",
-			"dispatcher-rust": "skipped",
-			"control-plane-rust": "skipped",
-			"box-agent-rust": "skipped",
 			point: "skipped",
 			"codeql-js": "skipped",
 			"codeql-python": "success",
@@ -140,9 +119,6 @@ const scenarios = [
 			test: "skipped",
 			"manager-rust": "skipped",
 			"courier-rust": "skipped",
-			"dispatcher-rust": "skipped",
-			"control-plane-rust": "skipped",
-			"box-agent-rust": "skipped",
 			point: "skipped",
 			"codeql-js": "success",
 			"codeql-python": "skipped",
@@ -170,7 +146,7 @@ it.effect.each(gateCases)("$name: exact expected conclusions pass", ({ jobs }) =
 	Effect.gen(function* () {
 		const conclusions = yield* evaluateGate(JSON.stringify(jobs));
 
-		assert.equal(conclusions.length, 19);
+		assert.equal(conclusions.length, 16);
 	}),
 );
 
@@ -246,14 +222,7 @@ it.effect.each(["{", "null", JSON.stringify({ select: { result: "unknown" } })])
 		}),
 );
 
-const appJobs = [
-	"manager-rust",
-	"courier-rust",
-	"dispatcher-rust",
-	"control-plane-rust",
-	"box-agent-rust",
-	"point",
-];
+const appJobs = ["manager-rust", "courier-rust", "point"];
 const selectionKeys = [...appJobs, "codeql-js", "codeql-python", "actions", "rust"];
 
 test.for([
@@ -263,10 +232,10 @@ test.for([
 	["Point web inputs", ["apps/point/app/web/index.html"], [], ["point", "codeql-js"]],
 	["Point bridge inputs", ["apps/point/app/rust/src/lib.rs"], [], ["point", "rust"]],
 	[
-		"Dispatcher consumers",
-		["apps/dispatcher/src/lib.rs"],
-		["", "apps/dispatcher", "apps/box-agent", "apps/control-plane"],
-		["dispatcher-rust", "box-agent-rust", "control-plane-rust", "rust"],
+		"affected package consumers",
+		["apps/courier/crates/courier-core/src/lib.rs"],
+		["", "apps/courier/crates/courier-core", "apps/courier/crates/courier"],
+		["courier-rust", "rust"],
 	],
 	["root Cargo", ["Cargo.lock"], [], [...appJobs, "rust"]],
 	["Cargo configuration", [".cargo/config.toml"], [], [...appJobs, "rust"]],
