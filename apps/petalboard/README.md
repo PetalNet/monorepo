@@ -21,6 +21,19 @@ without forcing guests to create accounts.
 - TypeScript everywhere for type safety
 - PNPM for dependency management
 
+## Deploy
+
+Production runs on .14, which never builds images. From a checkout of the monorepo on 202, with
+`<sha>` a commit on `main`:
+
+```sh
+apps/petalboard/build-image.sh <sha>                                  # podman build on 202, docker load on .14
+ssh docker@10.10.10.14 bash -s <sha> < apps/petalboard/deploy.sh      # back up, recreate, roll back on failure
+```
+
+`deploy.sh` stops if the image is missing. It reads `runtime.env` from `/home/docker/releases/petalboard`
+on .14.
+
 ## Getting started
 
 1. **Install dependencies** from the repository root

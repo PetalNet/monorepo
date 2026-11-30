@@ -1,10 +1,8 @@
 services:
   map:
-    build:
-      # The Dockerfile installs from the workspace lockfile, so the build
-      # context has to be the monorepo root, not this directory.
-      context: ../..
-      dockerfile: apps/collegemap/Dockerfile
+    # Built on 202 by build-image.sh and loaded into .14's docker; .14 never builds.
+    image: collegemap-map:${COLLEGEMAP_REV:?set COLLEGEMAP_REV to the main SHA the image was built from}
+    pull_policy: never
     ports:
       - "4718:3000"
     volumes:

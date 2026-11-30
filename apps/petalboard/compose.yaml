@@ -1,11 +1,10 @@
-# Deploy from a checkout of main after building the image there:
-#   docker build -f apps/petalboard/Dockerfile --build-arg MONOREPO_SHA="$SHA" -t "petalboard:$SHA" .
-#   MONOREPO_SHA="$SHA" PETALBOARD_ENV_FILE=/path/to/runtime.env \
-#     docker compose -f apps/petalboard/compose.yaml up -d
+# The image is built on 202 by build-image.sh and loaded into .14's docker; .14 never builds.
+# Deploy with deploy.sh (see the README).
 name: petalboard
 services:
   petalboard:
     image: petalboard:${MONOREPO_SHA:?Set the monorepo main SHA the image was built from}
+    pull_policy: never
     container_name: petalboard-app
     restart: unless-stopped
     env_file: ${PETALBOARD_ENV_FILE:?Set the private runtime environment file}
