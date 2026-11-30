@@ -137,8 +137,6 @@ export default (({ strict }) => ({
 				"src/main-thread-budget-run.ts!",
 				"src/main-thread-budget-notify.ts!",
 				"src/wake-filter.ts!",
-				// quota-sources and the router run it with Node by path.
-				"src/codex-usage.ts!",
 				"src/sessionstart-objectives.ts!",
 				"src/objectives-prune.ts!",
 				"src/janet-voice.ts!",
@@ -153,6 +151,10 @@ export default (({ strict }) => ({
 			ignoreBinaries: ["flock"],
 			// The tests import the bin's helpers, which production-mode Knip does not read.
 			ignoreIssues: { "src/**": ["exports"] },
+		},
+		"packages/usage": {
+			// The Codex source and the router run it with Node by path.
+			entry: ["src/codex-usage.ts!"],
 		},
 		"packages/vault-engine": {
 			entry: ["test/**/*.ts"],

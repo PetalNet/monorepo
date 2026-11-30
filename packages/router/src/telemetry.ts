@@ -4,7 +4,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-import type { QuotaLimit, ServiceReport } from "@petalnet/harness-hooks/quota-sources";
+import type { QuotaLimit, ServiceReport } from "@petalnet/usage";
 
 import type { Pool } from "./policy.ts";
 

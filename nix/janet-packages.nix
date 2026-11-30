@@ -3,6 +3,7 @@ let
   inherit (pkgs.lib) fileset;
   root = ../.;
   hooks = ../packages/harness-hooks/src;
+  usage = ../packages/usage/src;
   feed = ../apps/astrolabe/feed;
   router = ../packages/router;
   tasks = ../apps/tasks/scripts;
@@ -179,16 +180,20 @@ rec {
     runtimeInputs = [ pkgs.openssh ];
     files = [
       (hooks + "/quota.ts")
-      (hooks + "/quota-sources.ts")
       (hooks + "/quota-watch.ts")
-      # The Codex source runs the usage reader with Node.
-      (hooks + "/codex-usage.ts")
+      # Every usage source, the `usage` CLI, and the Codex usage reader the Codex source runs with Node.
+      usage
+      ../packages/usage/package.json
     ];
     commands = {
       quota = "packages/harness-hooks/src/quota.ts";
-      usage = "packages/harness-hooks/src/quota.ts";
-      codex-usage = "packages/harness-hooks/src/codex-usage.ts";
+      usage = "packages/usage/src/cli.ts";
+      codex-usage = "packages/usage/src/codex-usage.ts";
     };
+    extraInstall = ''
+      mkdir -p "$out/lib/node_modules/@petalnet"
+      ln -s ../../packages/usage "$out/lib/node_modules/@petalnet/usage"
+    '';
   };
 
   quota-pacer = nodeScripts {
@@ -200,6 +205,8 @@ rec {
       (router + "/bin/quota-pace-reminder")
       hooks
       ../packages/harness-hooks/package.json
+      usage
+      ../packages/usage/package.json
     ];
     commands = {
       route = "packages/router/src/route.ts";
@@ -209,6 +216,7 @@ rec {
     extraInstall = ''
       mkdir -p "$out/lib/node_modules/@petalnet"
       ln -s ../../packages/harness-hooks "$out/lib/node_modules/@petalnet/harness-hooks"
+      ln -s ../../packages/usage "$out/lib/node_modules/@petalnet/usage"
       patchShebangs "$out/lib/packages/router/bin/quota-pace-reminder"
       makeWrapper "$out/lib/packages/router/bin/quota-pace-reminder" "$out/bin/quota-pace-reminder" \
         --set QUOTA_PACE "$out/bin/quota-pace" \

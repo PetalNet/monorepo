@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseGitHubActionsUsage } from "./quota-sources.ts";
+import { parseGitHubActionsUsage } from "./index.ts";
 
 describe("GitHub included compute billing", () => {
 	it.each([

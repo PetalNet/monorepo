@@ -1,13 +1,13 @@
-import { describe, expect, it } from "vitest";
-
-import type { ServiceReport } from "./quota-sources.ts";
+import type { ServiceReport } from "@petalnet/usage";
 import {
 	parseAgyQuota,
 	parseClaudeUsageJson,
 	parseClaudeUsageText,
 	parseCodexRateLimits,
 	sourceConfigFromEnv,
-} from "./quota-sources.ts";
+} from "@petalnet/usage";
+import { describe, expect, it } from "vitest";
+
 import type { WatchDeps, WatchState } from "./quota-watch.ts";
 import { runCheck } from "./quota-watch.ts";
 

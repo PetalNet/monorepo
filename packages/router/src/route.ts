@@ -6,11 +6,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { messageSource, parseMessageSource } from "@petalnet/harness-hooks/message-source";
-import {
-	defaultSourceDeps,
-	readGoogleAi,
-	sourceConfigFromEnv,
-} from "@petalnet/harness-hooks/quota-sources";
+import { defaultSourceDeps, readGoogleAi, sourceConfigFromEnv } from "@petalnet/usage";
 
 import { redact, routeDepth } from "./adapters.ts";
 import { classRefusal, effectiveDataClass, resolveTarget } from "./policy.ts";

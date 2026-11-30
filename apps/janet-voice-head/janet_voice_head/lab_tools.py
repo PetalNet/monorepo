@@ -81,7 +81,7 @@ def objective_sections(fd: int, deadline: float) -> list[str]:
 
 
 def usage(deadline: float) -> str:
-    source = Path(__file__).resolve().parents[3] / "packages/harness-hooks/src/quota-sources.ts"
+    source = Path(__file__).resolve().parents[3] / "packages/usage/src/index.ts"
     reports = json.loads(run(["node", "--no-warnings", "--input-type=module", "--eval", QUOTA_SCRIPT, str(source)], deadline))
     if not isinstance(reports, list):
         raise ValueError("Invalid quota report.")
