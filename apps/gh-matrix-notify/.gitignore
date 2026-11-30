@@ -1,0 +1,5 @@
+state/
+secrets/
+node_modules/
+*.log
+*.env

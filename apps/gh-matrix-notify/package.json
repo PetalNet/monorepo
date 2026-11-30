@@ -1,0 +1,18 @@
+{
+  "name": "gh-matrix-notify",
+  "version": "0.1.0",
+  "description": "Polls GitHub notifications for the authenticated user and posts sanitized, clearly-tagged summaries into a Matrix room.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "gh-matrix-notify": "bin/gh-matrix-notify.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "once": "node bin/gh-matrix-notify.js --once",
+    "dry-run": "node bin/gh-matrix-notify.js --once --dry-run"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
