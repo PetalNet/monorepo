@@ -28,3 +28,6 @@ bc6e8aebaa9a6563bea583c1774e8d5aa5c1ba95
 
 # style(point): dart format with Dart 3.14 (2026-11-20)
 a8b1113b12e4eb4f26fbf641cd2dcb0606fa9a51
+
+# style(design-system): oxfmt at monorepo migration
+32e1d778edf8580291d54ec78228741a5a0b753b

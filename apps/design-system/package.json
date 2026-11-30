@@ -4,9 +4,6 @@
 	"private": true,
 	"description": "The paper-and-ink design-system reference site, served as static files.",
 	"type": "module",
-	"scripts": {
-		"test:e2e": "node test.mjs"
-	},
 	"devDependencies": {
 		"@petalnet/tsconfig": "workspace:*",
 		"@types/node": "catalog:types",
