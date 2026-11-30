@@ -84,7 +84,7 @@ test("non-github html_url is dropped, falls back to api-derived url", () => {
 		htmlUrl: "https://evil.example/phish",
 	});
 
-	assert.ok(msg.includes("https://github.com/PetalNet/tasks/pull/42"));
+	assert.match(msg, /^https:\/\/github\.com\/PetalNet\/tasks\/pull\/42$/m);
 	assert.equal(msg.includes("evil.example"), false);
 });
 

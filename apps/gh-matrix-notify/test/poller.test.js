@@ -316,7 +316,7 @@ test("review_requested with no comment is surfaced by reason (not dropped, no au
 	assert.ok(msg.startsWith("[gh-notify] PetalNet/monorepo PR #500 — review requested"), msg);
 	assert.equal(msg.includes("— by "), false, "no author frame on a review request");
 	assert.equal(msg.includes("untrusted"), false, "no body excerpt on a review request");
-	assert.ok(msg.includes("https://github.com/PetalNet/monorepo/pull/500"));
+	assert.match(msg, /^https:\/\/github\.com\/PetalNet\/monorepo\/pull\/500$/m);
 });
 
 // The #350 false-post case: reason "author"/"comment" but latest_comment_url IS
