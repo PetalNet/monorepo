@@ -31,6 +31,7 @@ export interface KumaMonitor {
 	docker_container?: string | null;
 	docker_host?: number | null;
 	active?: boolean | number;
+	pushToken?: string | null;
 }
 
 export interface Config {
@@ -42,10 +43,12 @@ export interface Config {
 	self: string;
 }
 
-// What .14 exposes: published container ports, and which other ports listen on every address.
+// What .14 exposes: published container ports, ports listening on every address, and ports listening on
+// loopback only (which only kuma-probe on .14 can reach).
 export interface Listeners {
 	containers: Map<number, string>;
 	lanPorts: Set<number>;
+	loopbackPorts: Set<number>;
 }
 
 export interface Snapshot {
@@ -55,7 +58,12 @@ export interface Snapshot {
 	listeners: Listeners;
 }
 
-export type Target = { type: "docker"; docker_container: string } | { type: "http"; url: string };
+// A push target is probed by kuma-probe on .14 (PetalNet/petalnet-infra scripts/kuma-probe), which pushes the
+// result to the monitor.
+export type Target =
+	| { type: "docker"; docker_container: string }
+	| { type: "http"; url: string }
+	| { type: "push"; url: string };
 
 export interface Desired {
 	host: string;
@@ -165,7 +173,14 @@ function target(url: string, config: Config, listeners: Listeners): Target | str
 		return { type: "http", url: `${scheme}//${config.self}:${String(port)}${u.pathname}` };
 	}
 
-	return `listens on ${u.hostname}:${String(port)} only, which Kuma's container can't reach`;
+	if (listeners.loopbackPorts.has(port)) {
+		// Traefik reaches it on the route's own loopback address, so kuma-probe does too.
+		const loopback = u.hostname === "[::1]" ? "[::1]" : "127.0.0.1";
+
+		return { type: "push", url: `${scheme}//${loopback}:${String(port)}${u.pathname}` };
+	}
+
+	return `nothing listens on port ${String(port)}`;
 }
 
 export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config): Plan {
@@ -293,30 +308,36 @@ function owned(d: Desired, dockerHost: number | null) {
 		type: d.target.type,
 		name: d.name,
 		description: description(d),
-		url: d.target.type === "http" ? d.target.url : "https://",
+		url: d.target.type === "docker" ? "https://" : d.target.url,
 		docker_container: d.target.type === "docker" ? d.target.docker_container : "",
 		docker_host: d.target.type === "docker" ? dockerHost : null,
 	};
 }
 
+// A monitor that becomes a push monitor takes kuma-probe's interval, and keeps its push token or takes the new one.
 export const edited = (
 	existing: Record<string, unknown>,
 	d: Desired,
 	dockerHost: number | null,
+	token: string,
 ) => ({
 	...existing,
 	...owned(d, dockerHost),
+	...(d.target.type === "push" && existing["type"] !== "push" ? { interval: 120 } : {}),
+	...(d.target.type === "push" && !existing["pushToken"] ? { pushToken: token } : {}),
 });
 
 // A new monitor, from Kuma's own form defaults. A backend that answers at all (even 401 or a redirect to its
 // login) is up; a refused connection, timeout or 5xx is down. No notification yet: alert delivery is the
 // one-bot step of the plan.
-export function created(d: Desired, dockerHost: number | null) {
+export function created(d: Desired, dockerHost: number | null, token: string) {
 	return {
 		...owned(d, dockerHost),
+		// kuma-probe pushes every minute; Kuma marks a push monitor down when no push arrives in an interval.
+		...(d.target.type === "push" ? { pushToken: token } : {}),
 		parent: null,
 		method: "GET",
-		interval: 60,
+		interval: d.target.type === "push" ? 120 : 60,
 		retryInterval: 60,
 		resendInterval: 0,
 		maxretries: 2,
@@ -371,7 +392,11 @@ export function parseSnapshot(stdout: string): Snapshot {
 		{ Names: string; Ports: string }[],
 		string[],
 	];
-	const listeners: Listeners = { containers: new Map(), lanPorts: new Set() };
+	const listeners: Listeners = {
+		containers: new Map(),
+		lanPorts: new Set(),
+		loopbackPorts: new Set(),
+	};
 
 	for (const { Names, Ports } of ps) {
 		for (const m of Ports.matchAll(/(?:[\d.]+|\[::\]):(\d+)->\d+\/tcp/g)) {
@@ -380,12 +405,66 @@ export function parseSnapshot(stdout: string): Snapshot {
 	}
 
 	for (const addr of ss) {
-		const m = /^(0\.0\.0\.0|\*|\[::\]):(\d+)$/.exec(addr);
+		const m = /^(0\.0\.0\.0|\*|\[::\]|127\.0\.0\.1|\[::1\]):(\d+)$/.exec(addr);
 
 		if (m) {
-			listeners.lanPorts.add(Number(m[2]));
+			(m[1] === "127.0.0.1" || m[1] === "[::1]" ? listeners.loopbackPorts : listeners.lanPorts).add(
+				Number(m[2]),
+			);
 		}
 	}
 
 	return { apps, routers, services, listeners };
+}
+
+interface ProbeTarget {
+	host: string;
+	url: string;
+	token: string;
+}
+
+// kuma-probe's list: every active push monitor kuma-sync owns. An app that stops listening keeps its monitor and
+// stays on the list, so the probe pushes down instead of going quiet.
+export function probeTargets(monitors: KumaMonitor[]): ProbeTarget[] {
+	return monitors.flatMap((m) => {
+		const host = managedHost(m);
+
+		return host && m.type === "push" && m.active && m.url && m.pushToken
+			? [{ host, url: m.url, token: m.pushToken }]
+			: [];
+	});
+}
+
+// What Kuma holds once an apply's steps are done: its monitors, with the edits, new monitors, resumes and pauses.
+export function afterApply(
+	monitors: KumaMonitor[],
+	creates: Record<string, unknown>[],
+	edits: (Record<string, unknown> & { id: number })[],
+	resume: number[],
+	pause: number[],
+): KumaMonitor[] {
+	const after = new Map<number | string, KumaMonitor>(monitors.map((m) => [m.id, m]));
+
+	for (const [i, m] of creates.entries()) {
+		after.set(`new-${String(i)}`, { ...m, id: 0, active: true } as KumaMonitor);
+	}
+
+	for (const m of edits) {
+		after.set(m.id, m as unknown as KumaMonitor);
+	}
+
+	for (const [ids, active] of [
+		[resume, true],
+		[pause, false],
+	] as const) {
+		for (const id of ids) {
+			const m = after.get(id);
+
+			if (m) {
+				after.set(id, { ...m, active });
+			}
+		}
+	}
+
+	return [...after.values()];
 }

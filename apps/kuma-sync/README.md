@@ -23,10 +23,13 @@ skipping the outpost callback route and path-only routes:
 - a port the docker host listens on for every address (the analytics proxy, for instance): an HTTP check of
   `10.10.10.14:<port>`;
 - another host: an HTTP check of that address. Any HTTP answer below 500, redirects and 401 included, is up.
+- a port .14 listens on only at 127.0.0.1 (systemd --user apps and ssh tunnels): a push monitor with a 120s
+  interval, fed every minute by kuma-probe on .14 (PetalNet/petalnet-infra `scripts/kuma-probe`). After each
+  `--apply` it writes kuma-probe's list, `~/.config/kuma-probe/targets.json` (0600, it holds push tokens), from
+  every active push monitor it owns, so an app that stops listening keeps its monitor and goes down.
 
 Skipped, and listed in every run: hosts outside the lab's domains, demos and previews (Eli's call), hosts with no
-Traefik route, Tailscale backends on a Mac that sleeps, and loopback-only systemd apps, which Kuma's container
-cannot reach.
+Traefik route, Tailscale backends on a Mac that sleeps, and backends where nothing listens.
 
 The monitors it owns carry a description starting `kuma-sync <host>`. It never edits or deletes any other monitor;
 it lists hand-made monitors that look at a host it now covers, so a person can retire them. Don't change that
