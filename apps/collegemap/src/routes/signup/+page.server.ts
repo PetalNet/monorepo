@@ -30,7 +30,7 @@ export const actions: Actions = {
 
 		if (!password || password.length < MIN_PASSWORD_LENGTH) {
 			return fail(400, {
-				error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+				error: `Password must be at least ${String(MIN_PASSWORD_LENGTH)} characters`,
 				firstName,
 				lastName,
 			});

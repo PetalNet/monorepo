@@ -42,7 +42,7 @@ async function sha256(message: string): Promise<string> {
 
 // OWASP's argon2id baseline: 19 MiB, 2 passes, 1 lane.
 const ARGON2 = { memory: 19_456, passes: 2, parallelism: 1 };
-const ARGON2_PARAMS = `m=${ARGON2.memory},t=${ARGON2.passes},p=${ARGON2.parallelism}`;
+const ARGON2_PARAMS = `m=${String(ARGON2.memory)},t=${String(ARGON2.passes)},p=${String(ARGON2.parallelism)}`;
 const ARGON2_PREFIX = `$argon2id$v=19$${ARGON2_PARAMS}$`;
 
 const argon2Async = promisify(argon2);
@@ -67,7 +67,7 @@ export async function hashPassword(password: string): Promise<string> {
 // hashes made before a parameter change still verify.
 async function verifyArgon2(password: string, stored: string): Promise<boolean> {
 	const [, algorithm, version, params, salt, hash] = stored.split("$");
-	const match = /^m=(\d+),t=(\d+),p=(\d+)$/.exec(params ?? "");
+	const match = /^m=(\d+),t=(\d+),p=(\d+)$/.exec(params);
 
 	if (algorithm !== "argon2id" || version !== "v=19" || !match || !salt || !hash) {
 		return false;
