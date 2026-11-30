@@ -78,7 +78,7 @@ export async function runOnce(config, deps = {}) {
 		now = Date.now,
 		sleep,
 	} = deps;
-	const store = new SeenStore(config.stateFile);
+	const store = new SeenStore(config.stateFile, { now });
 	const stats = {
 		fetched: 0,
 		sent: 0,

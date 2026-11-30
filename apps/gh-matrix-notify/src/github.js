@@ -133,7 +133,7 @@ class IncompletePaginationError extends Error {
  * author as though someone had just commented, which is exactly the false post this guard
  * prevents.
  *
- * Anything transient (network error, 5xx, other non-2xx, unparseable body) THROWS, so the poller
+ * Anything transient (network error, 5xx, other non-2xx, unparsable body) THROWS, so the poller
  * records an error and retries next cycle instead of persisting "no content" for a real comment.
  *
  * @param {object} n Raw notification thread
@@ -173,7 +173,7 @@ export async function enrich(n, { token, fetchImpl = fetch }) {
 	try {
 		d = await res.json();
 	} catch {
-		throw new TransientGithubError("GitHub comment fetch: unparseable body");
+		throw new TransientGithubError("GitHub comment fetch: unparsable body");
 	}
 
 	if (!d || typeof d !== "object") {
@@ -349,7 +349,7 @@ async function getPage(url, { token, fetchImpl }) {
 	try {
 		body = await res.json();
 	} catch {
-		throw new TransientGithubError(`GitHub GET ${path}: unparseable body`);
+		throw new TransientGithubError(`GitHub GET ${path}: unparsable body`);
 	}
 
 	if (!Array.isArray(body)) {

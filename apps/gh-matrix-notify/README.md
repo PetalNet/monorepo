@@ -78,7 +78,7 @@ an unchanged thread costs no extra API calls.
 
 ### Failure handling and API budget
 
-- Transient GitHub failures (network, 5xx, unparseable bodies, incomplete
+- Transient GitHub failures (network, 5xx, unparsable bodies, incomplete
   pagination) are errors: nothing is posted or recorded, and the next cycle
   retries. "No content" is recorded only when positively identified.
 - Every GitHub request in a cycle counts against `MAX_REQUESTS_PER_POLL`;

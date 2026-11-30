@@ -6,9 +6,14 @@ import nodePath from "node:path";
 const MAX_AGE_MS = 45 * 24 * 60 * 60 * 1000; // prune entries older than 45 days
 
 export class SeenStore {
-	/** @param {string} path JSON state file */
-	constructor(path) {
+	/**
+	 * @param {string} path JSON state file
+	 * @param {{ now?: () => number }} [options] Clock that decides which entries are old enough to
+	 *   prune
+	 */
+	constructor(path, { now = Date.now } = {}) {
 		this.path = path;
+		this.now = now;
 		/** @type {Record<string, number>} key -> epoch ms recorded */
 		this.entries = {};
 		this.load();
@@ -81,7 +86,7 @@ export class SeenStore {
 		return `${n?.id ?? "?"}:${itemKey}`;
 	}
 
-	prune(now = Date.now()) {
+	prune(now = this.now()) {
 		this.entries = Object.fromEntries(
 			Object.entries(this.entries).filter(([, v]) => now - v <= MAX_AGE_MS),
 		);
