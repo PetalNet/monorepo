@@ -1,6 +1,6 @@
 // The few Socket.IO calls kuma-sync makes, spoken directly over Node's WebSocket (Engine.IO v4), so the tool has
 // no dependencies. Kuma has no REST API for monitors; its own UI uses these same events.
-// Kuma runs with disableAuth, so the server logs the socket in by itself and sends "autoLogin".
+// Kuma runs with disableAuth, so the server logs the socket in by itself and sends "autoLogin" after the lists.
 
 import type { KumaMonitor } from "./plan.ts";
 
@@ -18,12 +18,18 @@ interface Ack {
 	id?: number;
 }
 
+const NEEDED = ["autoLogin", "monitorList", "dockerHostList"];
+
 export class Kuma {
 	monitors: Record<string, KumaMonitor & Record<string, unknown>> = {};
 	dockerHosts: DockerHost[] = [];
 	#ws: WebSocket;
 	#next = 0;
-	#acks = new Map<number, (value: unknown[]) => void>();
+	#acks = new Map<
+		number,
+		{ resolve: (value: unknown[]) => void; reject: (error: Error) => void }
+	>();
+	#closed: Error | undefined;
 
 	private constructor(ws: WebSocket) {
 		this.#ws = ws;
@@ -34,35 +40,55 @@ export class Kuma {
 		const kuma = new Kuma(ws);
 		return new Promise((resolve, reject) => {
 			const seen = new Set<string>();
-			const timer = setTimeout(() => {
+			const fail = (error: Error) => {
+				clearTimeout(timer);
 				ws.close();
-				reject(
+				reject(error);
+			};
+			const timer = setTimeout(() => {
+				fail(
 					new Error(
-						`Kuma at ${base} did not send ${["autoLogin", "monitorList", "dockerHostList"].filter((e) => !seen.has(e)).join(", ")}`,
+						`Kuma at ${base} did not send ${NEEDED.filter((e) => !seen.has(e)).join(", ")}`,
 					),
 				);
 			}, timeoutMs);
-			ws.addEventListener("error", () => reject(new Error(`cannot reach Kuma at ${base}`)));
+			ws.addEventListener("error", () => {
+				fail(new Error(`cannot reach Kuma at ${base}`));
+			});
+			ws.addEventListener("close", () => {
+				kuma.#closed = new Error("Kuma closed the connection");
+				for (const ack of kuma.#acks.values()) {
+					ack.reject(kuma.#closed);
+				}
+				kuma.#acks.clear();
+				fail(kuma.#closed);
+			});
 			ws.addEventListener("message", ({ data }) => {
 				const text = String(data);
-				if (text.startsWith("0")) ws.send("40");
-				else if (text === "2") ws.send("3");
-				else if (text.startsWith("43")) {
+				if (text.startsWith("0")) {
+					ws.send("40");
+				} else if (text === "2") {
+					ws.send("3");
+				} else if (text.startsWith("44")) {
+					fail(new Error(`Kuma refused the Socket.IO connection: ${text.slice(2)}`));
+				} else if (text.startsWith("43")) {
 					const [, id, body] = /^43(\d+)(.*)$/s.exec(text) ?? [];
-					kuma.#acks.get(Number(id))?.(JSON.parse(body ?? "[]"));
+					kuma.#acks.get(Number(id))?.resolve(JSON.parse(body ?? "[]"));
 					kuma.#acks.delete(Number(id));
 				} else if (text.startsWith("42")) {
 					const [event, payload] = JSON.parse(text.slice(2)) as [string, unknown];
 					if (event === "loginRequired") {
-						clearTimeout(timer);
-						ws.close();
-						reject(new Error("Kuma asks for a login; kuma-sync expects disableAuth"));
+						fail(new Error("Kuma asks for a login; kuma-sync expects disableAuth"));
 						return;
 					}
-					if (event === "monitorList") kuma.monitors = payload as Kuma["monitors"];
-					if (event === "dockerHostList") kuma.dockerHosts = payload as DockerHost[];
+					if (event === "monitorList") {
+						kuma.monitors = payload as Kuma["monitors"];
+					}
+					if (event === "dockerHostList") {
+						kuma.dockerHosts = payload as DockerHost[];
+					}
 					seen.add(event);
-					if (seen.has("autoLogin") && seen.has("monitorList") && seen.has("dockerHostList")) {
+					if (NEEDED.every((e) => seen.has(e))) {
 						clearTimeout(timer);
 						resolve(kuma);
 					}
@@ -72,14 +98,21 @@ export class Kuma {
 	}
 
 	async call(event: string, ...args: unknown[]): Promise<Ack> {
+		if (this.#closed) {
+			throw this.#closed;
+		}
 		const id = this.#next++;
 		const reply = new Promise<unknown[]>((resolve, reject) => {
-			this.#acks.set(id, resolve);
-			setTimeout(() => reject(new Error(`Kuma did not answer ${event}`)), 30_000).unref();
+			this.#acks.set(id, { resolve, reject });
+			setTimeout(() => {
+				reject(new Error(`Kuma did not answer ${event}`));
+			}, 30_000).unref();
 		});
 		this.#ws.send(`42${id}${JSON.stringify([event, ...args])}`);
 		const [ack] = (await reply) as [Ack];
-		if (!ack?.ok) throw new Error(`Kuma ${event} failed: ${ack?.msg ?? "no reason given"}`);
+		if (!ack?.ok) {
+			throw new Error(`Kuma ${event} failed: ${ack?.msg ?? "no reason given"}`);
+		}
 		return ack;
 	}
 

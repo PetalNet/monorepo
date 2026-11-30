@@ -5,7 +5,8 @@ Gives every Authentik app on the lab an Uptime Kuma monitor, and keeps the monit
 
 ```sh
 node src/main.ts                 # print the plan, change nothing
-node src/main.ts --apply         # create, update and pause monitors to match
+node src/main.ts --apply         # create, update, resume and pause monitors to match
+node src/main.ts --apply --force # also when that pauses half or more of its monitors
 node src/main.ts --host user@ip  # docker host to read (default docker@10.10.10.14)
 ```
 
@@ -28,6 +29,12 @@ Traefik route, Tailscale backends on a Mac that sleeps, and loopback-only system
 cannot reach.
 
 The monitors it owns carry a description starting `kuma-sync <host>`. It never edits or deletes any other monitor;
-it lists hand-made monitors that look at a host it now covers, so a person can retire them. A monitor whose app
-leaves Authentik is paused, not deleted, so its history stays. New monitors have no notification: alert delivery is
-a later step of the plan.
+it lists hand-made monitors that look at a host it now covers, so a person can retire them. Don't change that
+description or clone a managed monitor: a changed one gets a duplicate, and a clone is edited as if it were managed.
+An edit only rewrites the fields kuma-sync owns (name, description, type, URL, container), so notifications, groups
+and intervals set by hand stay.
+
+A monitor is paused only when its app leaves Authentik or becomes a demo, never because the app is down or lost its
+route this run; it is resumed when the app comes back. Any failed read fails the run, Authentik returning no apps
+stops it, and pausing half or more of its monitors needs `--force`. New monitors have no notification: alert
+delivery is a later step of the plan.

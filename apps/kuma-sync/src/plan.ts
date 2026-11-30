@@ -48,6 +48,13 @@ export interface Listeners {
 	lanPorts: Set<number>;
 }
 
+export interface Snapshot {
+	apps: AuthentikApp[];
+	routers: TraefikRouter[];
+	services: TraefikService[];
+	listeners: Listeners;
+}
+
 export type Target = { type: "docker"; docker_container: string } | { type: "http"; url: string };
 
 export interface Desired {
@@ -68,6 +75,9 @@ export interface Plan {
 	skipped: Skipped[];
 	create: Desired[];
 	update: { id: number; desired: Desired }[];
+	resume: number[];
+	// Only monitors whose app has left Authentik (or became a demo). A lab app whose backend is down or has no
+	// route keeps its monitor: a down app is what the monitor is for.
 	pause: { id: number; host: string }[];
 	// Hand-made monitors that already look at a managed host: left alone, listed for a person to retire.
 	overlaps: { id: number; name: string; host: string }[];
@@ -81,7 +91,9 @@ export const managedHost = (m: KumaMonitor) =>
 	m.description?.startsWith(MARK) ? (m.description.slice(MARK.length).split(" ")[0] ?? null) : null;
 
 const hostOf = (url: string | null | undefined) => {
-	if (!url || !/^https?:\/\//.test(url)) return null;
+	if (!url || !/^https?:\/\//.test(url)) {
+		return null;
+	}
 	try {
 		return new URL(url).hostname;
 	} catch {
@@ -94,56 +106,73 @@ const routerHosts = (rule: string) =>
 		[...(m[1] ?? "").matchAll(/`([^`]+)`/g)].map((h) => h[1]),
 	);
 
-// The router that serves the app's pages: never Authentik's outpost callback, and a plain Host rule over a
-// path-specific one (an analytics script or API path routed elsewhere is not the app).
+// Authentik's forward-auth callback is a path on the app's own host: PathPrefix(`/outpost.goauthentik.io/`).
+const isOutpost = (rule: string) =>
+	[...rule.matchAll(/Path(?:Prefix)?\(`([^`]*)`\)/g)].some((m) =>
+		(m[1] ?? "").startsWith("/outpost.goauthentik.io/"),
+	);
+
+// The router that serves the app's pages: never Authentik's outpost callback, a plain Host rule over a
+// path-specific one (an analytics script or API path routed elsewhere is not the app), and the first one whose
+// service has a server (an http-to-https redirect router has none).
 export function backend(host: string, routers: TraefikRouter[], services: TraefikService[]) {
 	const candidates = routers
 		.filter((r) => r.status !== "disabled" && r.rule && routerHosts(r.rule).includes(host))
-		.filter((r) => !r.rule!.includes("outpost.goauthentik.io"))
-		.sort((a, b) => {
+		.filter((r) => !isOutpost(r.rule!))
+		.toSorted((a, b) => {
 			const pa = /Path/.test(a.rule!) ? 1 : 0;
 			const pb = /Path/.test(b.rule!) ? 1 : 0;
 			return pa - pb || (b.priority ?? 0) - (a.priority ?? 0);
 		});
-	const router = candidates[0];
-	if (!router) return null;
-	const provider = router.name.split("@")[1];
-	const name =
-		router.service.includes("@") || !provider ? router.service : `${router.service}@${provider}`;
-	const service = services.find((s) => s.name === name || s.name === router.service);
-	return service?.loadBalancer?.servers?.[0]?.url ?? null;
+	for (const router of candidates) {
+		const provider = router.name.split("@")[1];
+		const name =
+			router.service.includes("@") || !provider ? router.service : `${router.service}@${provider}`;
+		const service = services.find((s) => s.name === name || s.name === router.service);
+		const url = service?.loadBalancer?.servers?.[0]?.url;
+		if (url) {
+			return url;
+		}
+	}
+	return null;
 }
 
 export function target(url: string, config: Config, listeners: Listeners): Target | string {
 	const u = new URL(url);
-	if (u.hostname.endsWith(".ts.net")) return "served from a Mac over Tailscale, which sleeps";
-	if (!["127.0.0.1", "localhost", config.self].includes(u.hostname)) return { type: "http", url };
-	const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+	const scheme = u.protocol === "https:" ? "https:" : "http:";
+	if (u.hostname.endsWith(".ts.net")) {
+		return "served from a Mac over Tailscale, which sleeps";
+	}
+	if (!["127.0.0.1", "localhost", "[::1]", config.self].includes(u.hostname)) {
+		return { type: "http", url: scheme === u.protocol ? url : `${scheme}//${u.host}${u.pathname}` };
+	}
+	const port = Number(u.port || (scheme === "https:" ? 443 : 80));
 	const container = listeners.containers.get(port);
-	if (container) return { type: "docker", docker_container: container };
-	if (listeners.lanPorts.has(port))
-		return { type: "http", url: `${u.protocol}//${config.self}:${port}${u.pathname}` };
+	if (container) {
+		return { type: "docker", docker_container: container };
+	}
+	if (listeners.lanPorts.has(port)) {
+		return { type: "http", url: `${scheme}//${config.self}:${port}${u.pathname}` };
+	}
 	return `listens on ${u.hostname}:${port} only, which Kuma's container can't reach`;
 }
 
-export function plan(
-	apps: AuthentikApp[],
-	routers: TraefikRouter[],
-	services: TraefikService[],
-	listeners: Listeners,
-	monitors: KumaMonitor[],
-	config: Config,
-): Plan {
+export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config): Plan {
+	const { apps, routers, services, listeners } = snapshot;
 	const skip = new RegExp(config.skip, "i");
 	const byHost = new Map<string, AuthentikApp[]>();
 	for (const app of apps) {
 		const host = hostOf(app.launch_url ?? app.meta_launch_url);
-		if (host) byHost.set(host, [...(byHost.get(host) ?? []), app]);
+		if (host) {
+			byHost.set(host, [...(byHost.get(host) ?? []), app]);
+		}
 	}
 
 	const desired: Desired[] = [];
 	const skipped: Skipped[] = [];
-	for (const [host, group] of [...byHost].sort(([a], [b]) => a.localeCompare(b))) {
+	// Lab apps that should have a monitor, whether or not this run could resolve their backend.
+	const lab = new Set<string>();
+	for (const [host, group] of [...byHost].toSorted(([a], [b]) => a.localeCompare(b))) {
 		const slugs = group.map((a) => a.slug);
 		const no = (reason: string) => skipped.push({ host, slugs, reason });
 		if (!config.domains.some((d) => host === d || host.endsWith(`.${d}`))) {
@@ -155,6 +184,7 @@ export function plan(
 			no("demo or preview");
 			continue;
 		}
+		lab.add(host);
 		const url = backend(host, routers, services);
 		if (!url) {
 			no("no Traefik route");
@@ -174,19 +204,30 @@ export function plan(
 	const managed = new Map<string, KumaMonitor>();
 	for (const m of monitors) {
 		const host = managedHost(m);
-		if (host) managed.set(host, m);
+		if (host) {
+			managed.set(host, m);
+		}
 	}
 	const wanted = new Set(desired.map((d) => d.host));
 
 	const create: Desired[] = [];
 	const update: Plan["update"] = [];
+	const resume: number[] = [];
 	for (const d of desired) {
 		const m = managed.get(d.host);
-		if (!m) create.push(d);
-		else if (differs(m, d)) update.push({ id: m.id, desired: d });
+		if (!m) {
+			create.push(d);
+			continue;
+		}
+		if (differs(m, d)) {
+			update.push({ id: m.id, desired: d });
+		}
+		if (!m.active) {
+			resume.push(m.id);
+		}
 	}
 	const pause = [...managed]
-		.filter(([host, m]) => !wanted.has(host) && Boolean(m.active))
+		.filter(([host, m]) => !lab.has(host) && Boolean(m.active))
 		.map(([host, m]) => ({ id: m.id, host }));
 	const overlaps = monitors
 		.filter((m) => !managedHost(m))
@@ -195,13 +236,112 @@ export function plan(
 			return host && wanted.has(host) ? [{ id: m.id, name: m.name, host }] : [];
 		});
 
-	return { desired, skipped, create, update, pause, overlaps };
+	return { desired, skipped, create, update, resume, pause, overlaps };
 }
 
 function differs(m: KumaMonitor, d: Desired) {
-	if (m.name !== d.name || m.type !== d.target.type || m.description !== description(d))
+	if (m.name !== d.name || m.type !== d.target.type || m.description !== description(d)) {
 		return true;
+	}
 	return d.target.type === "docker"
 		? m.docker_container !== d.target.docker_container
 		: m.url !== d.target.url;
+}
+
+// The fields kuma-sync owns. An update sends only these over the existing monitor, so notifications, groups,
+// intervals and anything else a person tuned stay as they are.
+export function owned(d: Desired, dockerHost: number | null) {
+	return {
+		type: d.target.type,
+		name: d.name,
+		description: description(d),
+		url: d.target.type === "http" ? d.target.url : "https://",
+		docker_container: d.target.type === "docker" ? d.target.docker_container : "",
+		docker_host: d.target.type === "docker" ? dockerHost : null,
+	};
+}
+
+export const edited = (
+	existing: Record<string, unknown>,
+	d: Desired,
+	dockerHost: number | null,
+) => ({
+	...existing,
+	...owned(d, dockerHost),
+});
+
+// A new monitor, from Kuma's own form defaults. A backend that answers at all (even 401 or a redirect to its
+// login) is up; a refused connection, timeout or 5xx is down. No notification yet: alert delivery is the
+// one-bot step of the plan.
+export function created(d: Desired, dockerHost: number | null) {
+	return {
+		...owned(d, dockerHost),
+		parent: null,
+		method: "GET",
+		interval: 60,
+		retryInterval: 60,
+		resendInterval: 0,
+		maxretries: 2,
+		timeout: 48,
+		maxredirects: 0,
+		accepted_statuscodes: ["200-299", "300-399", "400-499"],
+		ignoreTls: true,
+		upsideDown: false,
+		expiryNotification: false,
+		domainExpiryNotification: false,
+		notificationIDList: {},
+		active: true,
+		protocol: null,
+		location: "world",
+		ipFamily: null,
+		wsSubprotocol: "",
+		saveResponse: false,
+		saveErrorResponse: true,
+		responseMaxLength: 1024,
+		dns_resolve_type: "A",
+		dns_resolve_server: "",
+		proxyId: null,
+		basic_auth_user: "",
+		basic_auth_pass: "",
+		bearer_token: "",
+		authMethod: null,
+		httpBodyEncoding: "json",
+		kafkaProducerBrokers: [],
+		kafkaProducerSaslOptions: { mechanism: "None" },
+		rabbitmqNodes: [],
+		conditions: [],
+		cacheBust: false,
+		gamedigGivenPortOnly: true,
+		remote_browser: null,
+		screenshot_delay: 0,
+	};
+}
+
+// The docker host's answer: one JSON line each for the Authentik apps, Traefik routers, Traefik services,
+// `docker ps` and the listening addresses.
+export function parseSnapshot(stdout: string): Snapshot {
+	const lines = stdout.split("\n").filter(Boolean);
+	if (lines.length !== 5) {
+		throw new Error(`expected 5 lines from the docker host, got ${lines.length}`);
+	}
+	const [apps, routers, services, ps, ss] = lines.map((l) => JSON.parse(l)) as [
+		AuthentikApp[],
+		TraefikRouter[],
+		TraefikService[],
+		{ Names: string; Ports: string }[],
+		string[],
+	];
+	const listeners: Listeners = { containers: new Map(), lanPorts: new Set() };
+	for (const { Names, Ports } of ps) {
+		for (const m of Ports.matchAll(/(?:[\d.]+|\[::\]):(\d+)->\d+\/tcp/g)) {
+			listeners.containers.set(Number(m[1]), Names);
+		}
+	}
+	for (const addr of ss) {
+		const m = /^(0\.0\.0\.0|\*|\[::\]):(\d+)$/.exec(addr);
+		if (m) {
+			listeners.lanPorts.add(Number(m[2]));
+		}
+	}
+	return { apps, routers, services, listeners };
 }

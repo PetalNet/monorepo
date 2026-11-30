@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
 
 import {
+	backend,
 	description,
+	edited,
+	parseSnapshot,
 	plan,
 	type AuthentikApp,
 	type Config,
 	type KumaMonitor,
 	type Listeners,
+	type Snapshot,
 } from "./plan.ts";
 
-const config: Config = { domains: ["example.dev"], skip: "demo|preview", self: "10.0.0.14" };
+const config: Config = {
+	domains: ["example.dev"],
+	skip: String.raw`\b(demo|preview)\b`,
+	self: "10.0.0.14",
+};
 
 const listeners: Listeners = {
 	containers: new Map([
@@ -26,8 +34,8 @@ const proxy = (slug: string, name: string, url: string): AuthentikApp => ({
 	provider_obj: { component: "ak-provider-proxy-form" },
 });
 
-// A forward-auth app: the outpost callback goes to Authentik, a higher-priority path router goes elsewhere,
-// and the plain Host router is the app.
+// A forward-auth app: the outpost callback goes to Authentik, a higher-priority path router goes elsewhere, a
+// redirect router has no servers, and the plain Host router is the app.
 const routers = [
 	{
 		name: "board-outpost@file",
@@ -41,6 +49,12 @@ const routers = [
 		service: "analytics",
 		priority: 90,
 	},
+	{
+		name: "board-redirect@file",
+		rule: "Host(`board.example.dev`)",
+		service: "noop@internal",
+		priority: 20,
+	},
 	{ name: "board@file", rule: "Host(`board.example.dev`)", service: "board", priority: 10 },
 	{
 		name: "media@file",
@@ -49,13 +63,15 @@ const routers = [
 	},
 	{ name: "cloud@file", rule: "Host(`cloud.example.dev`)", service: "cloud" },
 	{ name: "local@file", rule: "Host(`local.example.dev`)", service: "local" },
+	{ name: "democracy@file", rule: "Host(`democracy.example.dev`)", service: "media" },
 ];
 const services = [
 	{ name: "auth@file", loadBalancer: { servers: [{ url: "http://127.0.0.1:9000" }] } },
 	{ name: "analytics@file", loadBalancer: { servers: [{ url: "http://127.0.0.1:8000" }] } },
+	{ name: "noop@internal" },
 	{ name: "board@file", loadBalancer: { servers: [{ url: "http://127.0.0.1:4173" }] } },
 	{ name: "media@file", loadBalancer: { servers: [{ url: "http://10.0.0.15:8096" }] } },
-	{ name: "cloud@file", loadBalancer: { servers: [{ url: "http://127.0.0.1:32810/" }] } },
+	{ name: "cloud@file", loadBalancer: { servers: [{ url: "h2c://127.0.0.1:32810/" }] } },
 	{ name: "local@file", loadBalancer: { servers: [{ url: "http://127.0.0.1:7682" }] } },
 ];
 
@@ -70,17 +86,20 @@ const apps = [
 	proxy("tv", "TV", "https://tv.example.dev"),
 	proxy("cloud", "Cloud", "https://cloud.example.dev"),
 	proxy("local", "Local", "https://local.example.dev"),
+	proxy("democracy", "Democracy", "https://democracy.example.dev"),
 	proxy("board-demo", "Board demo", "https://board-demo.example.dev"),
 	proxy("gone", "Gone", "https://gone.example.dev"),
 	{ slug: "chat", name: "Chat client", launch_url: "https://chat.other.com" },
 	{ slug: "native", name: "Native", launch_url: "dev.example.native:" },
 ];
 
+const snapshot: Snapshot = { apps, routers, services, listeners };
+
 describe("plan", () => {
-	const p = plan(apps, routers, services, listeners, [], config);
+	const p = plan(snapshot, [], config);
 	const by = (host: string) => p.desired.find((d) => d.host === host);
 
-	it("checks the container behind a forward-auth app, not Authentik or a path route", () => {
+	it("checks the container behind a forward-auth app, past the outpost, path and redirect routers", () => {
 		expect(by("board.example.dev")).toEqual({
 			host: "board.example.dev",
 			name: "Board",
@@ -89,18 +108,29 @@ describe("plan", () => {
 		});
 	});
 
+	it("treats only an outpost path as the outpost, not the string anywhere in the rule", () => {
+		const sneaky = [
+			{
+				name: "x@file",
+				rule: "Host(`x.example.dev`) && HeadersRegexp(`Referer`, `evil.com/?outpost.goauthentik.io`)",
+				service: "board",
+			},
+		];
+		expect(backend("x.example.dev", sneaky, services)).toBe("http://127.0.0.1:4173");
+	});
+
 	it("finds a host listed second in a router rule and keeps a remote backend's address", () => {
 		expect(by("tv.example.dev")?.target).toEqual({ type: "http", url: "http://10.0.0.15:8096" });
 	});
 
-	it("rewrites a LAN-wide loopback backend to the host address Kuma can reach", () => {
+	it("rewrites a LAN-wide loopback backend to an http URL on the host address Kuma can reach", () => {
 		expect(by("cloud.example.dev")?.target).toEqual({
 			type: "http",
 			url: "http://10.0.0.14:32810/",
 		});
 	});
 
-	it("skips what it cannot or should not check, with the reason", () => {
+	it("skips what it cannot or should not check, with the reason, matching demo only as a word", () => {
 		expect(p.skipped.map((s) => [s.host, s.reason])).toEqual([
 			["board-demo.example.dev", "demo or preview"],
 			["chat.other.com", "outside the lab's domains"],
@@ -110,13 +140,14 @@ describe("plan", () => {
 		expect(p.desired.map((d) => d.host)).toEqual([
 			"board.example.dev",
 			"cloud.example.dev",
+			"democracy.example.dev",
 			"tv.example.dev",
 		]);
 	});
 });
 
 describe("reconcile", () => {
-	const first = plan(apps, routers, services, listeners, [], config);
+	const first = plan(snapshot, [], config);
 	const as = (id: number, host: string, over: Partial<KumaMonitor> = {}): KumaMonitor => {
 		const d = first.desired.find((x) => x.host === host)!;
 		return {
@@ -130,43 +161,53 @@ describe("reconcile", () => {
 			...over,
 		};
 	};
+	const all = () => first.desired.map((d, i) => as(i + 1, d.host));
+	const unchanged = (p: ReturnType<typeof plan>) => [p.create, p.update, p.resume, p.pause];
 
 	it("creates everything on an empty Kuma and nothing on a second run", () => {
-		expect(first.create).toHaveLength(3);
-		const monitors = [
-			as(1, "board.example.dev"),
-			as(2, "cloud.example.dev"),
-			as(3, "tv.example.dev"),
-		];
-		const again = plan(apps, routers, services, listeners, monitors, config);
-		expect([again.create, again.update, again.pause]).toEqual([[], [], []]);
+		expect(first.create).toHaveLength(4);
+		expect(unchanged(plan(snapshot, all(), config))).toEqual([[], [], [], []]);
 	});
 
-	it("updates a monitor whose backend moved, and pauses one whose app is gone", () => {
+	it("keeps the monitor of an app whose container is down", () => {
+		const down = {
+			...snapshot,
+			listeners: { containers: new Map(), lanPorts: listeners.lanPorts },
+		};
+		const p = plan(down, all(), config);
+		expect(p.skipped.find((s) => s.host === "board.example.dev")?.reason).toMatch(/can't reach/);
+		expect(unchanged(p)).toEqual([[], [], [], []]);
+	});
+
+	it("updates a monitor whose backend moved, and pauses only one whose app left Authentik", () => {
 		const monitors = [
 			as(1, "board.example.dev", { docker_container: "old-board" }),
-			as(2, "cloud.example.dev"),
-			as(3, "tv.example.dev"),
+			...all().slice(1),
 			{
-				id: 4,
+				id: 8,
 				name: "Old",
 				type: "http",
 				url: "http://x",
 				description: "kuma-sync old.example.dev (authentik: old)",
-				active: 1,
+				active: true,
 			},
 			{
-				id: 5,
+				id: 9,
 				name: "Older",
 				type: "http",
 				url: "http://x",
 				description: "kuma-sync older.example.dev (authentik: o)",
-				active: 0,
+				active: false,
 			},
 		];
-		const p = plan(apps, routers, services, listeners, monitors, config);
+		const p = plan(snapshot, monitors, config);
 		expect(p.update.map((u) => u.id)).toEqual([1]);
-		expect(p.pause).toEqual([{ id: 4, host: "old.example.dev" }]);
+		expect(p.pause).toEqual([{ id: 8, host: "old.example.dev" }]);
+	});
+
+	it("resumes a paused monitor whose app is back", () => {
+		const monitors = [as(1, "board.example.dev", { active: false }), ...all().slice(1)];
+		expect(plan(snapshot, monitors, config).resume).toEqual([1]);
 	});
 
 	it("never touches a hand-made monitor, but reports one on a managed host", () => {
@@ -177,8 +218,50 @@ describe("reconcile", () => {
 			url: "https://board.example.dev/",
 			description: null,
 		};
-		const p = plan(apps, routers, services, listeners, [hand], config);
+		const p = plan(snapshot, [hand], config);
 		expect(p.overlaps).toEqual([{ id: 9, name: "Board (public)", host: "board.example.dev" }]);
 		expect([...p.update, ...p.pause].some((x) => x.id === 9)).toBe(false);
+	});
+
+	it("keeps what a person tuned when it edits a monitor", () => {
+		const existing = {
+			id: 1,
+			name: "Old",
+			notificationIDList: { 3: true },
+			parent: 7,
+			interval: 300,
+			maxretries: 5,
+		};
+		const d = first.desired.find((x) => x.host === "board.example.dev")!;
+		const out = edited(existing, d, 2);
+		expect(out).toMatchObject({
+			notificationIDList: { 3: true },
+			parent: 7,
+			interval: 300,
+			maxretries: 5,
+		});
+		expect(out).toMatchObject({
+			name: "Board",
+			type: "docker",
+			docker_container: "board-app",
+			docker_host: 2,
+		});
+	});
+});
+
+describe("parseSnapshot", () => {
+	it("reads published container ports and LAN-wide listeners, and rejects a short answer", () => {
+		const ps = [
+			{ Names: "board-app", Ports: "127.0.0.1:4173->4173/tcp, 10.0.0.14:2283->2283/tcp" },
+		];
+		const ss = ["0.0.0.0:32810", "127.0.0.1:7682", "[::]:9010", "*:8080"];
+		const stdout = [[], [], [], ps, ss].map((x) => JSON.stringify(x)).join("\n") + "\n";
+		const s = parseSnapshot(stdout);
+		expect([...s.listeners.containers]).toEqual([
+			[4173, "board-app"],
+			[2283, "board-app"],
+		]);
+		expect([...s.listeners.lanPorts]).toEqual([32810, 9010, 8080]);
+		expect(() => parseSnapshot("[]\n[]\n")).toThrow(/expected 5 lines/);
 	});
 });
