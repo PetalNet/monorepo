@@ -10,23 +10,37 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 const credsPath =
-	process.env.SELF_NOTE_CREDS ?? path.join(homedir(), ".claude", "shared", "janet-notes-account.json");
+	process.env["SELF_NOTE_CREDS"] ??
+	path.join(homedir(), ".claude", "shared", "janet-notes-account.json");
 
 let message = process.argv.slice(2).join(" ").trim();
-if (!message && !process.stdin.isTTY) message = readFileSync(0, "utf8").trim();
+
+if (!message && !process.stdin.isTTY) {
+	message = readFileSync(0, "utf8").trim();
+}
+
 if (!message) {
 	console.error("usage: self-note <message>   (or pipe text in)");
 	process.exit(2);
 }
 
 const creds = JSON.parse(readFileSync(credsPath, "utf8")) as Record<string, unknown>;
-const { homeserver, room_id: room, access_token: token } = creds;
-if (typeof homeserver !== "string" || typeof room !== "string" || typeof token !== "string") {
-	console.error(`self-note: ${credsPath} needs homeserver, room_id and access_token`);
-	process.exit(1);
-}
+const field = (name: string): string => {
+	const value = creds[name];
 
-const txn = `sn${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+	if (typeof value !== "string" || !value) {
+		console.error(`self-note: ${credsPath} needs ${name}`);
+		process.exit(1);
+	}
+
+	return value;
+};
+
+const homeserver = field("homeserver");
+const room = field("room_id");
+const token = field("access_token");
+
+const txn = `sn${Date.now().toString()}_${Math.floor(Math.random() * 1e6).toString()}`;
 const response = await fetch(
 	`${homeserver}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.room.message/${txn}`,
 	{
@@ -42,8 +56,10 @@ const response = await fetch(
 	},
 );
 const body = (await response.json().catch(() => ({}))) as { event_id?: string };
+
 if (!response.ok || !body.event_id) {
-	console.error(`self-note: post failed with HTTP ${response.status}`);
+	console.error(`self-note: post failed with HTTP ${response.status.toString()}`);
 	process.exit(1);
 }
+
 console.log(`self-note posted: ${body.event_id}`);
