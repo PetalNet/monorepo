@@ -211,7 +211,10 @@ export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config
 			continue;
 		}
 
-		const live = group.filter((a) => !skip.test(a.slug) && !skip.test(a.name));
+		// Sorted by slug: Authentik's order for apps on one host isn't stable, and the name and slugs must be.
+		const live = group
+			.filter((a) => !skip.test(a.slug) && !skip.test(a.name))
+			.toSorted((a, b) => a.slug.localeCompare(b.slug, "en"));
 
 		if (live.length === 0) {
 			no("demo or preview");
@@ -240,7 +243,12 @@ export function plan(snapshot: Snapshot, monitors: KumaMonitor[], config: Config
 		const named =
 			live.find((a) => a.provider_obj?.component === "ak-provider-proxy-form") ?? live[0];
 
-		desired.push({ host, name: named?.name ?? host, slugs: live.map((a) => a.slug), target: t });
+		desired.push({
+			host,
+			name: named?.name ?? host,
+			slugs: live.map((a) => a.slug),
+			target: t,
+		});
 	}
 
 	const managed = new Map<string, KumaMonitor>();
