@@ -208,6 +208,17 @@ describe("reconcile", () => {
 		const reordered = { ...snapshot, apps: snapshot.apps.toReversed() };
 
 		expect(unchanged(plan(reordered, all(), config))).toEqual([[], [], [], []]);
+
+		// Two differently named non-proxy apps on one host: the name must not follow Authentik's order.
+		const twins = [
+			{ slug: "tv-b", name: "Beta", launch_url: "https://tv.example.dev" },
+			{ slug: "tv-a", name: "Alpha", launch_url: "https://tv.example.dev" },
+		];
+		const names = [twins, twins.toReversed()].map(
+			(apps) => plan({ ...snapshot, apps }, [], config).desired[0]?.name,
+		);
+
+		expect(names).toEqual(["Alpha", "Alpha"]);
 	});
 
 	it("creates everything on an empty Kuma and nothing on a second run", () => {
