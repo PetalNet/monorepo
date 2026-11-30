@@ -15,6 +15,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 // Sign-ups need the invite code from SIGNUP_CODE; with it unset, nobody can sign up.
 function codeMatches(code: string | undefined): boolean {
 	const expected = SIGNUP_CODE.trim();
+
 	return Boolean(expected) && timingSafeEqual(digest(code ?? ""), digest(expected));
 }
 
