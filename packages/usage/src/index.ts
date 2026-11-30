@@ -20,7 +20,7 @@ import { readGoogleAi } from "./google-ai.ts";
 import { readLocalLlm } from "./local-llm.ts";
 import { readMeta } from "./meta.ts";
 import { readTMobile } from "./tmobile.ts";
-import type { ServiceReport, SourceConfig, SourceDeps } from "./types.ts";
+import type { ServiceName, ServiceReport, SourceConfig, SourceDeps } from "./types.ts";
 
 export type * from "./types.ts";
 export { defaultSourceDeps, parseResetTimestamp, sourceConfigFromEnv } from "./shared.ts";
@@ -46,22 +46,38 @@ export function withHealth(report: ServiceReport, nowMs: number): ServiceReport 
 	return { ...report, health: report.status === "ok" ? (stale ? "stale" : "ok") : "error" };
 }
 
-/** Reads every lab usage source concurrently. */
+/**
+ * Reads every lab usage source concurrently. A source that throws, such as a command that cannot be
+ * started, becomes that source's error report instead of failing the whole reading.
+ */
 export async function readAllServices(
 	config: SourceConfig,
 	deps: SourceDeps,
 ): Promise<ServiceReport[]> {
-	const reports = await Promise.all([
-		readClaude(config, deps),
-		readGoogleAi(config, deps),
-		readCodex(config, deps),
-		readCloudflareAi(config, deps),
-		readGitHubActions(config, deps),
-		readTMobile(config, deps),
-		readAmp(config, deps),
-		readLocalLlm(config, deps),
-		readMeta(),
-	]);
+	const sources: [ServiceName, () => Promise<ServiceReport>][] = [
+		["claude", () => readClaude(config, deps)],
+		["google-ai", () => readGoogleAi(config, deps)],
+		["codex", () => readCodex(config, deps)],
+		["cloudflare-ai", () => readCloudflareAi(config, deps)],
+		["github-actions", () => readGitHubActions(config, deps)],
+		["tmobile", () => readTMobile(config, deps)],
+		["amp", () => readAmp(config, deps)],
+		["local-llm", () => readLocalLlm(config, deps)],
+		["meta", () => readMeta()],
+	];
+	const reports = await Promise.all(
+		sources.map(async ([service, read]): Promise<ServiceReport> => {
+			try {
+				return await read();
+			} catch (thrown) {
+				// Only an errno-style code such as ENOEXEC: a message can carry command arguments.
+				const code = (thrown as { code?: unknown } | null)?.code;
+				const error = typeof code === "string" ? `source failed (${code})` : "source failed";
+
+				return { service, status: "error", summary: error, limits: [], error };
+			}
+		}),
+	);
 
 	return reports.map((report) => withHealth(report, deps.now()));
 }
