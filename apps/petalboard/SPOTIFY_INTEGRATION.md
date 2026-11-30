@@ -113,7 +113,7 @@ When a question has `type: "spotify_playlist"`, the response `value` is stored a
 - OAuth state parameter prevents CSRF attacks
 - Tokens are stored encrypted in the database
 - Only event hosts need Spotify accounts
-- Guests can search without authentication (uses host's token)
+- Guests can search without authentication (uses the app's client-credentials token, never the host's)
 
 ## Future Enhancements
 

@@ -2,22 +2,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { findEvent, findUser } = vi.hoisted(() => ({ findEvent: vi.fn(), findUser: vi.fn() }));
 
-vi.mock("$env/dynamic/private", () => ({
-	env: { SPOTIFY_CLIENT_ID: "client-id", SPOTIFY_CLIENT_SECRET: "client-secret" },
+vi.mock("$app/env/private", () => ({
+	SPOTIFY_CLIENT_ID: "client-id",
+	SPOTIFY_CLIENT_SECRET: "client-secret",
+	SPOTIFY_REDIRECT_URI: "",
 }));
 
-vi.mock("$lib/server/prisma", () => ({
-	prisma: { event: { findUnique: findEvent }, user: { findUnique: findUser } },
+vi.mock("#lib/server/prisma.ts", () => ({
+	prisma: { event: { findFirst: findEvent }, user: { findUnique: findUser } },
 }));
 
-import { invalidateClientCredentialsToken } from "$lib/server/spotify";
+import { invalidateClientCredentialsToken } from "#lib/server/spotify.ts";
+
 import { GET } from "./+server";
 
 function request(requestUrl: string) {
 	const url = new URL(requestUrl);
 
 	return GET({
-		cookies: { get: vi.fn(), getAll: vi.fn(), set: vi.fn(), delete: vi.fn(), serialize: vi.fn() },
+		cookies: {
+			get: vi.fn(),
+			getAll: vi.fn(),
+			set: vi.fn(),
+			delete: vi.fn(),
+			serialize: vi.fn(),
+			parse: vi.fn(),
+		},
 		fetch: globalThis.fetch,
 		getClientAddress: () => "127.0.0.1",
 		locals: { user: null },
@@ -63,7 +73,7 @@ describe("Spotify search", () => {
 		expect(await response.json()).toEqual({ tracks: { items: [{ id: "track-1" }] } });
 
 		expect(findEvent).toHaveBeenCalledWith({
-			where: { publicCode: "party" },
+			where: { publicCode: "party", questions: { some: { type: "spotify_playlist" } } },
 			select: { id: true },
 		});
 
@@ -104,6 +114,7 @@ describe("Spotify search", () => {
 		let resolveToken: (response: Response) => void = () => {
 			throw new Error("Token resolver was not initialized");
 		};
+
 		const tokenResponse = new Promise<Response>((resolve) => {
 			resolveToken = resolve;
 		});
@@ -129,6 +140,7 @@ describe("Spotify search", () => {
 
 	it("remints and retries once when the search token is unauthorized", async () => {
 		findEvent.mockResolvedValue({ id: "event-1" });
+
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()
 			.mockResolvedValueOnce(Response.json({ access_token: "stale-token", expires_in: 3600 }))
@@ -143,16 +155,19 @@ describe("Spotify search", () => {
 		);
 
 		expect(await response.json()).toEqual({ tracks: { items: [{ id: "track-1" }] } });
+
 		expect(fetch).toHaveBeenNthCalledWith(
 			2,
 			expect.stringContaining("https://api.spotify.com/v1/search?"),
 			expect.objectContaining({ headers: { Authorization: "Bearer stale-token" } }),
 		);
+
 		expect(fetch).toHaveBeenNthCalledWith(
 			4,
 			expect.stringContaining("https://api.spotify.com/v1/search?"),
 			expect.objectContaining({ headers: { Authorization: "Bearer fresh-token" } }),
 		);
+
 		expect(fetch).toHaveBeenCalledTimes(4);
 	});
 });

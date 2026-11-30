@@ -25,7 +25,12 @@ const { searchTracks } = vi.hoisted(() => ({
 	searchTracks: vi.fn(async () => ({ tracks: { items: [] } })),
 }));
 
-vi.mock("#lib/server/spotify.ts", () => ({ searchTracks, refreshAccessToken: vi.fn() }));
+vi.mock("#lib/server/spotify.ts", () => ({
+	searchTracks,
+	getClientCredentialsToken: vi.fn(async () => "app-token"),
+	invalidateClientCredentialsToken: vi.fn(),
+	SpotifySearchUnauthorizedError: class extends Error {},
+}));
 
 const dir = mkdtempSync(path.join(tmpdir(), "petalboard-spotify-search-"));
 
@@ -106,11 +111,11 @@ describe("guest Spotify search", () => {
 		expect(searchTracks).not.toHaveBeenCalled();
 	});
 
-	it("searches with the host's token for an event with a song question", async () => {
+	it("searches with the app's token, never the host's, for an event with a song question", async () => {
 		const response = await search("SONGS");
 
 		expect(response.status).toBe(200);
-		expect(searchTracks).toHaveBeenCalledWith("abba", "host-access-token");
+		expect(searchTracks).toHaveBeenCalledWith("abba", "app-token");
 	});
 
 	it("stops one address after its search budget", async () => {

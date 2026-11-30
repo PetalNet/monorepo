@@ -48,14 +48,16 @@ export const GET: RequestHandler = async ({ url, locals, request, getClientAddre
 	try {
 		let results: SpotifySearchResult;
 
+		const token = await getClientCredentialsToken();
+
 		try {
-			results = await searchTracks(query, await getClientCredentialsToken());
+			results = await searchTracks(query, token);
 		} catch (err) {
 			if (!(err instanceof SpotifySearchUnauthorizedError)) {
 				throw err;
 			}
 
-			invalidateClientCredentialsToken();
+			invalidateClientCredentialsToken(token);
 			results = await searchTracks(query, await getClientCredentialsToken());
 		}
 

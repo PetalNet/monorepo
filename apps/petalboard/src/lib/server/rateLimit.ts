@@ -3,7 +3,7 @@ const FIFTEEN_MINUTES = 15 * 60 * 1000;
 export const EMAIL_LIMIT = { limit: 3, windowMs: FIFTEEN_MINUTES };
 export const IP_LIMIT = { limit: 20, windowMs: FIFTEEN_MINUTES };
 export const SEND_LIMIT = { limit: 100, windowMs: 60 * 60 * 1000 };
-// Guests search the host's Spotify account while picking songs; typing sends one search per pause.
+// Guests search Spotify (on the app's token) while picking songs; typing sends one search per pause.
 // Roomy enough for a houseful of guests behind one NAT address picking several songs each.
 export const SPOTIFY_SEARCH_LIMIT = { limit: 300, windowMs: FIFTEEN_MINUTES };
 

@@ -154,8 +154,14 @@ export async function getClientCredentialsToken(): Promise<string> {
 	return clientCredentialsTokenRequest;
 }
 
-export function invalidateClientCredentialsToken(): void {
-	clientCredentialsToken = undefined;
+/**
+ * Drop the cached app token. Given the token Spotify rejected, only that one is dropped, so a
+ * straggling 401 for an old token cannot wipe the freshly minted one.
+ */
+export function invalidateClientCredentialsToken(failedToken?: string): void {
+	if (failedToken === undefined || clientCredentialsToken?.accessToken === failedToken) {
+		clientCredentialsToken = undefined;
+	}
 }
 
 export async function searchTracks(
