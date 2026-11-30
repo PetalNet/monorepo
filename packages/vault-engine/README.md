@@ -219,8 +219,8 @@ shows memory beside the tiers. Whatever delivers the checkout keeps it on janet-
 nothing in the engine writes to it. `vault reindex --memory` builds `<root>/memory.sqlite` from it:
 one source per top-level note (`AGENTS.md` aside), each heading section a passage, in the agent
 tier, titled with the note's path and the checkout's short commit; a section the secret scan flags
-is left out. It refuses a checkout whose notes differ from its commit, then rebuilds the claim
-index. Recall searches it beside the claim and transcript indexes.
+is left out. Notes are read from the checkout's commit, never its working tree, so the cited commit
+always holds the cited text. It then rebuilds the claim index. Recall searches it beside the claim and transcript indexes.
 
 An agent-tier claim may cite a memory note whole as `[[memory/<name>]]` (`source::`, `supports::`
 or `contradicts::`), which Obsidian resolves in the checkout. The note must be in the checkout when

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { sections } from "./migrate.ts";
@@ -21,21 +21,22 @@ export interface MemoryCheckout {
 	readonly commit: string;
 	/** The commit's time, ISO. */
 	readonly time: string;
-	/** Notes differ from the commit, so a citation of it would not hold their text. */
-	readonly dirty: boolean;
 	/** Note name (file name without `.md`) to its text. */
 	readonly notes: ReadonlyMap<string, string>;
 }
 
-const git = (dir: string, args: readonly string[]) =>
+const git = (dir: string, args: readonly string[], input?: string) =>
 	spawnSync("git", ["-C", dir, ...args], {
-		encoding: "utf8",
+		input,
+		maxBuffer: 1 << 30,
 		env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
 	});
 
 /**
- * The checkout's commit and every top-level note in it, or nothing when there is no checkout.
- * AGENTS.md is janet-memory's rules for writing notes, not a note.
+ * The checkout's commit and every top-level note in it, or nothing when there is no checkout. Notes
+ * are read from the commit, not the working tree, so a citation's commit always holds the text it
+ * cites, even while the checkout is being moved. AGENTS.md is janet-memory's rules for writing
+ * notes, not a note.
  */
 export function readMemory(root: string): MemoryCheckout | undefined {
 	const dir = memoryDir(root);
@@ -45,31 +46,53 @@ export function readMemory(root: string): MemoryCheckout | undefined {
 	}
 
 	const head = git(dir, ["log", "-1", "--format=%H%x1f%cI"]);
-	const [commit = "", time = ""] = head.stdout.trim().split("\u001F");
+	const [commit = "", time = ""] = head.stdout.toString().trim().split("\u001F");
 
 	if (head.status !== 0 || commit === "") {
-		throw new Error(`memory checkout ${dir} has no commit: ${head.stderr.trim()}`);
+		throw new Error(`memory checkout ${dir} has no commit: ${head.stderr.toString().trim()}`);
 	}
 
-	const status = git(dir, ["status", "--porcelain", "--", "*.md"]);
+	const names = git(dir, ["ls-tree", "-z", commit])
+		.stdout.toString()
+		.split("\0")
+		.filter(Boolean)
+		.flatMap((line) => {
+			const [meta = "", name = ""] = line.split("\t");
 
-	const notes = new Map(
-		readdirSync(dir, { withFileTypes: true })
-			.filter((entry) => entry.isFile() && entry.name.endsWith(".md") && entry.name !== "AGENTS.md")
-			.map((entry) => entry.name)
-			.toSorted()
-			.map((name) => [name.slice(0, -3), readFileSync(path.join(dir, name), "utf8")] as const),
+			return meta.split(" ")[1] === "blob" && name.endsWith(".md") && name !== "AGENTS.md"
+				? [name]
+				: [];
+		})
+		.toSorted();
+	const out = git(
+		dir,
+		["cat-file", "--batch"],
+		names.map((name) => `${commit}:${name}\n`).join(""),
 	);
+	const notes = new Map<string, string>();
+	let at = 0;
 
-	return {
-		commit,
-		time: new Date(time).toISOString(),
-		dirty: status.status !== 0 || status.stdout.trim() !== "",
-		notes,
-	};
+	for (const name of names) {
+		const header = out.stdout.indexOf(10, at);
+		const size = Number(out.stdout.subarray(at, header).toString().split(" ")[2]);
+
+		notes.set(
+			name.slice(0, -3),
+			out.stdout.subarray(header + 1, header + 1 + size).toString("utf8"),
+		);
+
+		at = header + 1 + size + 1;
+	}
+
+	return { commit, time: new Date(time).toISOString(), notes };
 }
 
-const titleOf = (name: string, text: string) => /^#\s+(.+?)\s*#*$/m.exec(text)?.[1]?.trim() ?? name;
+/** The note's first `# ` heading, unless the secret scan flags it; then its file name. */
+function titleOf(name: string, text: string) {
+	const title = /^#\s+(.+?)\s*#*$/m.exec(text)?.[1]?.trim();
+
+	return title !== undefined && secretRules([title]).length === 0 ? title : name;
+}
 
 /** The memory notes as sources, one per note, each section a passage. */
 export function memorySources(checkout: MemoryCheckout, agent: string, refused: string[] = []) {

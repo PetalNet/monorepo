@@ -5,8 +5,8 @@ import { Clock, Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { Vault } from "./engine.ts";
-import { TierUnreadable, WriteRejected } from "./errors.ts";
-import { memoryDir, memorySources, readMemory } from "./memory.ts";
+import { TierUnreadable } from "./errors.ts";
+import { memorySources, readMemory } from "./memory.ts";
 import {
 	Claim,
 	FreshnessBasis,
@@ -526,13 +526,6 @@ export const reindexMemory = Effect.gen(function* () {
 			catch: (cause) => new TierUnreadable({ tier: "memory", reason: String(cause) }),
 		}),
 	);
-
-	// The index cites the checkout's commit; notes that differ from it would be cited wrongly.
-	if (checkout?.dirty === true) {
-		return yield* new WriteRejected({
-			message: `The memory checkout ${memoryDir(vault.root)} has notes that differ from ${checkout.commit.slice(0, 7)}; nothing was indexed`,
-		});
-	}
 
 	const report: MemoryIndexReport = {
 		commit: checkout?.commit ?? null,

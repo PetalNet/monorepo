@@ -146,13 +146,33 @@ describe("memory read in place", () => {
 			});
 		}));
 
-	test("refuses to index notes that differ from the checkout's commit", () =>
+	test("indexes the commit, not working-tree edits, and keeps a flagged title out", () =>
 		Effect.gen(function* () {
 			const vault = yield* Vault;
+			// Built at run time, so this file holds no token shape a scanner would flag.
+			const token = ["ghp", "_", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"].join("");
 
-			checkout(vault.root, { "dot14-ops.md": OPS });
-			writeFileSync(path.join(memoryDir(vault.root), "dot14-ops.md"), `${OPS}\nEdited.\n`);
+			checkout(vault.root, {
+				"dot14-ops.md": OPS,
+				"leaky.md": `harmless body\n\n# key ${token}\n`,
+			});
 
-			expect(Exit.isFailure(yield* Effect.exit(reindexMemory))).toBe(true);
+			writeFileSync(
+				path.join(memoryDir(vault.root), "dot14-ops.md"),
+				"# dot14 ops\n\nuncommitted zebra\n",
+			);
+
+			yield* reindexMemory;
+
+			expect(yield* recallPassages("zebra")).toEqual([]);
+			expect((yield* recallPassages("pkill"))[0]?.source).toBe("memory/dot14-ops");
+
+			const leaky = yield* recallPassages("harmless");
+
+			expect(leaky.map((hit) => hit.title)).toEqual([
+				expect.stringMatching(/^leaky \(memory\/leaky\.md @ /),
+			]);
+
+			expect(JSON.stringify(leaky)).not.toContain(token);
 		}));
 });
