@@ -853,12 +853,16 @@ export function parseCodexSnapshot(raw: unknown, nowMs: number, timeZone: string
 		const minutes = asNumber(entry["window_minutes"]);
 		const length = minutes === undefined ? undefined : minutes >= 1_440 ? "7d" : "5h";
 		// The window already reported as codex:5h or codex:7d, whatever path it came from.
-		const sameAsMain = main.limits.some(
-			(limit) =>
-				limit.id === `codex:${length ?? ""}` &&
-				limit.usedPct === pct &&
-				limit.resetAtMs === resetAtMs,
-		);
+		const sameAsMain =
+			["rate_limit.primary_window", "rate_limit.secondary_window", "primary", "secondary"].includes(
+				name ?? "",
+			) ||
+			main.limits.some(
+				(limit) =>
+					limit.id === `codex:${length ?? ""}` &&
+					limit.usedPct === pct &&
+					limit.resetAtMs === resetAtMs,
+			);
 
 		// A spend cap is dollars, not a usage window, so it is logged but never alerted on.
 		if (pct === undefined || name === undefined || sameAsMain || name.startsWith("spend_control")) {

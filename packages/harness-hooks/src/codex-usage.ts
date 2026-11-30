@@ -249,8 +249,16 @@ const refreshAuth = async (file: string, expected: JsonRecord): Promise<JsonReco
 
 		// Only the three tokens are taken from the response, and only as plain token text.
 		for (const key of ["id_token", "access_token", "refresh_token"]) {
-			if (typeof fresh[key] === "string" && /^[\w.~+/=-]+$/u.test(fresh[key])) {
-				tokens[key] = fresh[key];
+			const value = fresh[key];
+
+			if (typeof value === "string") {
+				// OpenAI has already rotated the refresh token, so saving around a bad one would
+				// leave a login that fails silently at its next refresh.
+				if (!/^[\w.~+/=-]+$/u.test(value)) {
+					throw new Error("token refresh answered an unexpected token");
+				}
+
+				tokens[key] = value;
 			}
 		}
 
