@@ -1,9 +1,10 @@
 import asyncio
-import hashlib
 import json
 import sqlite3
 import time
 import uuid
+
+from grants import current, valid_prompt
 
 
 class Refused(Exception):
@@ -14,15 +15,11 @@ class NotSent(Refused):
     pass
 
 
-def digest(text):
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
 SETTLE_SECONDS = 3
 
 
 class Turns:
-    def __init__(self, path, route, grants, transport):
+    def __init__(self, path, route, grant_file, transport):
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -34,8 +31,25 @@ class Turns:
             CREATE UNIQUE INDEX IF NOT EXISTS single_pending ON turns((1)) WHERE result IS NULL;
             CREATE TABLE IF NOT EXISTS peer_activity(uncorrelated INTEGER NOT NULL, last_seen REAL NOT NULL);
             INSERT INTO peer_activity SELECT 0,0 WHERE NOT EXISTS (SELECT 1 FROM peer_activity);
+            CREATE TABLE IF NOT EXISTS public_audit(
+                seq INTEGER PRIMARY KEY, at INTEGER NOT NULL DEFAULT (unixepoch()),
+                event TEXT NOT NULL, prompt TEXT NOT NULL, expires INTEGER, request_id TEXT, grant_seq INTEGER,
+                CHECK(event != 'granted' OR (expires IS NOT NULL AND expires BETWEEN at+1 AND at+86400)));
+            CREATE INDEX IF NOT EXISTS public_grant_by_prompt ON public_audit(prompt,expires)
+                WHERE event='granted';
+            CREATE TRIGGER IF NOT EXISTS public_turn_finished AFTER UPDATE OF result ON turns
+                WHEN OLD.result IS NULL AND NEW.result IS NOT NULL BEGIN
+                INSERT INTO public_audit(event,prompt,request_id)
+                    VALUES (CASE WHEN NEW.reply_id IS NULL THEN 'operator_closed'
+                                 ELSE json_extract(NEW.result,'$.kind') END,NEW.prompt,NEW.id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS public_turn_not_sent AFTER DELETE ON turns
+                WHEN OLD.result IS NULL AND OLD.sent IS NULL BEGIN
+                INSERT INTO public_audit(event,prompt,request_id)
+                    VALUES ('not_sent',OLD.prompt,OLD.id);
+            END;
         """)
-        self.route, self.grants, self.transport = route, grants, transport
+        self.route, self.grant_file, self.transport = route, grant_file, transport
         pin = json.dumps(route, sort_keys=True)
         with self.db:
             if not self.db.execute("SELECT 1 FROM route").fetchone():
@@ -52,53 +66,56 @@ class Turns:
             key = str(uuid.UUID(key))
         except (ValueError, TypeError, AttributeError):
             raise Refused("Request ID must be a UUID") from None
-        if not isinstance(text, str) or not text.strip() or len(text.encode()) > 8192:
+        if not valid_prompt(text):
             raise Refused("Expected one public text prompt of at most 8192 bytes")
         async with self.lock:
             with self.db:
                 self.db.execute(
                     "DELETE FROM turns WHERE result IS NOT NULL AND created < unixepoch()-86400"
                 )
-                row = self.db.execute(
-                    "SELECT * FROM turns WHERE id=?", (key,)
-                ).fetchone()
-                if row and row["prompt"] != text:
-                    raise Refused("Request ID already used for different text")
-                if not row:
-                    if self.grants.get(digest(text), 0) <= time.time():
-                        raise Refused(
-                            "Exact prompt has no current public-material grant"
-                        )
-                    if self.db.execute(
-                        "SELECT 1 FROM turns WHERE prompt=?", (text,)
-                    ).fetchone():
-                        raise Refused("Prompt already submitted; reuse its request ID")
-                    if self.db.execute(
-                        "SELECT 1 FROM turns WHERE result IS NULL"
-                    ).fetchone():
-                        raise Refused("A previous turn is unresolved")
-                    if self.db.execute(
-                        "SELECT 1 FROM turns WHERE created > unixepoch()-60"
-                    ).fetchone():
-                        raise Refused("At most one new turn per minute")
-                    await self.transport.check()
-                    last_seen = self.db.execute(
-                        "SELECT last_seen FROM peer_activity"
-                    ).fetchone()[0]
-                    if time.time() - last_seen < SETTLE_SECONDS:
-                        raise Refused("Peer is not quiet; no prompt sent")
-                    if self.grants[digest(text)] <= time.time():
-                        raise Refused("Public-material grant expired during preflight")
-                    txn = str(uuid.uuid4())
+            row = self.db.execute("SELECT * FROM turns WHERE id=?", (key,)).fetchone()
+            if row and row["prompt"] != text:
+                raise Refused("Request ID already used for different text")
+            if not row:
+                if current(self.db, self.grant_file, text) is None:
+                    raise Refused("Exact prompt has no current public-material grant")
+                if self.db.execute(
+                    "SELECT 1 FROM turns WHERE prompt=?", (text,)
+                ).fetchone():
+                    raise Refused("Prompt already submitted; reuse its request ID")
+                if self.db.execute(
+                    "SELECT 1 FROM turns WHERE result IS NULL"
+                ).fetchone():
+                    raise Refused("A previous turn is unresolved")
+                if self.db.execute(
+                    "SELECT 1 FROM turns WHERE created > unixepoch()-60"
+                ).fetchone():
+                    raise Refused("At most one new turn per minute")
+                await self.transport.check()
+                last_seen = self.db.execute(
+                    "SELECT last_seen FROM peer_activity"
+                ).fetchone()[0]
+                if time.time() - last_seen < SETTLE_SECONDS:
+                    raise Refused("Peer is not quiet; no prompt sent")
+                grant_seq = current(self.db, self.grant_file, text)
+                if grant_seq is None:
+                    raise Refused(
+                        "Public-material grant is no longer current after preflight"
+                    )
+                txn = str(uuid.uuid4())
+                with self.db:
                     self.db.execute(
                         "INSERT INTO turns(id,prompt,txn,created) VALUES (?,?,?,unixepoch())",
                         (key, text, txn),
                     )
-                    self.active = key
-                    self.deadline = time.monotonic() + timeout
-                    self.echo = self.candidate = None
-                    self.seen.clear()
-            if not row:
+                    self.db.execute(
+                        "INSERT INTO public_audit(event,prompt,request_id,grant_seq) VALUES ('awaiting_reply',?,?,?)",
+                        (text, key, grant_seq or None),
+                    )
+                self.active = key
+                self.deadline = time.monotonic() + timeout
+                self.echo = self.candidate = None
+                self.seen.clear()
                 # Persist intent before the network call. Only a verified echo may reconcile a lost acknowledgement.
                 try:
                     async with asyncio.timeout(timeout):
@@ -111,6 +128,11 @@ class Turns:
                         )
                     raise
                 except Exception:  # noqa: BLE001 - an unknown delivery outcome must never trigger a resend.
+                    with self.db:
+                        self.db.execute(
+                            "INSERT INTO public_audit(event,prompt,request_id) VALUES ('delivery_uncertain',?,?)",
+                            (text, key),
+                        )
                     raise Refused(
                         "Delivery uncertain; retry this request ID to observe, not resend"
                     ) from None
@@ -124,6 +146,13 @@ class Turns:
             if key != self.active or time.monotonic() >= self.deadline:
                 if key == self.active:
                     self.active = None
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO public_audit(event,prompt,request_id) "
+                        "SELECT 'unresolved',prompt,id FROM turns WHERE id=? AND result IS NULL "
+                        "AND NOT EXISTS (SELECT 1 FROM public_audit WHERE request_id=? AND event='unresolved')",
+                        (key, key),
+                    )
                 raise Refused(
                     "Turn expired or interrupted; reconcile before another send"
                 )

@@ -123,10 +123,7 @@ def main():
     transport = MatrixTransport(
         route, root, Path(config["matrix_token_file"]).read_text().strip()
     )
-    grants = json.loads(Path(config["grant_file"]).read_text())
-    if any(type(v) is not int or v > time.time() + 86400 for v in grants.values()):
-        raise SystemExit("Public prompt grants must expire within 24 hours")
-    turns = Turns(root / "turns.sqlite3", route, grants, transport)
+    turns = Turns(root / "turns.sqlite3", route, Path(config["grant_file"]), transport)
     # Start Matrix once per server, not once per stateless MCP request.
     app = application(turns, Path(config["api_token_file"]).read_text().strip())
 
