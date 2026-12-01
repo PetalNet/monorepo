@@ -11,7 +11,7 @@ constexpr auto clockPin = gpio_num_t(D6);
 constexpr uint32_t pollSeconds = 5;
 RTC_DATA_ATTR bool consumed = false, timerOnly = false;
 RTC_DATA_ATTR unsigned falseWakes = 0;
-RTC_DATA_ATTR float lastKg = NAN;
+RTC_DATA_ATTR float lastLb = NAN;
 RTC_DATA_ATTR bool pendingWeight = false;
 RTC_DATA_ATTR unsigned deepSleeps = 0;
 
@@ -77,11 +77,11 @@ float weigh() {
   Serial.printf("Step-off: end=%s window=%lu..%lu ms end_ms=%lu counts=%.0f tare=%.0f weight=%.1f kg (%.1f lb)\n",
                 ended, (unsigned long)(window.stableFrom-start), (unsigned long)(window.stableAt-start),
                 (unsigned long)(millis()-start), window.stableRaw, window.tare, kg, lb);
-  return kg;
+  return roundf(lb * 10) / 10;
 }
 
 void radioSession(bool service) {
-  static WeightEndpoint weight(10, "Weight", 39, 0.1f);
+  static WeightEndpoint weight(10, "Weight", 40, 0.1f); // BACnet pounds-mass.
   analogSetPinAttenuation(D0, ADC_11db);
   analogReadMilliVolts(D0); // Discard the first conversion after changing channels.
   uint32_t mv = 0;
@@ -91,7 +91,7 @@ void radioSession(bool service) {
   if (!attempted) {
     attempted = true;
     weight.seedBattery(volts);
-    weight.seed(lastKg);
+    weight.seed(lastLb);
     Zigbee.addEndpoint(&weight);
     // The parent must send rejoin replies directly during this awake radio session.
     Zigbee.setRxOnWhenIdle(true);
@@ -113,10 +113,10 @@ void radioSession(bool service) {
     while (millis() - joined < 20000 && (!hosted || usbHost())) delay(50);
   }
   weight.seedBattery(volts);
-  weight.seed(lastKg);
+  weight.seed(lastLb);
   if (pendingWeight) {
     bool ok = weight.report(ESP_ZB_ZCL_CLUSTER_ID_ANALOG_INPUT, ESP_ZB_ZCL_ATTR_ANALOG_INPUT_PRESENT_VALUE_ID);
-    Serial.printf("Weight %.1f kg: queue %s\n", lastKg, ok ? "ok" : "failed");
+    Serial.printf("Weight %.1f lb: queue %s\n", lastLb, ok ? "ok" : "failed");
     if (ok) pendingWeight = false;
   }
   bool ok = weight.report(ESP_ZB_ZCL_CLUSTER_ID_POWER_CONFIG, ESP_ZB_ZCL_ATTR_POWER_CONFIG_BATTERY_PERCENTAGE_REMAINING_ID);
@@ -125,17 +125,17 @@ void radioSession(bool service) {
 }
 
 void screenCycle(bool on, bool service, const char *source) {
-  float kg = NAN;
+  float lb = NAN;
   if (on && !consumed) {
     consumed = true;
-    kg = weigh();
+    lb = weigh();
     digitalWrite(D6, HIGH);
     Serial.printf("Screen on: wake=%s falseWakes=%u timerOnly=%d deepSleeps=%u\n",
                   source, falseWakes, timerOnly, deepSleeps);
-    if (isfinite(kg)) {
-      lastKg = kg;
+    if (isfinite(lb)) {
+      lastLb = lb;
       pendingWeight = true;
-      Serial.printf("Weight %.1f kg locally\n", kg);
+      Serial.printf("Weight %.1f lb locally\n", lb);
     }
     else Serial.println("No settled weight");
   }
