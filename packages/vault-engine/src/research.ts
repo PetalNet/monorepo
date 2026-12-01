@@ -323,23 +323,21 @@ const upsertTopics = Effect.fnUntraced(function* (tx: Tx, topics: readonly Topic
 		const title = oneLine(topic.title);
 		const id = ids.get(title) ?? "";
 		const existing = tx.state.topics[id];
-
-		// Adding a claim to an existing topic does not require editing that topic's record.
-		if (
-			existing &&
-			topic.summary === undefined &&
-			topic.hub === undefined &&
-			topic.shelfLifeDays === undefined &&
-			topic.classification === undefined
-		) {
-			continue;
-		}
-
+		const summary = oneLine(topic.summary ?? existing?.summary ?? title);
 		const hubTitle = topic.hub === undefined ? undefined : oneLine(topic.hub);
 		const hub =
 			hubTitle === undefined ? existing?.hub : (ids.get(hubTitle) ?? topicId(tx, hubTitle, ids));
 		const shelfLifeDays = topic.shelfLifeDays ?? existing?.shelfLifeDays;
 		const classification = topic.classification ?? existing?.classification;
+
+		if (
+			existing?.summary === summary &&
+			existing.hub === hub &&
+			existing.shelfLifeDays === shelfLifeDays &&
+			existing.classification === classification
+		) {
+			continue;
+		}
 
 		if (
 			hubTitle !== undefined &&
@@ -358,7 +356,7 @@ const upsertTopics = Effect.fnUntraced(function* (tx: Tx, topics: readonly Topic
 		yield* tx.putTopic({
 			id,
 			title: existing?.title ?? title,
-			summary: oneLine(topic.summary ?? existing?.summary ?? title),
+			summary,
 			headings: existing?.headings ?? [],
 			...(hub === undefined ? {} : { hub }),
 			...(shelfLifeDays === undefined ? {} : { shelfLifeDays }),

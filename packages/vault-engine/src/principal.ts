@@ -7,6 +7,7 @@ import { tiers, type Tier } from "./schema.ts";
 export interface AgentPrincipal {
 	readonly agent: string;
 	readonly tiers: readonly Tier[];
+	readonly adoptUnowned?: true;
 }
 
 /** Absent only for trusted in-process administration; every MCP operation requires a principal. */

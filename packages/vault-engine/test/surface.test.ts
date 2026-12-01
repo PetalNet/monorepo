@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 
@@ -185,9 +185,53 @@ describe("MCP boundary", () => {
 
 			expect((yield* state("personal")).claims[foreign.id]).toEqual(foreign);
 
-			expect(
-				(yield* call("remember", { topic: "Local", text: "localcontrol" })).structuredContent,
-			).toMatchObject({ owner: vault.agent, agent: vault.agent });
+			const saved = yield* call("remember", {
+				topic: "Local",
+				text: "localcontrol",
+				direct: { title: "Legacy", quote: "Previously quoted" },
+			});
+
+			expect(saved.structuredContent).toMatchObject({ owner: vault.agent, agent: vault.agent });
+			const legacy = yield* state("shared");
+			const [topic] = Object.values(legacy.topics);
+			const [source] = Object.values(legacy.sources);
+
+			if (!topic || !source) {
+				throw new Error("Missing legacy fixture");
+			}
+
+			for (const rel of [`topics/${topic.id}`, `sources/${source.id}`]) {
+				const file = path.join(vault.repo, "shared", `${rel}.md`);
+
+				yield* writeText(file, (yield* readText(file)).replace(/^owner: .*\n/m, ""));
+			}
+
+			execFileSync("git", [
+				"-C",
+				vault.repo,
+				"-c",
+				"user.name=fixture",
+				"-c",
+				"user.email=fixture@example.org",
+				"commit",
+				"-qam",
+				"Legacy records",
+			]);
+
+			const updated = yield* call("research_run", {
+				question: "What changed?",
+				summary: "New evidence",
+				topics: [{ title: topic.title, summary: "Updated summary" }],
+				passages: [{ key: "new", source: source.id, text: "New quotation" }],
+				claims: [],
+				answer: [saved.structuredContent?.["id"]],
+			});
+
+			expect(updated.isError).toBe(false);
+			const adopted = yield* state("shared");
+
+			expect(adopted.topics[topic.id]?.owner).toBe(vault.agent);
+			expect(adopted.sources[source.id]?.owner).toBe(vault.agent);
 
 			yield* Effect.promise(dispose);
 		}));
@@ -280,6 +324,32 @@ describe("MCP boundary", () => {
 			expect(visible.structuredContent).toMatchObject({ owner: "alpha" });
 			const publicId = String(visible.structuredContent?.["id"]);
 			const [publicSource] = Object.keys((yield* state("shared")).sources);
+			const peerRun = {
+				question: "What did the source say?",
+				summary: "Reused existing evidence",
+				topics: [{ title: "Public", summary: "Public" }],
+				passages: [{ key: "quote", source: publicSource, text: "publiccontrol" }],
+				claims: [],
+				answer: [publicId],
+			};
+
+			expect((yield* call(personal, "research_run", peerRun)).isError).toBe(false);
+			const repo = (yield* Vault).repo;
+			const head = () =>
+				execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" });
+			const beforeRefusal = head();
+
+			for (const change of [
+				{ topics: [{ title: "Public", summary: "Changed" }] },
+				{ passages: [{ key: "quote", source: publicSource, text: "New quotation" }] },
+			]) {
+				expect((yield* call(personal, "research_run", { ...peerRun, ...change })).isError).toBe(
+					true,
+				);
+
+				expect(head()).toBe(beforeRefusal);
+			}
+
 			const before = yield* call(shared, "recall", { query: "publiccontrol", passages: true });
 			const saved = yield* call(personal, "remember", {
 				tier: "personal",

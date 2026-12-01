@@ -773,7 +773,7 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 					tier,
 					base.states,
 					agent,
-					principal === undefined,
+					principal === undefined || principal.adoptUnowned === true,
 					new Date(millis).toISOString(),
 					dirty,
 					(ref) => existsSync(path.join(repo.dir, `${ref}.md`)),

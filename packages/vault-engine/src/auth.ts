@@ -53,7 +53,7 @@ export const loadAuthentication = Effect.fnUntraced(function* (
 	serverAgent: string,
 ) {
 	if (file === undefined) {
-		return (): AgentPrincipal => ({ agent: serverAgent, tiers });
+		return (): AgentPrincipal => ({ agent: serverAgent, tiers, adoptUnowned: true });
 	}
 
 	const json = yield* (yield* FileSystem.FileSystem).readFileString(file);

@@ -128,7 +128,9 @@ settings, and `vault.sh serve` is the MCP server agents on that host connect to.
 copies the claim and transcript indexes back when they changed, so local readers never need the
 network. These SSH and full-index replication paths assume trusted users. Record ownership guards against accidental edits through the engine; it is not a host security boundary. A process with direct write access to the store or control over the service can bypass it.
 
-Each new record has a stable `owner`. Only that principal can change it; citing a readable record does not grant edit rights. Reads are limited by granted tiers, independently of ownership. Older records without `owner` use their recorded writer; an older topic without a writer requires an administrator to assign ownership. Sources can carry a logical Markdown `note_path` independent of their stable evidence ID. Rebuild the recall index on upgrade so scoped readers have current provenance. `serve` still rejects browser origins and non-loopback hosts. `scripts/deploy.sh` installs a release
+Each new record has a stable `owner`. Reads depend on tier grants, not ownership. A peer can use an unchanged topic and cite a readable source or its existing passages. Adding a passage changes the source: use a separate direct source for a new quotation if you do not own the original. Retiring a source immediately flags dependent claims in recall; each claim's owner can persist the flag by reconciling. Older records without `owner` use their recorded writer. If neither field exists, only the trusted loopback writer or local CLI can adopt the record by editing it.
+
+Sources can carry a logical Markdown `note_path` independent of their stable evidence ID. Rebuild the recall index on upgrade so scoped readers have current provenance. `serve` still rejects browser origins and non-loopback hosts. `scripts/deploy.sh` installs a release
 from `main` into its own directory and switches `current` to it; `scripts/cite-one.sh` runs one
 vault-cite capture, capped and serialized.
 
