@@ -40,8 +40,7 @@ and intervals set by hand stay.
 
 A monitor is paused only when its app leaves Authentik or becomes a demo, never because the app is down or lost its
 route this run; it is resumed when the app comes back, so pausing a managed monitor by hand only lasts until the next run. Any failed read fails the run, Authentik returning no apps
-stops it, and pausing half or more of its monitors needs `--force`. New monitors have no notification: alert
-delivery is a later step of the plan.
+stops it, and pausing half or more of its monitors needs `--force`. New monitors get the "Lab feed" notification.
 
 ## Heartbeat monitors
 
@@ -58,3 +57,11 @@ Without a jobs file it leaves them alone; a malformed one fails the run, and pau
 On .14 itself, as the docker user's `kuma-sync.timer` (hourly, `--apply --host local`), from a release of main in
 `~/releases/kuma-sync/<commit>` with a `current` link. The unit, timer and deploy steps are in PetalNet/petalnet-infra
 `scripts/kuma-sync`. Run it by hand from 202 or a checkout with the default `--host` for a dry run over ssh.
+
+## Alerts
+
+kuma-sync creates one webhook notification, "Lab feed", the first time it applies: it posts to shawn-relay on the
+docker host (PetalNet/petalnet-infra `scripts/system-alerts/shawn-relay`, `/kuma`), which sends each down and up
+through shawn-send with a link to the monitor (#145 step 7, the one bot feed). Kuma attaches it to every monitor that
+exists then, hand-made ones included, and kuma-sync attaches it to every monitor it creates after. Its token is
+shawn-relay's, read on the docker host and never printed.
