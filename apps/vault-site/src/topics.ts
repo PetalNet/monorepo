@@ -140,13 +140,17 @@ for (const tier of fs.readdirSync(content)) {
 		const files = new Set(fs.readdirSync(sources));
 
 		for (const name of files) {
-			if (!name.startsWith("doc-") || !name.endsWith(".md")) continue;
+			if (!name.startsWith("doc-") || !name.endsWith(".md")) {
+				continue;
+			}
 
 			const file = path.join(sources, name);
 			const { fields } = split(fs.readFileSync(file, "utf8"));
 			const cites: unknown = fields["cites"];
 
-			if (!Array.isArray(cites)) continue;
+			if (!Array.isArray(cites)) {
+				continue;
+			}
 
 			const links = [...new Set<unknown>(cites)].flatMap((id) =>
 				typeof id === "string" && /^src-[a-f0-9]+$/.test(id) && files.has(`${id}.md`)
@@ -154,7 +158,9 @@ for (const tier of fs.readdirSync(content)) {
 					: [],
 			);
 
-			if (links.length) fs.appendFileSync(file, `\n\n## Saved references\n\n${links.join("\n")}\n`);
+			if (links.length > 0) {
+				fs.appendFileSync(file, `\n\n## Saved references\n\n${links.join("\n")}\n`);
+			}
 		}
 	}
 
