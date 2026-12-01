@@ -1,0 +1,46 @@
+# Quartz settings for the vault site. vault-site-build lays this over Quartz's defaults and sets baseUrl.
+extends: default
+configuration:
+  pageTitle: Vault
+  analytics: null
+  # Notes stay on the host: no Google Fonts, KaTeX CDN or other third-party requests from the pages.
+  # The typography fonts are not installed, so pages fall back to the system font stacks.
+  theme:
+    fontOrigin: local
+    cdnCaching: false
+  fonts:
+    fontOrigin: local
+  contentIndex:
+    enableRSS: false
+  ignorePatterns:
+    - .obsidian
+    - .trash
+    # The janet-memory checkout's rules for writing notes and its tooling, not notes.
+    - memory/AGENTS.md
+    - memory/scripts
+    # Raw HTML and SVG files would be served as they are, scripts included; notes are Markdown.
+    - "**/*.html"
+    - "**/*.htm"
+    - "**/*.xhtml"
+    - "**/*.svg"
+plugins:
+  # Git dates walk each note's history, minutes on a network mount; notes carry created/updated frontmatter.
+  - source: "@quartz-community/created-modified-date"
+    options:
+      priority:
+        - frontmatter
+        - filesystem
+  # Sources alias their full titles, too long for file names; notes link by file name.
+  - source: "@quartz-community/alias-redirects"
+    enabled: false
+  # Notes use $ for money, not math.
+  - source: "@quartz-community/latex"
+    enabled: false
+  - source: "@quartz-community/og-image"
+    enabled: false
+  - source: "@quartz-community/cname"
+    enabled: false
+  - source: "@quartz-community/encrypted-pages"
+    enabled: false
+  - source: "@quartz-community/footer"
+    enabled: false
