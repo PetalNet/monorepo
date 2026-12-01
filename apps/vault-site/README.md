@@ -17,4 +17,8 @@ VAULT_SITE_BASE_URL=host.example vault-site-build NOTES OUT
   text, source type, status and a link to the claim, retracted and superseded ones in a collapsed callout.
 - `src/sanitize.ts` removes scripts, frames, embeds and event handlers from the rendered note bodies, because captured
   sources keep other sites' raw HTML.
+- `workspace/build.ts` indexes full-text search terms and incoming and outgoing links at build time. A reader loads
+  only a small local graph shard on opening a note. Search loads the title catalog and matching term shards; the
+  vault graph loads its own edge list and Graphviz coordinates when opened. Neither graph runs a browser simulation.
+  Quartz's original `static/contentIndex.json` remains available to explicit consumers.
 - Quartz and its plugins are the pinned `quartz` package (`nix/janet-packages.nix`); builds fetch nothing.

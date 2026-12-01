@@ -20,6 +20,10 @@ export default (({ strict }) => ({
 	ignoreExportsUsedInFile: { type: true, interface: true },
 	treatConfigHintsAsErrors: true,
 	workspaces: {
+		"apps/vault-site": {
+			// The Nix wrapper invokes the indexer and bundles the browser entry point.
+			entry: ["workspace/build.ts!", "workspace/workspace.ts!"],
+		},
 		"apps/clarity": {
 			// Kit and the browser load these entry points by convention and URL.
 			entry: ["src/env.ts!", "static/numbat/pkg/numbat_wasm.js!"],

@@ -3,6 +3,8 @@ extends: default
 configuration:
   pageTitle: Vault
   analytics: null
+  prefetch: off
+  enableSPA: false
   # Notes stay on the host: no Google Fonts, KaTeX CDN or other third-party requests from the pages.
   # The typography fonts are not installed, so pages fall back to the system font stacks.
   theme:
@@ -38,6 +40,10 @@ plugins:
     enabled: false
   # The graph loads d3 and pixi from a CDN, which the site's CSP blocks.
   - source: "@quartz-community/graph"
+    enabled: false
+  - source: "@quartz-community/search"
+    enabled: false
+  - source: "@quartz-community/explorer"
     enabled: false
   - source: "@quartz-community/og-image"
     enabled: false

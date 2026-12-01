@@ -37,6 +37,8 @@ configuration:
 EOF
 
 cd "$work/quartz"
+patch -p1 < "$WORKSPACE/quartz.patch"
+cp "$WORKSPACE/workspace.css" quartz/styles/custom.scss
 node quartz/bootstrap-cli.mjs build \
 	--config "$work/quartz.config.yaml" \
 	--directory "$work/content" \
@@ -45,3 +47,5 @@ node quartz/bootstrap-cli.mjs build \
 
 cp "$SANITIZE" "$work/quartz/sanitize.ts"
 node "$work/quartz/sanitize.ts" "$out"
+node_modules/.bin/esbuild "$WORKSPACE/workspace.ts" --bundle --format=esm --minify --outfile="$out/static/workspace.mjs"
+node "$WORKSPACE/build.ts" "$out/static"
