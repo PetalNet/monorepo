@@ -34,6 +34,7 @@
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionDistance.h"
+#include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTransformPosition.h"
@@ -213,7 +214,7 @@ namespace
 	{
 		double EastM = 0, NorthM = 0, HeightM = 0, CrownRadiusM = 0, YawDeg = 0;
 		// From the species' inventory records; without them the trunk and crown have no collision.
-		double TrunkDiameterM = 0, CrownRatio = 0;
+		double TrunkDiameterM = 0, CrownRatio = 0, VisualCrownScale = 1;
 		FName Kind;
 	};
 
@@ -258,12 +259,15 @@ namespace
 		FLinearColor GrainTint = FLinearColor(1, 1, 1);
 		// The survey orthophoto's ratio at its own pixel size, one channel, where its footprint is: file, how 8 bits map to
 		// a power of two, and where the file lies in the tile in metres from its south-west corner.
+		FString ProcfillGrowthFile, ProcfillDebugFile;
 		FString SurveyFile;
 		bool bSurveyWeighted = false;
 		double SurveyLog2Range = 1, SurveyZero = 127, SurveyWestM = 0, SurveySouthM = 0, SurveyEastM = 1, SurveyNorthM = 1;
 		FString OrthoMasksFile, OrthoColourFile;
 		FString FallbackWeightsFile;
 		double OrthoWestM = 0, OrthoSouthM = 0, OrthoEastM = 1, OrthoNorthM = 1;
+		bool bProcfillDebugView = false;
+		bool bProcfillSurfaceOverride = false;
 		FTurf Turf;
 		FSurface Tile;
 		TOptional<FSurface> Surround;
@@ -392,6 +396,14 @@ namespace
 			Out.RatioFile = (*Ratio)->GetStringField(TEXT("file"));
 			Out.RatioLog2Range = (*Ratio)->GetNumberField(TEXT("log2_range"));
 			Out.RatioZero = (*Ratio)->GetNumberField(TEXT("zero"));
+		}
+		const TSharedPtr<FJsonObject>* Procfill = nullptr;
+		if (Root->TryGetObjectField(TEXT("procfill"), Procfill))
+		{
+			Out.ProcfillGrowthFile = (*Procfill)->GetStringField(TEXT("growth_file"));
+			Out.ProcfillDebugFile = (*Procfill)->GetStringField(TEXT("debug_file"));
+			(*Procfill)->TryGetBoolField(TEXT("debug_view"), Out.bProcfillDebugView);
+			(*Procfill)->TryGetBoolField(TEXT("override_native_surface"), Out.bProcfillSurfaceOverride);
 		}
 		const TSharedPtr<FJsonObject>* Survey = nullptr;
 		if (Root->TryGetObjectField(TEXT("survey_detail"), Survey) && (*Survey)->HasField(TEXT("file")))
@@ -2039,7 +2051,7 @@ return ((float3((float2(1.6,0.65)*sway+lean)*tip,0) + float3(0,0,(Here.z-BladeRo
 	 * physical coordinates; distant colour mixes scales or offsets to hide repeats. The class weights are cut to a sharp
 	 * edge where they cross one half, so an edge is as crisp as the photo's rather than as wide as a weightmap texel.
 	 */
-	UMaterial* MakeGroundMaterial(UTexture2D* Macro, UTexture2D* Ratio, UTexture2D* Survey, UTexture2D* OrthoMasks, UTexture2D* OrthoColour, UTexture2D* FallbackWeights, UTexture2D* Grain, const FLawnTextures& Lawn, UTexture2D* RootBoundary, UTexture2D* RootFallback, UTexture2D* StreetscapeMask, const FManifest& Manifest, UTexture2D* Detail, UTexture2D* Growth, int32 Quads, double QuadCm, float AlbedoScale,
+	UMaterial* MakeGroundMaterial(UTexture2D* Macro, UTexture2D* Ratio, UTexture2D* Survey, UTexture2D* OrthoMasks, UTexture2D* OrthoColour, UTexture2D* FallbackWeights, UTexture2D* Grain, const FLawnTextures& Lawn, UTexture2D* RootBoundary, UTexture2D* RootFallback, UTexture2D* StreetscapeMask, UTexture2D* ProcfillGrowth, UTexture2D* ProcfillDebug, const FManifest& Manifest, UTexture2D* Detail, UTexture2D* Growth, int32 Quads, double QuadCm, float AlbedoScale,
 		const TArray<FLayer>& Layers, const TArray<ULandscapeGrassType*>& GrassTypes, TArray<UPackage*>& Packages)
 	{
 		UMaterial* Material = NewAsset<UMaterial>(TEXT("M_Ground"), Packages);
@@ -2302,6 +2314,29 @@ return float4(dx,dy);
 			WithGrain->B.Connect(0, GrainPower);
 			GrassBase = WithGrain;
 		}
+		if (ProcfillGrowth)
+		{
+			UMaterialExpressionMultiply* Encoded = Node<UMaterialExpressionMultiply>(Material, -600, -1500);
+			Encoded->A.Connect(4, Sample(Material, ProcfillGrowth, Quads, SAMPLERTYPE_LinearColor, -1500));
+			Encoded->ConstB = 255.f / 127.f;
+			UMaterialExpressionAdd* Exponent = Node<UMaterialExpressionAdd>(Material, -500, -1500);
+			Exponent->A.Connect(0, Encoded);
+			Exponent->ConstB = -1.f;
+			UMaterialExpressionConstant* Two = Node<UMaterialExpressionConstant>(Material, -500, -1700);
+			Two->R = 2.f;
+			UMaterialExpressionPower* Ratio = Node<UMaterialExpressionPower>(Material, -400, -1500);
+			Ratio->Base.Connect(0, Two);
+			Ratio->Exponent.Connect(0, Exponent);
+			const auto Overlay = [&](UMaterialExpression* Input)
+			{
+				UMaterialExpressionMultiply* Result = Node<UMaterialExpressionMultiply>(Material, -300, -1500);
+				Result->A.Connect(0, Input);
+				Result->B.Connect(0, Ratio);
+				return Result;
+			};
+			Base = Overlay(Base);
+			if (GrassBase) GrassBase = Overlay(GrassBase);
+		}
 		UMaterialExpressionTextureSample* MixNoise = Sample(Material, Detail, 1100.0 / QuadCm, SAMPLERTYPE_LinearGrayscale, 250);
 		UMaterialExpressionCustom* ScanMix = Node<UMaterialExpressionCustom>(Material, -900, 350);
 		ScanMix->OutputType = CMOT_Float1;
@@ -2497,7 +2532,7 @@ return float4(dx,dy);
 			Weight->ParameterName = Layer.Name;
 			Weight->PreviewWeight = Row == 0 ? 1 : 0;
 			UMaterialExpression* SurfaceWeight = Weight;
-			if (NativeMasks && OriginalWeights)
+			if (NativeMasks && OriginalWeights && !Manifest.bProcfillSurfaceOverride)
 			{
 				UMaterialExpressionComponentMask* Own = Node<UMaterialExpressionComponentMask>(Material, -400, Y + 100);
 				Own->Input.Connect(0, NativeMasks);
@@ -2634,7 +2669,7 @@ return float4(dx,dy);
 				GrowthInput.Input.Connect(0, GrowthAt);
 				// Bilinear samples between a supported cell and an excluded cell must not regrow partial tufts.
 				Support->Code = bTall ? TEXT("return Growth.g * step(0.999, Growth.r);") : TEXT("return step(0.999, Growth.r);");
-				if (Manifest.Turf.Varieties[Index].Name == FName(TEXT("near")) && FallbackWeights)
+				if (Manifest.Turf.Varieties[Index].Name == FName(TEXT("near")) && RootFallback)
 				{
 					if (NearWeights)
 					{
@@ -2689,6 +2724,14 @@ return float4(dx,dy);
 		}
 
 		UMaterialEditingLibrary::ConnectMaterialProperty(Colour, TEXT(""), MP_BaseColor);
+		if (ProcfillDebug && Manifest.bProcfillDebugView)
+		{
+			Material->SetShadingModel(MSM_Unlit);
+			UMaterialExpressionDivide* Visible = Node<UMaterialExpressionDivide>(Material, -1000, -1500);
+			Visible->A.Connect(0, Sample(Material, ProcfillDebug, Quads, SAMPLERTYPE_LinearColor, -1500));
+			Visible->B.Connect(0, Node<UMaterialExpressionEyeAdaptation>(Material, -1200, -1700));
+			UMaterialEditingLibrary::ConnectMaterialProperty(Visible, TEXT(""), MP_EmissiveColor);
+		}
 		UMaterialEditingLibrary::ConnectMaterialProperty(Normal, TEXT(""), MP_Normal);
 		UMaterialEditingLibrary::ConnectMaterialProperty(Rough, TEXT(""), MP_Roughness);
 		if (GrassSharp)
@@ -2879,6 +2922,7 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 			Tree.NorthM = Number(TEXT("north_m"));
 			Tree.HeightM = Number(TEXT("height_m"));
 			Tree.CrownRadiusM = Number(TEXT("crown_radius_m"));
+			if (Column.Contains(TEXT("visual_crown_scale"))) Tree.VisualCrownScale = FMath::Clamp(Number(TEXT("visual_crown_scale")), 0.7, 1.0);
 			Tree.TrunkDiameterM = Number(TEXT("trunk_diameter_m"));
 			Tree.CrownRatio = Number(TEXT("crown_ratio"));
 			Tree.YawDeg = Number(TEXT("yaw_deg"));
@@ -3011,7 +3055,7 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 			const FVector Origin = Foot - FVector(0, 0, (Bounds.Origin.Z - Bounds.BoxExtent.Z) * Tall);
 			// Opposing axis changes preserve the measured crown's area, with modest silhouette variation.
 			const double Aspect = Choice.FRandRange(0.9f, 1.1f);
-			Best->Instances->AddInstance(FTransform(FRotator(0, Tree.YawDeg, 0), Origin, FVector(Wide * Aspect, Wide / Aspect, Tall)), 0, true);
+			Best->Instances->AddInstance(FTransform(FRotator(0, Tree.YawDeg, 0), Origin, FVector(Wide * Aspect * Tree.VisualCrownScale, Wide / Aspect * Tree.VisualCrownScale, Tall)), 0, true);
 			++Placed;
 			if (Tree.TrunkDiameterM > 0 && Tree.CrownRatio > 0)
 			{
@@ -3339,6 +3383,8 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 		FLandscapeEditDataInterface Edit(Info);
 		for (const FCheckPoint& Point : Manifest.CheckPoints)
 		{
+			const int32 Last = Manifest.Tile.Vertices - 1;
+			if (Last < 1 || Point.North < 0 || Point.East < 0 || Point.North > Last || Point.East > Last) return 255;
 			for (const FLayer& Layer : Manifest.Layers)
 			{
 				ULandscapeLayerInfoObject* Merged = Info->GetLayerInfoByName(Layer.Name);
@@ -3347,9 +3393,11 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 				{
 					return 255;
 				}
-				int32 X1 = Point.North, Y1 = Point.East, X2 = X1, Y2 = Y1;
-				uint8 Weight = 0;
-				Edit.GetWeightDataFast(Merged, X1, Y1, X2, Y2, &Weight, 0);
+				// At the positive landscape edge a singleton query selects the next (absent) component.
+				const int32 X1 = FMath::Min(Point.North, Last - 1), Y1 = FMath::Min(Point.East, Last - 1);
+				uint8 Weights[4] = {};
+				Edit.GetWeightDataFast(Merged, X1, Y1, Point.North, Point.East, Weights, 2);
+				const uint8 Weight = Weights[(Point.East - Y1) * 2 + Point.North - X1];
 				Worst = FMath::Max(Worst, FMath::Abs(int32(Weight) - *Expected));
 			}
 		}
@@ -3547,18 +3595,50 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		}
 		FallbackWeights = MakeTexture(TEXT("T_SurfaceFallback"), Width, Height, TSF_BGRA8, Bytes.GetData(), false, State->Packages, TC_VectorDisplacementmap);
 	}
-	UTexture2D* RootBoundary = OrthoMasks && OrthoColour ? MakeRootBoundary(OrthoMasks, OrthoColour, State->Packages) : nullptr;
+	UTexture2D* RootBoundary = OrthoMasks && OrthoColour && !Manifest.bProcfillSurfaceOverride ? MakeRootBoundary(OrthoMasks, OrthoColour, State->Packages) : nullptr;
 	UTexture2D* RootFallback = nullptr;
-	if (FallbackWeights)
+	if (Manifest.bProcfillSurfaceOverride)
+	{
+		const int32 Vertices = Manifest.Tile.Vertices;
+		TArray64<FColor> Resolved;
+		Resolved.Init(FColor(0, 0, 0, 255), int64(Vertices) * Vertices);
+		for (const FLayer& Layer : Manifest.Layers)
+			for (int64 Index = 0; Index < Resolved.Num(); ++Index)
+			{
+				if (Layer.Name == GrassLayer) Resolved[Index].R = Layer.Weights[Index];
+				else if (Layer.Name == PavedLayer) Resolved[Index].G = Layer.Weights[Index];
+				else if (Layer.Name == SoilLayer) Resolved[Index].B = Layer.Weights[Index];
+			}
+		RootFallback = MakeTexture(TEXT("T_TurfRootFallback"), Vertices, Vertices, TSF_BGRA8, reinterpret_cast<const uint8*>(Resolved.GetData()), false, State->Packages, TC_VectorDisplacementmap);
+	}
+	else if (FallbackWeights)
 	{
 		const uint8* Bytes = FallbackWeights->Source.LockMipReadOnly(0, 0, 0);
 		RootFallback = MakeTexture(TEXT("T_TurfRootFallback"), int32(FallbackWeights->Source.GetSizeX()), int32(FallbackWeights->Source.GetSizeY()), TSF_BGRA8, Bytes, false, State->Packages, TC_VectorDisplacementmap);
 		FallbackWeights->Source.UnlockMip(0, 0, 0);
+	}
+	if (RootFallback)
+	{
 		RootFallback->AddressX = TA_Clamp;
 		RootFallback->AddressY = TA_Clamp;
 		RootFallback->NeverStream = true;
 		RootFallback->MipGenSettings = TMGS_NoMipmaps;
 		RootFallback->PostEditChange();
+	}
+	UTexture2D* ProcfillDebug = nullptr;
+	if (Manifest.bProcfillDebugView && !Manifest.ProcfillDebugFile.IsEmpty())
+	{
+		const FString& File = Manifest.ProcfillDebugFile;
+		TArray64<uint8> Bytes;
+		int32 Width = 0, Height = 0;
+		if (!DecodePng(Manifest.Directory / File, ERGBFormat::BGRA, 8, Bytes, Width, Height))
+		{
+			UE_LOG(LogEnvGen, Error, TEXT("cannot decode procfill mask %s"), *File);
+			return false;
+		}
+		ProcfillDebug = MakeTexture(TEXT("T_ProcfillDebug"),
+			Width, Height, TSF_BGRA8, Bytes.GetData(), false, State->Packages, TC_VectorDisplacementmap);
+		ProcfillDebug->Filter = TF_Nearest;
 	}
 	const TArray<uint8> Noise = DetailNoise();
 	UTexture2D* Detail = MakeTexture(TEXT("T_Detail"), DetailPixels, DetailPixels, TSF_G8, Noise.GetData(), false, State->Packages);
@@ -3691,7 +3771,8 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 			Variety.AlignToSurface = true;
 		}
 	}
-	UMaterial* Material = MakeGroundMaterial(Macro, Ratio, Survey, OrthoMasks, OrthoColour, FallbackWeights, Grain, Lawn, RootBoundary, RootFallback, StreetscapeMask, Manifest, Detail, Growth, Manifest.Tile.Vertices - 1, Manifest.Tile.Scale.X, Manifest.AlbedoScale, Manifest.Layers, GrassTypes, State->Packages);
+	UTexture2D* ProcfillGrowth = !Manifest.ProcfillGrowthFile.IsEmpty() && Manifest.ProcfillGrowthFile == Manifest.Turf.GrowthFile ? Growth : nullptr;
+	UMaterial* Material = MakeGroundMaterial(Macro, Ratio, Survey, OrthoMasks, OrthoColour, FallbackWeights, Grain, Lawn, RootBoundary, RootFallback, StreetscapeMask, ProcfillGrowth, ProcfillDebug, Manifest, Detail, Growth, Manifest.Tile.Vertices - 1, Manifest.Tile.Scale.X, Manifest.AlbedoScale, Manifest.Layers, GrassTypes, State->Packages);
 	for (FLayer& Layer : Manifest.Layers)
 	{
 		Layer.Info = NewAsset<ULandscapeLayerInfoObject>(TEXT("LI_") + Layer.Name.ToString(), State->Packages);

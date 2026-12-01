@@ -18,7 +18,7 @@ from rasterio.warp import reproject, transform, transform_bounds
 from rasterio.windows import Window, from_bounds
 from scipy import ndimage
 
-from . import buildings, cover, frame, grain, lidar, light, orthophoto, streetscape, surface, survey_light, trees, turf
+from . import buildings, cover, frame, grain, lidar, light, orthophoto, procfill, streetscape, surface, survey_light, trees, turf
 from . import imagery as imagery_sources
 from .acquire import acquire, sha256_file
 from .site import (
@@ -1792,6 +1792,38 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
     solar_time = covering["sun"]["fitted_solar_time"] if covering else None
     if survey_lighting:
         solar_time = survey_lighting["solar_time"]
+
+    if site.survey and site.survey.orthophoto and any(layer["name"] == "grass" for layer in classes["layers"]):
+        edits = sorted([*out.glob("procfill_edits/*.png"), *out.glob("procfill_context/*.png")])
+        stages["procfill"] = _cached(
+            out,
+            "procfill",
+            _stage_key(
+                grid,
+                site.crs,
+                site.seed,
+                procfill.VERSION,
+                procfill.CACHE_VERSION,
+                procfill.SETTINGS,
+                [
+                    sha256_file(Path(path))
+                    for path in (site.survey.orthophoto, site.survey.location, site.survey.terrain)
+                ],
+                sources["imagery"]["sha256"],
+                imagery_bands(site.imagery),
+                [sha256_file(out / name) for name in classes["files"]],
+                sha256_file(out / detail["file"]),
+                sha256_file(out / elevation["file"]),
+                cover_hashes,
+                sha256_file(out / inventory["file"]) if inventory else None,
+                sha256_file(out / stages["growth"]["file"]),
+                ortho_hashes,
+                [(str(path.relative_to(out)), sha256_file(path)) for path in edits],
+            ),
+            lambda: procfill.build(site, imagery, out, classes["layers"], elevation, covering, detail,
+                                   fallback_weights=classes.get("fallback_weights"), base_growth=stages["growth"], ortho=ortho),
+        )
+
     half_cm = tile.size_m * 100 / 2
     if site.streetscape:
         if not Path(site.streetscape.location).is_file():
@@ -1888,6 +1920,26 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
     if "grain" in stages:
         manifest["grain"] = {key: value for key, value in stages["grain"].items() if key not in ("files", "cached")}
         artifacts += [stages["grain"]["file"]] if "file" in stages["grain"] else []
+    if "procfill" in stages and "skipped" not in stages["procfill"]:
+        generated = stages["procfill"]
+        manifest["procfill"] = {key: value for key, value in generated.items() if key not in ("files", "cached")}
+        manifest["surface"]["layers"] = generated["surface_layers"]
+        manifest["surface"]["check_points"] = generated["surface_check_points"]
+        if generated["fallback_weights"]:
+            manifest["surface"]["fallback_weights"] = generated["fallback_weights"]
+        growth = manifest["turf"]["growth"]
+        hashes = {k: v for k, v in growth["control_sha1"].items() if k != growth["file"]}
+        hashes[generated["growth_file"]] = hashlib.sha1((out / generated["growth_file"]).read_bytes()).hexdigest()
+        growth.update({
+            "file": generated["growth_file"],
+            "control_sha1": hashes,
+            "pixels": generated["pixels"],
+            "channels": ["placement_support", "tall_density", "height_over_two", "overlay_log2"],
+            "source": "procfill priors conditioned on coarse ground constraints",
+        })
+        artifacts += generated["files"]
+        if inventory and generated["trees_file"]:
+            inventory = inventory | {"file": generated["trees_file"]}
     if housing:
         manifest["buildings"] = {key: value for key, value in housing.items() if key not in ("files", "cached")}
         artifacts += housing["files"]
