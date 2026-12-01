@@ -633,7 +633,7 @@ fn log_leg_failure(source: &OwnedRoomId, target: &OwnedRoomId, err: &str, failur
 fn replied_to(content: &RoomMessageEventContent) -> Option<&OwnedEventId> {
     match content.relates_to.as_ref()? {
         Relation::Reply(reply) => Some(&reply.in_reply_to.event_id),
-        Relation::Thread(t) => t.in_reply_to.as_ref().map(|r| &r.event_id),
+        Relation::Thread(t) if !t.is_falling_back => t.in_reply_to.as_ref().map(|r| &r.event_id),
         Relation::Replacement(_) | _ => None,
     }
 }

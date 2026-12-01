@@ -114,6 +114,7 @@ impl DeliveryLedger {
         }
     }
 
+    /// Find the same message in `target`, whether `event` is the original or a relay copy.
     pub(crate) fn reply_target(&self, room: &str, event: &str, target: &str) -> Option<&str> {
         let (original, record) = self
             .events
@@ -146,8 +147,7 @@ impl DeliveryLedger {
             return;
         }
         let excess = self.events.len() - LEDGER_CAP;
-        // Oldest complete entries first; they are only kept to suppress
-        // backfill duplicates and lose nothing when dropped.
+        // Evict completed reply mappings before dropping unfinished deliveries.
         let mut complete: Vec<(String, u64)> = self
             .events
             .iter()
@@ -280,6 +280,7 @@ mod tests {
             let mut ledger = DeliveryLedger::load(path.clone());
             ledger.record_attempt("$ev3", "!src:hs", 42);
             ledger.record_delivery("$ev3", "!target-a:hs", "$copy3");
+            ledger.record_delivery("$ev3", "!target-b:hs", "$sibling3");
         }
         // Simulated crash before completion: reload from disk.
         let reloaded = DeliveryLedger::load(path.clone());
@@ -287,6 +288,10 @@ mod tests {
         assert_eq!(rec.ts, 42);
         assert!(rec.delivered.contains("!target-a:hs"));
         assert!(!rec.complete, "incomplete state must survive a restart");
+        assert_eq!(
+            reloaded.reply_target("!target-a:hs", "$copy3", "!target-b:hs"),
+            Some("$sibling3")
+        );
         assert_eq!(
             reloaded.reply_target("!target-a:hs", "$copy3", "!src:hs"),
             Some("$ev3")
@@ -301,6 +306,20 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_ledger_keeps_delivery_without_inventing_a_reply_target() {
+        let path = temp_ledger_path("legacy");
+        std::fs::write(
+            &path,
+            r#"{"$old":{"room":"!a:hs","ts":123,"delivered":["!b:hs"],"complete":true}}"#,
+        )
+        .unwrap();
+        let ledger = DeliveryLedger::load(path.clone());
+        assert!(ledger.get("$old").unwrap().delivered.contains("!b:hs"));
+        assert_eq!(ledger.reply_target("!a:hs", "$old", "!b:hs"), None);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
