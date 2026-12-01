@@ -25,13 +25,13 @@ bool usbHost() {
 
 bool screenHigh() { return analogReadMilliVolts(D1) >= 1350; }
 
-bool qualifiedHigh() {
+bool qualifiedLevel(bool high) {
   uint32_t start = millis();
   do {
-    if (!screenHigh()) return false;
+    if (screenHigh() != high) return false;
     delay(1);
   } while (millis() - start < 50);
-  return screenHigh();
+  return screenHigh() == high;
 }
 
 int32_t readCounts() {
@@ -94,7 +94,7 @@ void radioSession(bool service, float kg) {
   bool hosted = usbHost();
   uint32_t start = millis();
   while (!Zigbee.connected() && millis() - start < (service ? 120000u : 15000u)) {
-    if (hosted && (!usbHost() || (service && !consumed && qualifiedHigh()))) break;
+    if (hosted && !isfinite(kg) && (!usbHost() || (service && !consumed && qualifiedLevel(true)))) break;
     delay(50);
   }
   if (!Zigbee.connected()) { Serial.println("No coordinator; no report"); return; }
@@ -125,7 +125,7 @@ void screenCycle(bool on, bool service, const char *source) {
   }
   if (!on) consumed = false;
   if (service || isfinite(kg)) radioSession(service, kg);
-  if (consumed && !qualifiedHigh()) consumed = false;
+  if (consumed && qualifiedLevel(false)) consumed = false;
 }
 
 void setup() {
@@ -137,7 +137,7 @@ void setup() {
   ESP_ERROR_CHECK(gpio_hold_dis(clockPin));
   if (!service) rtc_gpio_deinit(gpio_num_t(D1));
   analogSetPinAttenuation(D1, ADC_11db);
-  bool on = qualifiedHigh();
+  bool on = consumed ? !qualifiedLevel(false) : qualifiedLevel(true);
   bool diagnostic = service || (on && !consumed) || usbHost();
   if (diagnostic) Serial.begin(115200);
   if (!consumed && !timerOnly) {
@@ -150,7 +150,7 @@ void setup() {
     Serial.printf("USB host awake; deepSleeps=%u\n", deepSleeps);
     do {
       delay(25);
-      if (screenHigh() != consumed) screenCycle(qualifiedHigh(), false, "USB");
+      if (qualifiedLevel(!consumed)) screenCycle(!consumed, false, "USB");
     } while (usbHost());
   }
   ++deepSleeps;
