@@ -1,0 +1,273 @@
+:root {
+	--light: #fff;
+	--lightgray: #e5e2e9;
+	--gray: #66616c;
+	--darkgray: #49444f;
+	--dark: #242029;
+	--secondary: #68419e;
+	--tertiary: #744bad;
+	--rail: #f4f3f6;
+	--highlight: #ece5f7;
+	--bodyFont: system-ui, sans-serif;
+	--headerFont: system-ui, sans-serif;
+}
+:root[saved-theme="dark"] {
+	--light: #222126;
+	--lightgray: #403d47;
+	--gray: #b0aab9;
+	--darkgray: #d1cdd7;
+	--dark: #f2eff6;
+	--secondary: #c6a6ff;
+	--tertiary: #d7c2ff;
+	--rail: #1b1a1e;
+	--highlight: #3c304d;
+}
+.page {
+	max-width: none;
+}
+@media (min-width: 801px) {
+	.page > #quartz-body {
+		padding: 0;
+		grid-template-columns: minmax(190px, 240px) minmax(0, 1fr) minmax(186px, 232px);
+		column-gap: clamp(1rem, 3vw, 3rem);
+	}
+	.page > #quartz-body .sidebar.left,
+	.page > #quartz-body .sidebar.right {
+		background: var(--rail);
+		padding: 2rem 1.25rem;
+		align-self: start;
+		height: 100vh;
+		position: sticky;
+		flex-direction: column;
+		top: 0;
+		overflow: auto;
+	}
+	.page > #quartz-body .page-header {
+		margin-top: 2.5rem;
+	}
+}
+@media (min-width: 801px) and (max-width: 1199px) {
+	.page > #quartz-body {
+		grid-template-columns: 205px minmax(0, 1fr);
+		padding-inline-end: 1rem;
+	}
+	.page > #quartz-body .sidebar.right {
+		height: auto;
+		position: static;
+	}
+}
+.page .page-title {
+	font-size: 1.35rem;
+	margin: 0;
+}
+.page .page-title a {
+	color: var(--dark);
+}
+.center article {
+	max-width: 72ch;
+	line-height: 1.65;
+}
+.page a.internal {
+	background: none;
+}
+.vault-nav,
+.vault-files {
+	display: grid;
+	gap: 0.25rem;
+}
+.vault-files {
+	margin-block-start: 1.25rem;
+}
+.vault-files h2,
+.vault-local h2 {
+	font: 600 0.87rem/1.4 system-ui;
+	margin: 0 0 0.5rem;
+	color: var(--darkgray);
+}
+.vault-nav button,
+.vault-files a,
+.vault-dialog button,
+.vault-local button {
+	font: inherit;
+	font-size: 0.88rem;
+	line-height: 1.5;
+	border: 0;
+	border-radius: 4px;
+	color: var(--darkgray);
+	background: transparent;
+	text-align: start;
+	padding: 0.4rem 0.6rem;
+	cursor: pointer;
+}
+.vault-nav button:first-child,
+.vault-dialog button {
+	background: var(--lightgray);
+}
+.vault-nav button:first-child {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.4rem;
+}
+.vault-nav kbd {
+	font: 500 0.65rem system-ui;
+	color: var(--gray);
+}
+.vault-files a {
+	font-weight: 450;
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+}
+.vault-files a::before {
+	content: "";
+	display: inline-block;
+	width: 0.85rem;
+	height: 0.62rem;
+	border: 1px solid currentColor;
+	border-radius: 2px;
+}
+.vault-nav :is(a, button):hover,
+.vault-files a.selected,
+.vault-local button:hover,
+.vault-dialog button:hover {
+	background: var(--highlight);
+	color: var(--secondary);
+}
+.vault-local svg,
+.graph-frame {
+	background: var(--light);
+	border-radius: 4px;
+}
+.vault-local svg {
+	width: 100%;
+	display: block;
+}
+.vault-local p,
+.vault-dialog p,
+.vault-dialog small {
+	color: var(--gray);
+	font-size: 0.82rem;
+}
+.vault-local button {
+	color: var(--secondary);
+	padding-inline-start: 0;
+}
+:is(.vault-local, .graph-frame) svg line {
+	stroke: var(--gray);
+	opacity: 0.55;
+	stroke-width: 1;
+	vector-effect: non-scaling-stroke;
+}
+:is(.vault-local, .graph-frame) circle {
+	fill: var(--gray);
+}
+:is(.vault-local, .graph-frame) :is(.current, a:hover circle, a:focus circle) {
+	fill: var(--secondary);
+}
+.vault-dialog {
+	box-sizing: border-box;
+	width: min(36rem, 94vw);
+	max-height: 85vh;
+	padding: 1.25rem 1.5rem;
+	border: 0;
+	border-radius: 8px;
+	color: var(--dark);
+	background: var(--rail);
+	overflow: auto;
+}
+.vault-dialog.vault-wide {
+	width: min(64rem, 94vw);
+}
+.vault-dialog::backdrop {
+	background: rgb(12 11 16 / 0.56);
+}
+.vault-dialog header,
+.graph-tools {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6rem;
+}
+.vault-dialog header {
+	margin-bottom: 1rem;
+}
+.vault-dialog h2 {
+	margin: 0;
+	font-size: 1.25rem;
+}
+.vault-dialog input {
+	box-sizing: border-box;
+	width: 100%;
+	padding: 0.75rem;
+	font: inherit;
+	color: var(--dark);
+	background: var(--light);
+	border: 1px solid var(--gray);
+	border-radius: 4px;
+}
+.vault-dialog ul {
+	list-style: none;
+	padding: 0;
+}
+.vault-dialog li a {
+	display: block;
+	padding: 0.6rem;
+	border-radius: 4px;
+	overflow-wrap: anywhere;
+}
+.vault-dialog li a:hover {
+	background: var(--highlight);
+}
+.vault-dialog small {
+	display: block;
+}
+.graph-tools {
+	justify-content: start;
+	margin-bottom: 0.5rem;
+}
+.graph-frame {
+	height: min(54vh, 32rem);
+	overflow: auto;
+}
+.graph-frame svg {
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+.vault-dialog details {
+	margin-top: 1rem;
+}
+:is(.vault-nav, .vault-local, .vault-dialog) :focus-visible {
+	outline: 2px solid var(--secondary);
+	outline-offset: 2px;
+}
+@media (max-width: 800px) {
+	.page > #quartz-body .sidebar.left {
+		flex-wrap: wrap;
+		padding-block: 1rem;
+		gap: 0.5rem;
+	}
+	.vault-nav {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+	}
+	.vault-files {
+		flex-basis: 100%;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		margin: 0;
+	}
+	.vault-files h2 {
+		margin: 0;
+	}
+	.vault-nav kbd {
+		display: none;
+	}
+	.vault-local {
+		max-width: 22rem;
+	}
+}
