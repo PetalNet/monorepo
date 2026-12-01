@@ -13,13 +13,16 @@ use anyhow::{Result, anyhow};
 use matrix_sdk::{
     Client,
     attachment::AttachmentConfig,
-    room::Room,
+    room::{
+        Room,
+        reply::{EnforceThread, Reply},
+    },
     ruma::{
-        OwnedTransactionId,
+        OwnedEventId, OwnedTransactionId,
         events::room::message::{
-            AudioMessageEventContent, FileMessageEventContent, ImageMessageEventContent,
-            MessageType, OriginalSyncRoomMessageEvent, RoomMessageEventContent,
-            VideoMessageEventContent,
+            AddMentions, AudioMessageEventContent, FileMessageEventContent,
+            ImageMessageEventContent, MessageType, OriginalSyncRoomMessageEvent,
+            RoomMessageEventContent, VideoMessageEventContent,
         },
     },
 };
@@ -70,6 +73,7 @@ pub async fn forward_media(
     event: &OriginalSyncRoomMessageEvent,
     reupload: bool,
     txn_id: &OwnedTransactionId,
+    reply_target: Option<&OwnedEventId>,
 ) -> Result<SendResponse> {
     let msg = &event.content.msgtype;
     let downloaded = if reupload {
@@ -96,29 +100,35 @@ pub async fn forward_media(
         // The delivery ledger still prevents cross-restart/backfill dupes;
         // the residual window is a single in-flight retry whose first
         // attempt landed but whose response was lost.
-        Some(Ok((body, mime, data))) => send_attachment(room, &body, &mime, data).await,
+        Some(Ok((body, mime, data))) => {
+            send_attachment(room, &body, &mime, data, reply_target).await
+        }
         Some(Err(e)) => {
             warn!(error = %e, "Media reupload failed; forwarding original event");
-            forward_original(room, event, txn_id).await
+            forward_original(room, event, txn_id, reply_target).await
         }
-        None => forward_original(room, event, txn_id).await,
+        None => forward_original(room, event, txn_id, reply_target).await,
     }
 }
 
-/// Forward the original event content unchanged (no media re-upload), with a
-/// stable transaction id across retries.
+/// Keep the original media, but never send a source-room reply pointer.
 async fn forward_original(
     room: &Room,
     event: &OriginalSyncRoomMessageEvent,
     txn_id: &OwnedTransactionId,
+    reply_target: Option<&OwnedEventId>,
 ) -> Result<SendResponse> {
+    let mut content = event.content.clone();
+    if super::replied_to(&content).is_some() {
+        content.relates_to = reply_target.cloned().map(super::native_reply);
+    }
     bound::bounded_retry(
         "relay.forward_original",
         SEND_TIMEOUT,
         SEND_ATTEMPTS,
         RETRY_BASE_DELAY,
         || async {
-            room.send(event.content.clone())
+            room.send(content.clone())
                 .with_transaction_id(txn_id.clone())
                 .await
                 .map(|sent| sent.response)
@@ -210,6 +220,7 @@ async fn send_attachment(
     body: &str,
     mime: &Mime,
     data: Vec<u8>,
+    reply_target: Option<&OwnedEventId>,
 ) -> Result<SendResponse> {
     bound::bounded_retry(
         "relay.send_attachment",
@@ -222,7 +233,12 @@ async fn send_attachment(
             let mime = mime.clone();
             let data = data.clone();
             async move {
-                room.send_attachment(&body, &mime, data, AttachmentConfig::new())
+                let reply = reply_target.map(|id| Reply {
+                    event_id: id.clone(),
+                    enforce_thread: EnforceThread::Unthreaded,
+                    add_mentions: AddMentions::No,
+                });
+                room.send_attachment(&body, &mime, data, AttachmentConfig::new().reply(reply))
                     .await
             }
         },

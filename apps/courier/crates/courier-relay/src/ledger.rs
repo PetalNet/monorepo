@@ -37,6 +37,9 @@ pub struct DeliveryRecord {
     /// Target rooms that have confirmed delivery.
     #[serde(default)]
     pub delivered: BTreeSet<String>,
+    /// Confirmed event IDs by destination room. Older ledger entries lack these.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    copies: HashMap<String, String>,
     /// True once every required target confirmed.
     #[serde(default)]
     pub complete: bool,
@@ -88,6 +91,7 @@ impl DeliveryLedger {
                 room: room.to_owned(),
                 ts,
                 delivered: BTreeSet::new(),
+                copies: HashMap::new(),
                 complete: false,
             },
         );
@@ -96,9 +100,10 @@ impl DeliveryLedger {
     }
 
     /// Record that `target` confirmed delivery of `event_id`.
-    pub(crate) fn record_delivery(&mut self, event_id: &str, target: &str) {
+    pub(crate) fn record_delivery(&mut self, event_id: &str, target: &str, copy: &str) {
         if let Some(record) = self.events.get_mut(event_id) {
             if record.delivered.insert(target.to_owned()) {
+                record.copies.insert(target.to_owned(), copy.to_owned());
                 self.persist();
             }
         } else {
@@ -106,6 +111,23 @@ impl DeliveryLedger {
                 event_id,
                 target, "Delivery recorded for unknown ledger entry"
             );
+        }
+    }
+
+    pub(crate) fn reply_target(&self, room: &str, event: &str, target: &str) -> Option<&str> {
+        let (original, record) = self
+            .events
+            .get_key_value(event)
+            .filter(|(_, r)| r.room == room)
+            .or_else(|| {
+                self.events
+                    .iter()
+                    .find(|(_, r)| r.copies.get(room).is_some_and(|id| id == event))
+            })?;
+        if record.room == target {
+            Some(original.as_str())
+        } else {
+            record.copies.get(target).map(String::as_str)
         }
     }
 
@@ -205,7 +227,7 @@ mod tests {
         let mut ledger = DeliveryLedger::load(path.clone());
 
         ledger.record_attempt("$ev1", "!src:hs", 100);
-        ledger.record_delivery("$ev1", "!target-a:hs");
+        ledger.record_delivery("$ev1", "!target-a:hs", "$copy1");
         // Second leg failed → never marked complete.
 
         let rec = ledger.get("$ev1").expect("record exists");
@@ -229,7 +251,7 @@ mod tests {
         let mut ledger = DeliveryLedger::load(path.clone());
 
         ledger.record_attempt("$ev2", "!src:hs", 100);
-        ledger.record_delivery("$ev2", "!target-a:hs");
+        ledger.record_delivery("$ev2", "!target-a:hs", "$copy2");
         ledger.set_complete("$ev2");
 
         // Complete beats even a stale marker (a marker held back by an older
@@ -257,7 +279,7 @@ mod tests {
         {
             let mut ledger = DeliveryLedger::load(path.clone());
             ledger.record_attempt("$ev3", "!src:hs", 42);
-            ledger.record_delivery("$ev3", "!target-a:hs");
+            ledger.record_delivery("$ev3", "!target-a:hs", "$copy3");
         }
         // Simulated crash before completion: reload from disk.
         let reloaded = DeliveryLedger::load(path.clone());
@@ -265,6 +287,18 @@ mod tests {
         assert_eq!(rec.ts, 42);
         assert!(rec.delivered.contains("!target-a:hs"));
         assert!(!rec.complete, "incomplete state must survive a restart");
+        assert_eq!(
+            reloaded.reply_target("!target-a:hs", "$copy3", "!src:hs"),
+            Some("$ev3")
+        );
+        assert_eq!(
+            reloaded.reply_target("!src:hs", "$ev3", "!target-a:hs"),
+            Some("$copy3")
+        );
+        assert_eq!(
+            reloaded.reply_target("!other:hs", "$copy3", "!src:hs"),
+            None
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -282,6 +316,7 @@ mod tests {
                     room: "!src:hs".to_owned(),
                     ts: u64::try_from(i).expect("small"),
                     delivered: BTreeSet::new(),
+                    copies: HashMap::new(),
                     complete: true,
                 },
             );
@@ -293,6 +328,7 @@ mod tests {
                 room: "!src:hs".to_owned(),
                 ts: 0,
                 delivered: BTreeSet::new(),
+                copies: HashMap::new(),
                 complete: false,
             },
         );
