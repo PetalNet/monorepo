@@ -37,6 +37,8 @@ describe("secret rules", () => {
 		["a quoted password in a sentence", `the password is '${["blue", "Kite7"].join("")}' for now`],
 		["an SSHPASS variable", `SSHPASS='${["tr0ut", "Lake"].join("")}' sshpass -e ssh root@host`],
 		["an exported password variable", `export DB_PASS=${["m4ple", "Tree"].join("")}`],
+		["a printed password variable", `TEMP_PASSWORD:${["Cedar", "-r7vine"].join("")}`],
+		["a printed PW variable", `TEMP_PW:${["Cedar", "-r7vine"].join("")}`],
 	])("flags %s", (_, text) => {
 		expect(secretRules([text])).not.toEqual([]);
 	});
@@ -63,6 +65,9 @@ describe("secret rules", () => {
 		["a selector near a password", "const pwd = p.locator('input[type=\"password\"]').first();"],
 		["a later sentence", "Drop the password) then watch `deploy-2.log` for errors"],
 		["a password variable name", "PASSWORD=ADMIN_PASSWORD"],
+		["test-runner output", "--- PASS: TestRetry2 (0.00s)"],
+		["the working directory", "PWD=/home/agent/work2 and echo $PWD:/opt/bin3"],
+		["a PW variable from a command", 'JPW=$(vault get janet-pw); TEMP_PW:"+pw2)'],
 	])("leaves %s alone", (_, text) => {
 		expect(secretRules([text])).toEqual([]);
 	});

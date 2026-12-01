@@ -493,6 +493,16 @@ export interface Redactions {
 
 const noRedactions = (): Redactions => ({ sources: 0, passages: 0, entries: 0, rules: {} });
 
+function addRedactions(into: Redactions, from: Redactions) {
+	into.sources += from.sources;
+	into.passages += from.passages;
+	into.entries += from.entries;
+
+	for (const [rule, count] of Object.entries(from.rules)) {
+		into.rules[rule] = (into.rules[rule] ?? 0) + count;
+	}
+}
+
 const ENTRY = /^(\d{2}:\d{2}:\d{2} )/;
 
 /**
@@ -681,17 +691,33 @@ export const redactTranscripts = Effect.scoped(
 		const report = { notes: 0, ...noRedactions() };
 		const all: { tier: Tier; source: Source }[] = [];
 
+		const rewrite: { tier: Tier; source: Source }[] = [];
+
 		for (const { tier, source } of yield* readTranscripts) {
 			const redacted = redactSource(source, report);
 
 			report.notes++;
+			all.push({ tier, source: redacted });
 
 			if (redacted !== source) {
-				yield* writeTranscript(vault.root, tier, redacted);
+				rewrite.push({ tier, source: redacted });
 			}
-
-			all.push({ tier, source: redacted });
 		}
+
+		// Should a rewrite fail part way, the index is rebuilt from what the store then holds, so it
+		// never keeps text a rewritten note no longer has.
+		yield* Effect.forEach(
+			rewrite,
+			({ tier, source }) => writeTranscript(vault.root, tier, source),
+			{ concurrency: 1 },
+		).pipe(
+			Effect.onError(() =>
+				readTranscripts.pipe(
+					Effect.flatMap((stored) => indexTranscripts(stored, true)),
+					Effect.ignore,
+				),
+			),
+		);
 
 		yield* indexTranscripts(all, true);
 
@@ -739,7 +765,9 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 			const indexed = yield* indexedTranscripts;
 
 			for (const manifest of sources) {
-				const input = redactSource(manifest, report.redacted);
+				// Counted only once the source is written: a present or refused one redacts nothing.
+				const pending = noRedactions();
+				const input = redactSource(manifest, pending);
 				const file = tiers
 					.map((each) => transcriptFile(vault.root, each, input.id))
 					.find((each) => existsSync(each));
@@ -786,6 +814,7 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 
 				yield* writeTranscript(vault.root, tier, source);
 				added.push({ tier, source });
+				addRedactions(report.redacted, pending);
 				report.sources++;
 				report.passages += Object.keys(source.passages).length;
 			}

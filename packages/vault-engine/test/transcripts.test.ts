@@ -351,7 +351,11 @@ describe("transcripts", () => {
 			});
 
 			// A rerun matches the stored, redacted passages: nothing is named as changed.
-			expect(yield* ingestTranscripts([source])).toMatchObject({ present: 1, changed: [] });
+			expect(yield* ingestTranscripts([source])).toMatchObject({
+				present: 1,
+				changed: [],
+				redacted: { sources: 0, passages: 0 },
+			});
 
 			const hits = yield* recallPassages("account expires temp password");
 

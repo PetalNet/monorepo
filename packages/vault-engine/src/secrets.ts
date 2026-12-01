@@ -21,7 +21,7 @@ interface Rule {
 const typedPassword = (value: string) =>
 	/\p{L}/u.test(value) &&
 	/[\d!@#%^&*+=?~]/.test(value) &&
-	!/^[-$<{%/~.\\[*]/.test(value) &&
+	!/^[-$<{%/~.\\[*+(]/.test(value) &&
 	!/^(?:true|false|yes|no|none|null|redacted)$/i.test(value) &&
 	!/^[A-Z][A-Z0-9_]*$/.test(value) &&
 	!/\.{3}|…/.test(value);
@@ -77,9 +77,12 @@ const rules: Rule[] = [
 		group: 1,
 	},
 	{
-		// A shell or env assignment to a password variable: `SSHPASS='…'`, `export DB_PASS=…`.
+		// A password variable given a value: `SSHPASS='…'`, `export DB_PASS=…`, or printed as
+		// `TEMP_PASSWORD:…` or `TEMP_PW:…`. A bare `PASS:` is test-runner output, so the colon needs a
+		// full word or a whole `PW` segment.
 		id: "password-variable",
-		pattern: /\b[A-Za-z0-9_]*PASS(?:WORD|WD|PHRASE)?\s*=\s*["']?([^\s"'`;&|)]{4,})/g,
+		pattern:
+			/\b(?:[A-Za-z0-9_]*PASS(?:WORD|WD|PHRASE)?\s*=|(?:[A-Za-z0-9_]*PASS(?:WORD|WD|PHRASE)|(?:[A-Za-z0-9]+_)*PWD?)\s*[=:])\s*["']?([^\s"'`;&|)]{4,})/g,
 		group: 1,
 		check: typedPassword,
 	},
