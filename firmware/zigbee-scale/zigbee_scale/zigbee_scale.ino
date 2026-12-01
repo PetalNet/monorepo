@@ -9,7 +9,7 @@
 
 constexpr auto clockPin = gpio_num_t(D6);
 constexpr int emptyCounts = 110900; // Empty platform with stock excitation ON.
-constexpr float countsPerLb = 10250;
+constexpr float countsPerLb = 10025; // 2026-11-30 stock LCD comparison: 1.02246× indicated weight, same tare.
 constexpr uint32_t pollSeconds = 5;
 RTC_DATA_ATTR bool consumed = false, timerOnly = false;
 RTC_DATA_ATTR unsigned falseWakes = 0;
@@ -115,7 +115,8 @@ void setup() {
     digitalWrite(D6, HIGH);
     Serial.printf("Screen on: wake=%s falseWakes=%u timerOnly=%d\n",
                   service ? "reset" : wake == ESP_SLEEP_WAKEUP_EXT1 ? "GPIO" : "timer", falseWakes, timerOnly);
-    if (!isfinite(kg)) Serial.println("No settled weight");
+    if (isfinite(kg)) Serial.printf("Weight %.1f kg locally\n", kg);
+    else Serial.println("No settled weight");
   }
   if (!on) consumed = false;
   if (service || isfinite(kg)) radioSession(service, kg);
