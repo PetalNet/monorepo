@@ -48,6 +48,7 @@ export function sourceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sourc
 	const home = env["HOME"] ?? "";
 	const ghLimitRaw = env["QUOTA_GITHUB_ACTIONS_LIMIT"];
 	const ghLimitParsed = ghLimitRaw ? Number(ghLimitRaw) : Number.NaN;
+	const localLlmKeyFile = env["QUOTA_LOCAL_LLM_KEY_FILE"];
 	const tmobileFile = env["QUOTA_TMOBILE_FILE"];
 
 	return {
@@ -63,6 +64,7 @@ export function sourceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sourc
 		),
 		ampCmd: envOr(env, "QUOTA_AMP_CMD", "amp"),
 		localLlmUrl: envOr(env, "QUOTA_LOCAL_LLM_URL", "http://10.10.10.152:8080"),
+		localLlmKeyFile: localLlmKeyFile || undefined,
 		vaultCmd: envOr(env, "QUOTA_VAULT_CMD", "vault"),
 		cfVaultKey: envOr(env, "QUOTA_CF_VAULT_KEY", "cf-janet-full-token"),
 		cfAccountId: envOr(env, "QUOTA_CF_ACCOUNT_ID", DEFAULT_CF_ACCOUNT_ID),

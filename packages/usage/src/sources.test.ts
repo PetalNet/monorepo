@@ -495,10 +495,17 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 		const deps: SourceDeps = {
 			now: () => NOW,
 			exec: () => Promise.resolve({ code: 0, stdout: "", stderr: "" }),
-			http: (url) => {
+			http: (url, init) => {
 				asked.push(url);
 
-				const body = routes[new URL(url).pathname];
+				const path = new URL(url).pathname;
+				const authorization = init.headers?.["Authorization"];
+
+				if (authorization !== (path === "/health" ? undefined : "Bearer fixture-key")) {
+					return Promise.resolve({ status: 401, ok: false, text: "" });
+				}
+
+				const body = routes[path];
 
 				return Promise.resolve(
 					body === undefined
@@ -506,9 +513,13 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 						: { status: 200, ok: true, text: JSON.stringify(body) },
 				);
 			},
-			readFile: () => "",
+			readFile: (path) => (path === "/quota/key" ? "fixture-key\n" : ""),
 		};
-		const up = await readLocalLlm({ ...baseConfig, localLlmUrl: "http://llm.test:8080" }, deps);
+		const config = sourceConfigFromEnv({
+			QUOTA_LOCAL_LLM_URL: "http://llm.test:8080",
+			QUOTA_LOCAL_LLM_KEY_FILE: "/quota/key",
+		});
+		const up = await readLocalLlm(config, deps);
 
 		expect(up).toMatchObject({
 			status: "ok",
@@ -517,6 +528,10 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 		});
 
 		expect(asked.every((url) => !url.includes("/v1/"))).toBe(true);
+		expect(await readLocalLlm({ ...config, localLlmKeyFile: "/empty" }, deps)).toMatchObject({
+			status: "error",
+			summary: "up · API key file unreadable or empty",
+		});
 
 		routes["/health"] = { status: "loading model" };
 

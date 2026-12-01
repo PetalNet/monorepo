@@ -7,8 +7,11 @@ import type { ServiceReport, SourceConfig, SourceDeps } from "./types.ts";
  * busy.
  */
 export async function readLocalLlm(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
-	const json = async (route: string): Promise<unknown> => {
-		const response = await deps.http(`${config.localLlmUrl}${route}`, { timeoutMs: 5_000 });
+	const json = async (route: string, headers?: Record<string, string>): Promise<unknown> => {
+		const response = await deps.http(`${config.localLlmUrl}${route}`, {
+			timeoutMs: 5_000,
+			headers,
+		});
 
 		return response.ok ? JSON.parse(response.text) : undefined;
 	};
@@ -22,9 +25,27 @@ export async function readLocalLlm(config: SourceConfig, deps: SourceDeps): Prom
 			return { service: "local-llm", status: "error", summary: msg, limits: [], error: msg };
 		}
 
+		let headers: Record<string, string> | undefined;
+
+		if (config.localLlmKeyFile) {
+			try {
+				const key = deps.readFile(config.localLlmKeyFile).trim();
+
+				if (key !== "") headers = { Authorization: `Bearer ${key}` };
+			} catch {
+				// Report the configuration error below without exposing the path or its contents.
+			}
+
+			if (!headers) {
+				const msg = "up · API key file unreadable or empty";
+
+				return { service: "local-llm", status: "error", summary: msg, limits: [], error: msg };
+			}
+		}
+
 		const [slots, props] = await Promise.all([
-			json("/slots").catch(() => undefined),
-			json("/props").catch(() => undefined),
+			json("/slots", headers).catch(() => undefined),
+			json("/props", headers).catch(() => undefined),
 		]);
 		const busy = Array.isArray(slots)
 			? slots.filter((slot) => isRecord(slot) && slot["is_processing"] === true).length
