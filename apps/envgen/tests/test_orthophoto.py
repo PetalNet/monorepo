@@ -106,6 +106,22 @@ def test_native_masks_fit_classes_preserve_alpha_and_png_layout(tmp_path):
     assert report["classification"]["splits"][1]["split"]
 
 
+def test_native_mask_smoothing_across_rectangular_pixel_block_edge(tmp_path, monkeypatch):
+    path, data = write_survey(tmp_path)
+    data[:3, 250:, :168] = 110
+    with rasterio.open(path, "r+") as source:
+        source.transform = rasterio.Affine(.25, 0, tile().west, 0, -.01, tile().north)
+        source.write(data)
+    monkeypatch.setitem(orthophoto.SETTINGS, "block_pixels", 252)
+    report = run_survey(tmp_path, path)
+    with rasterio.open(tmp_path / report["raster"]) as source:
+        grass = source.read(1)
+    # Gaussian step response: six rows per sigma; the west-east edge uses the half-pixel floor.
+    assert 32 <= grass[256, 80] <= 40
+    assert 212 <= grass[243, 80] <= 225
+    assert grass[150, 169] <= 1
+
+
 def test_survey_boundary_fades_influence_without_erasing_native_evidence(tmp_path):
     path, data = write_survey(tmp_path)
     report = run_survey(tmp_path, path)
