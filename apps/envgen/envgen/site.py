@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from rasterio.crs import CRS
@@ -22,32 +23,78 @@ class SiteError(ValueError):
 
 @dataclass(frozen=True)
 class Source:
-    """One evidence source: a local raster, or an ArcGIS ImageServer to clip from."""
+    """One evidence source: a local file, or a service or remote raster to clip from."""
 
-    kind: str  # "file" | "arcgis_imageserver" | "ept"
-    location: str  # path (file) or service endpoint URL
+    kind: str  # "file" | "arcgis_imageserver" | "ept" | "cog"
+    location: str  # path (file), service endpoint, or the URL of a cloud-optimised GeoTIFF
     license: str
     date: str
     request_spacing_m: float | None = None
+    # Which band of a raster holds what, by name and 1-based number, when the file's own tags do not say.
+    bands: tuple[tuple[str, int], ...] | None = None
+    # A lidar survey flown with the leaves down: how much of a crown stops the laser then tells its kind.
+    leaf_off: bool = False
+    # A survey's terrain model, beside its surface model at `location`: both in one vertical frame, any frame.
+    terrain: str | None = None
+    # A survey's orthophoto (RGB and an alpha band, in the site's CRS): what the ground looks like at centimetre scale.
+    orthophoto: str | None = None
+
+    def band(self, name: str) -> int | None:
+        return dict(self.bands or ()).get(name)
 
     @staticmethod
     def parse(raw: dict, base: Path, name: str) -> Source:
         kind = raw.get("kind")
         if kind == "file":
             location = str((base / raw["path"]).resolve())
-        elif kind == "arcgis_imageserver" and name != "lidar":
+        elif kind == "cog" and name == "canopy_height":
+            location = raw["url"]
+        elif kind == "arcgis_imageserver" and name in ("elevation", "imagery"):
             location = raw["endpoint"].rstrip("/")
             if "request_spacing_m" not in raw:
                 raise SiteError(f"sources.{name}: an arcgis_imageserver source needs request_spacing_m")
         elif kind == "ept" and name == "lidar":
             location = raw["endpoint"].rstrip("/")
         else:
-            allowed = "'file' or 'ept'" if name == "lidar" else "'file' or 'arcgis_imageserver'"
+            allowed = {
+                "lidar": "'file' or 'ept'",
+                "canopy_height": "'file' or 'cog'",
+                "reflectance": "'file'",
+                "buildings": "'file'",
+            }.get(name, "'file' or 'arcgis_imageserver'")
             raise SiteError(f"sources.{name}: kind must be {allowed}, got {kind!r}")
         for field in ("license", "date"):
             if not raw.get(field):
                 raise SiteError(f"sources.{name}: {field} is required, so the source registry can state it")
-        return Source(kind, location, raw["license"], raw["date"], raw.get("request_spacing_m"))
+        bands = raw.get("bands")
+        if bands is not None:
+            if not all(isinstance(number, int) and number >= 1 for number in bands.values()) or not {
+                "red",
+                "green",
+                "blue",
+            } <= set(bands):
+                raise SiteError(f"sources.{name}: bands must give red, green and blue as 1-based band numbers")
+            bands = tuple(sorted(bands.items()))
+        elif name == "reflectance":
+            raise SiteError("sources.reflectance: bands is required, naming at least red, green and blue")
+        terrain = orthophoto = None
+        if name == "survey":
+            if kind != "file" or "terrain" not in raw:
+                raise SiteError("sources.survey: kind must be 'file', with path (surface model) and terrain")
+            terrain = str((base / raw["terrain"]).resolve())
+            if "orthophoto" in raw:
+                orthophoto = str((base / raw["orthophoto"]).resolve())
+        return Source(
+            kind,
+            location,
+            raw["license"],
+            raw["date"],
+            raw.get("request_spacing_m"),
+            bands,
+            bool(raw.get("leaf_off", False)),
+            terrain,
+            orthophoto,
+        )
 
 
 @dataclass(frozen=True)
@@ -99,7 +146,26 @@ class Site:
     elevation: Source
     imagery: Source
     lidar: Source | None  # optional: masks trees and roofs out of the colour map, and finds interpolated ground
+    canopy_height: Source | None  # optional: a raster of canopy height in metres, for cover the lidar missed
     context_size_m: float | None  # optional: side of a coarse surround, so the tile does not end in a cliff
+    # optional: measured surface reflectance (0 to 1) near the target date, which sets each class's albedo
+    reflectance: Source | None = None
+    # optional: a newer surface model and terrain model of part of the tile, which wins there for what stands
+    survey: Source | None = None
+    # optional: a JSON file of the region's tree species, their share and sizes, from a forest inventory
+    tree_mix: Source | None = None
+    # optional: building footprints as GeoJSON in WGS84, with optional `height_m` and `num_floors` tags per feature
+    buildings: Source | None = None
+
+
+def acquisition_day(source: Source, name: str) -> date:
+    """The day a source was taken, which its date has to start with when the sun's position that day matters."""
+    try:
+        return date.fromisoformat(source.date[:10])
+    except ValueError:
+        raise SiteError(
+            f"sources.{name}: date must start with the acquisition day as YYYY-MM-DD to cast shadows, got {source.date!r}"
+        ) from None
 
 
 def tile_for_boundary(boundary: list[tuple[float, float]], size_m: float, quad_m: float) -> Tile:
@@ -159,6 +225,10 @@ def load_site(path: Path) -> Site:
         raise SiteError("boundary needs at least three points, in the site's projected CRS")
     tile = tile_for_boundary(boundary, float(raw["tile"]["size_m"]), float(raw["tile"]["quad_m"]))
     sources = raw["sources"]
+    if "buildings" in sources and "lidar" not in sources and "canopy_height" not in sources:
+        raise SiteError(
+            "sources.buildings needs sources.lidar or sources.canopy_height: the cover stage hides the roofs"
+        )
     for name in ("elevation", "imagery"):
         if name not in sources:
             raise SiteError(f"sources.{name} is required")
@@ -173,5 +243,14 @@ def load_site(path: Path) -> Site:
         elevation=Source.parse(sources["elevation"], path.parent, "elevation"),
         imagery=Source.parse(sources["imagery"], path.parent, "imagery"),
         lidar=Source.parse(sources["lidar"], path.parent, "lidar") if "lidar" in sources else None,
+        canopy_height=(
+            Source.parse(sources["canopy_height"], path.parent, "canopy_height") if "canopy_height" in sources else None
+        ),
         context_size_m=context_size(raw, tile),
+        reflectance=(
+            Source.parse(sources["reflectance"], path.parent, "reflectance") if "reflectance" in sources else None
+        ),
+        survey=Source.parse(sources["survey"], path.parent, "survey") if "survey" in sources else None,
+        tree_mix=Source.parse(sources["tree_mix"], path.parent, "tree_mix") if "tree_mix" in sources else None,
+        buildings=Source.parse(sources["buildings"], path.parent, "buildings") if "buildings" in sources else None,
     )
