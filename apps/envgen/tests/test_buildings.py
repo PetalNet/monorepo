@@ -9,12 +9,12 @@ from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import Polygon
 
-from envgen import buildings, surface
+from envgen import architecture, buildings, cli, roof_survey, surface
 from envgen.build import build
 from envgen.site import SiteError, Tile, load_site
 
 from . import helpers as h
-from .test_cover import DAY, GROUND, LIDAR, sources
+from .test_cover import GROUND, LIDAR, sources
 
 PINK = (200, 120, 130)
 # west, south, east, north in metres from the tile's south-west corner
@@ -45,6 +45,21 @@ def moved(box):
 
 def footprint(*coordinates):
     return {"polygon": shapely.geometry.Polygon(coordinates), "tags": {}}
+
+
+def test_polygon_ids_do_not_shift_or_apply_shared_reference_to_both_parts(tmp_path):
+    path = tmp_path / "footprints.json"
+    tagged = [(square(20, 20, 30, 30), {"id": "shared"}), (square(35, 20, 45, 30), {"id": "shared"})]
+    original = [*tagged, (square(50, 40, 60, 50), {})]
+    geojson(path, original)
+    items = buildings.load_footprints(path, h.CRS, TILE)
+    keys = {item["id"] for item in items}
+    assert len(keys) == 3
+    geojson(path, [(square(2, 2, 12, 12), {}), *reversed(original)])
+    assert keys < {item["id"] for item in buildings.load_footprints(path, h.CRS, TILE)}
+    path.write_text(json.dumps({"buildings": {"shared": {"source": "photo"}}}))
+    with pytest.raises(ValueError, match="ambiguous ID"):
+        buildings.reference_outlines(items, path, TILE)
 
 
 def test_a_roof_is_triangulated_to_exactly_its_own_area_with_holes_and_corners_kept():
@@ -159,7 +174,7 @@ def test_a_roof_the_lidar_never_saw_is_still_taken_out_of_the_ground(tmp_path):
 
 
 def test_a_roof_the_lidar_saw_takes_its_height_from_it_and_a_rerun_reuses_the_stage_until_an_input_changes(tmp_path):
-    out, manifest = build_with_roof(tmp_path, roof_in_lidar=True, height_m=12.0)
+    out, _ = build_with_roof(tmp_path, roof_in_lidar=True, height_m=12.0)
     record = json.loads((out / "buildings.json").read_text())["buildings"][0]
     assert record["height_m"] == pytest.approx(6.0, abs=0.01) and record["height_from"].startswith("lidar")
     assert "buildings" in build(tmp_path / "site.json", out)["stages_reused"]
@@ -174,6 +189,52 @@ def test_buildings_must_come_from_a_file(tmp_path):
     bad = {"buildings": {"kind": "cog", "url": "x"}}
     with pytest.raises(SiteError, match="sources.buildings: kind must be 'file'"):
         load_site(h.write_site(tmp_path, sources=sources(**LIDAR, **bad)))
+
+
+def test_an_architecture_change_rebuilds_only_buildings(tmp_path, monkeypatch):
+    out, _ = build_with_roof(tmp_path, roof_in_lidar=True)
+    reused = build(tmp_path / "site.json", out)["stages_reused"]
+    monkeypatch.setattr(architecture, "VERSION", architecture.VERSION + 1)
+    changed = build(tmp_path / "site.json", out)
+    assert "buildings" not in changed["stages_reused"]
+    assert set(changed["stages_reused"]) == set(reused) - {"buildings"}
+
+
+def test_a_roof_survey_change_rebuilds_only_buildings(tmp_path, monkeypatch):
+    out, _ = build_with_roof(tmp_path, roof_in_lidar=True)
+    reused = build(tmp_path / "site.json", out)["stages_reused"]
+    monkeypatch.setattr(roof_survey, "VERSION", roof_survey.VERSION + 1)
+    changed = build(tmp_path / "site.json", out)
+    assert "buildings" not in changed["stages_reused"]
+    assert set(changed["stages_reused"]) == set(reused) - {"buildings"}
+
+
+def test_cli_build_with_roof_imagery_and_reference_records_local_fetches(tmp_path):
+    out, _ = build_with_roof(tmp_path, roof_in_lidar=True)
+    h.write_raster(
+        tmp_path / "roof-reference.tif", np.full((3, 544, 544), 180, dtype=np.uint8), h.WEST - 5, h.SOUTH + 131, 0.25
+    )
+    (tmp_path / "roof-observations.json").write_text(json.dumps({"buildings": {}}))
+    path = tmp_path / "site.json"
+    site = json.loads(path.read_text())
+    for name, filename in [
+        ("building_imagery", "roof-reference.tif"),
+        ("building_reference", "roof-observations.json"),
+    ]:
+        site["sources"][name] = {"kind": "file", "path": filename, "date": "2024", "license": "test fixture"}
+    path.write_text(json.dumps(site))
+    assert cli.main(["build", str(path), "--out", str(out)]) == 0
+    result = json.loads((out / "build.json").read_text())
+    assert result["sources"]["building_imagery"]["bytes_fetched"] == 0
+    assert result["sources"]["building_reference"]["bytes_fetched"] == 0
+    assert len(json.loads((out / "building_accuracy.json").read_text())["buildings"]) == 1
+    reused = build(path, out)["stages_reused"]
+    site["sources"]["building_imagery"]["date"] = "2025"
+    path.write_text(json.dumps(site))
+    corrected = build(path, out)
+    records = json.loads((out / "buildings.json").read_text())["buildings"]
+    assert records[0]["imagery_observation"]["image_date"] == "2025"
+    assert set(corrected["stages_reused"]) == set(reused) - {"buildings"}
 
 
 def test_buildings_without_lidar_or_canopy_are_refused_because_nothing_would_hide_their_roofs(tmp_path):
@@ -205,3 +266,22 @@ def test_a_crown_with_its_top_in_a_footprint_is_no_tree_and_one_beside_it_stays(
     beside = {"row": row, "column": 10}
     flags = buildings.crowns_in_footprints([inside, over_a_tag_only_roof, on_the_edge, beside], footprints, TILE, 1.0)
     assert flags == [True, True, True, False]
+
+
+def test_measure_pairs_stands_tagged_as_buildings_and_keeps_generic_buildings_untyped():
+    items = [
+        {"polygon": moved((10, 10, 20, 90)), "tags": {"building": "grandstand"}},
+        {"polygon": moved((100, 10, 110, 90)), "tags": {"class": "yes", "building": "grandstand"}},
+        {"polygon": moved((40, 100, 50, 110)), "tags": {"building": "yes"}},
+    ]
+    photo = np.full((3, 126, 126), 100.0)
+    west, east, generic = buildings.measure(items, TILE, 1.0, None, photo, None, 1.0)
+    for stand, other in ((west, east), (east, west)):
+        style = stand["architecture"]
+        assert style["role"] == "grandstand" and style["roof_shape"] == "stepped"
+        assert style["orientation_from"].startswith("inferred:")
+        along = np.array(style["along"])
+        outward = np.array([-along[1], along[0]])
+        assert np.dot(outward, np.array(style["centre_m"]) - [other["east_m"], other["north_m"]]) > 0
+    assert generic["architecture"]["role"] == "residential"
+    assert generic["architecture"]["role_from"].startswith("prior:")
