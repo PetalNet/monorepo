@@ -66,6 +66,7 @@ export interface SourceConfig {
 	ampCmd: string;
 	/** The llama.cpp server's base URL, without `/v1`. */
 	localLlmUrl: string;
+	localLlmKeyFile?: string | undefined;
 	vaultCmd: string;
 	cfVaultKey: string;
 	cfAccountId: string;
