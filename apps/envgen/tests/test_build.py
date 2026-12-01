@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from envgen import acquire, frame
-from envgen.build import MACRO_LOW_PASS_M, build
+from envgen.build import MACRO_LOW_PASS_M, build, shadow_gap
 from envgen.cli import main
 from envgen.site import SiteError, load_site, tile_for_boundary
 
@@ -140,15 +140,44 @@ def test_macro_colour_uses_the_same_layout_as_the_heightmap(tmp_path):
     assert south_columns[..., 2].mean() < 50 and north_columns[..., 2].mean() > 150
 
 
-def test_macro_colour_is_low_passed_at_the_documented_scale(site, tmp_path):
+def test_macro_colour_is_low_passed_at_the_documented_scale(tmp_path):
+    h.write_dem(tmp_path / "dem.tif")
+    # A step in brightness alone: the same class on both sides, so the low-pass is all that acts on it.
+    west, north = h.WEST - 60, h.SOUTH + h.SIZE_M + 60
+    eastings = west + np.arange(246) + 0.5
+    rgb = np.full((3, 246, 246), 100, dtype=np.uint8)
+    rgb[0][:, eastings < h.WEST + 63] = 200
+    h.write_raster(tmp_path / "imagery.tif", rgb, west, north, 1.0)
     out = tmp_path / "out"
-    manifest = build(site, out)
-    red = macro_colour(out, manifest)[:, 512, 0] / 200.0
+    manifest = build(h.write_site(tmp_path), out)
+    red = (macro_colour(out, manifest)[:, 512, 0] - 100) / 100.0
 
     # A step blurred by a Gaussian of standard deviation s falls from 90% to 10% over 2.563 s.
     metres_per_pixel = manifest["tile"]["size_m"] / manifest["macro_colour"]["pixels"]
     width_m = (np.argmax(red < 0.1) - np.argmax(red < 0.9)) * metres_per_pixel
     assert width_m == pytest.approx(2.563 * MACRO_LOW_PASS_M, rel=0.1)
+
+
+def test_detail_keeps_what_the_macro_colour_low_passes_away(tmp_path):
+    h.write_dem(tmp_path / "dem.tif")
+    # Stripes 2 m wide, brightness 100 and 140 in one class: far finer than the 12 m low-pass.
+    west, north = h.WEST - 60, h.SOUTH + h.SIZE_M + 60
+    eastings = west + np.arange(246) + 0.5
+    rgb = np.full((3, 246, 246), 100, dtype=np.uint8)
+    rgb[:, :, (eastings // 2).astype(int) % 2 == 0] = 140
+    h.write_raster(tmp_path / "imagery.tif", rgb, west, north, 1.0)
+    out = tmp_path / "out"
+    manifest = build(h.write_site(tmp_path), out)
+    detail = manifest["detail"]
+    encoded = np.asarray(Image.open(out / detail["file"])).astype(float)
+    ratio = 2 ** ((encoded[..., 0] - detail["zero"]) / detail["zero"] * detail["log2_range"])
+    macro = macro_colour(out, manifest)[..., 0].astype(float)
+
+    row = ratio[:, 1024]
+    assert detail["pixels"] == ratio.shape[0] == ratio.shape[1]
+    assert row.max() / row.min() > 1.25
+    assert row.mean() == pytest.approx(1.0, abs=0.05)
+    assert macro[:, 512].max() - macro[:, 512].min() < 15
 
 
 def test_grey_imagery_with_an_alpha_band_builds(tmp_path):
@@ -177,16 +206,16 @@ def test_unchanged_inputs_reuse_stages_and_a_new_dem_reruns_only_elevation(site,
     out = tmp_path / "out"
     assert build(site, out)["stages_reused"] == []
     first = (out / "heightmap.png").read_bytes()
-    assert build(site, out)["stages_reused"] == ["elevation", "macro_colour"]
+    assert build(site, out)["stages_reused"] == ["elevation", "surface", "macro_colour", "detail"]
     assert (out / "heightmap.png").read_bytes() == first
 
     h.write_dem(tmp_path / "dem.tif", function=lambda e, n: h.plane(e, n) + 5)
-    assert build(site, out)["stages_reused"] == ["macro_colour"]
+    assert build(site, out)["stages_reused"] == ["surface", "macro_colour", "detail"]
     lowest = h.plane(*load_site(site).tile.bounds()[:2]) + 5
     assert json.loads((out / "build.json").read_text())["landscape"]["min_m"] == pytest.approx(lowest, abs=0.01)
 
 
-def test_new_imagery_reruns_only_the_colour_stage(site, tmp_path):
+def test_new_imagery_reruns_the_classes_and_the_colour_stage(site, tmp_path):
     out = tmp_path / "out"
     build(site, out)
     h.write_imagery(tmp_path / "imagery.tif", split_easting=h.WEST + 20)
@@ -282,3 +311,16 @@ def test_cli_rejects_a_source_without_a_license(tmp_path, capsys):
     }
     assert main(["build", str(h.write_site(tmp_path, sources=sources)), "--out", str(tmp_path / "out")]) == 1
     assert "license is required" in capsys.readouterr().err
+
+
+def test_the_gap_between_sunlit_and_shadowed_ground_is_found_and_one_peak_has_none():
+    rng = np.random.default_rng(1)
+    sunlit = rng.normal(-0.05, 0.2, 90000)
+    shadow = rng.normal(-2.2, 0.35, 10000)
+    gap = shadow_gap(np.concatenate([sunlit, shadow]))
+    assert gap is not None and -1.7 < gap < -0.9
+    assert shadow_gap(sunlit) is None
+    assert shadow_gap(sunlit[:100]) is None
+    # Black cells far under the floor are no peak of their own: the gap stays between the shadow and the sun.
+    black = np.full(5000, -6.0)
+    assert shadow_gap(np.concatenate([sunlit, shadow, black])) == pytest.approx(gap, abs=0.1)

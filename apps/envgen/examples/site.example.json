@@ -18,7 +18,8 @@
 			"kind": "file",
 			"path": "points.laz",
 			"license": "licence of the lidar",
-			"date": "survey date"
+			"date": "survey date",
+			"leaf_off": true
 		},
 		"elevation": {
 			"kind": "arcgis_imageserver",
@@ -27,11 +28,25 @@
 			"license": "USGS 3DEP, public domain",
 			"date": "survey date of the lidar under the site"
 		},
+		"canopy_height": {
+			"kind": "cog",
+			"url": "/vsicurl/https://example.com/canopy-height/tile.tif",
+			"license": "licence of the canopy height raster",
+			"date": "date of the imagery it was derived from"
+		},
 		"imagery": {
 			"kind": "file",
 			"path": "imagery.tif",
 			"license": "licence of the imagery",
-			"date": "acquisition date"
+			"date": "2030-06-15, the acquisition day, which places the sun",
+			"bands": { "red": 1, "green": 2, "blue": 3, "nir": 4 }
+		},
+		"reflectance": {
+			"kind": "file",
+			"path": "reflectance.tif",
+			"license": "licence of the reflectance raster",
+			"date": "2030-06, near the target date",
+			"bands": { "blue": 1, "green": 2, "red": 3 }
 		}
 	}
 }
