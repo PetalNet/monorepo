@@ -20,14 +20,15 @@ chmod -R u+w "$work/quartz"
 rm -rf "$work/quartz/node_modules"
 ln -s "$QUARTZ/node_modules" "$work/quartz/node_modules"
 
-# The content root links each top-level directory of the notes (dot directories such as .git and .obsidian stay
-# out; top-level files are not notes) and adds the landing page, so nothing is written into the notes.
+# The content root is a copy of the notes' top-level directories (dot files such as .git and .obsidian stay out;
+# top-level files are not notes) plus the landing page. Topic pages get their claims written in (topics.ts), so the
+# build works on the copy and never writes into the notes. The scripts run from the Quartz copy, so they resolve
+# Quartz's own packages (yaml, hast).
 mkdir "$work/content"
-for entry in "$notes"/*; do
-	[ -d "$entry" ] || continue
-	ln -s "$entry" "$work/content/$(basename "$entry")"
-done
+rsync -a --no-links --chmod=u+w --exclude='.*' --include='/*/' --exclude='/*' "$notes/" "$work/content/"
 cp "$INDEX" "$work/content/index.md"
+cp "$TOPICS" "$work/quartz/topics.ts"
+node "$work/quartz/topics.ts" "$work/content"
 
 cat >"$work/quartz.config.yaml" <<EOF
 extends: $CONFIG
@@ -42,6 +43,5 @@ node quartz/bootstrap-cli.mjs build \
 	--output "$out" \
 	--concurrency "${VAULT_SITE_CONCURRENCY:-2}"
 
-# Runs from the Quartz copy so it resolves Quartz's hast packages.
 cp "$SANITIZE" "$work/quartz/sanitize.ts"
 node "$work/quartz/sanitize.ts" "$out"
