@@ -148,12 +148,12 @@ try {
 		...p.overlaps.map((o) => `  = #${String(o.id)} ${o.name} <${o.host}>`),
 	];
 
-	const h = jobs && planHeartbeats(jobs, monitors);
+	const h = jobs ? { jobs: jobs.length, ...planHeartbeats(jobs, monitors) } : null;
 
 	report.push(
-		...(h && jobs
+		...(h
 			? [
-					`${String(jobs.length)} heartbeat jobs: ${String(h.create.length)} new, ${String(h.update.length)} changed, ${String(h.resume.length)} to resume, ${String(h.pause.length)} to pause`,
+					`${String(h.jobs)} heartbeat jobs: ${String(h.create.length)} new, ${String(h.update.length)} changed, ${String(h.resume.length)} to resume, ${String(h.pause.length)} to pause`,
 					...h.create.map((j) => `  + ${j.name} <${j.job}> every ${String(j.interval)}s`),
 					...h.update.map(
 						(u) =>
@@ -185,7 +185,7 @@ try {
 
 	if (apply) {
 		let dockerHost =
-			kuma.dockerHosts.find((h) => h.dockerDaemon === "/var/run/docker.sock")?.id ?? null;
+			kuma.dockerHosts.find((dh) => dh.dockerDaemon === "/var/run/docker.sock")?.id ?? null;
 
 		if (dockerHost === null && p.desired.some((d) => d.target.type === "docker")) {
 			const added = await kuma.call(

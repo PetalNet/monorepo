@@ -138,7 +138,10 @@ export const createdHeartbeat = (j: Job, token: string) => ({
 export const editedHeartbeat = (existing: Record<string, unknown>, j: Job, token: string) => ({
 	...existing,
 	...owned(j),
-	pushToken: existing["pushToken"] || token,
+	pushToken:
+		typeof existing["pushToken"] === "string" && existing["pushToken"] !== ""
+			? existing["pushToken"]
+			: token,
 });
 
 // The wrapper's token file: job to push token, for every active heartbeat monitor.
