@@ -1512,6 +1512,9 @@ def _cached(out: Path, stage: str, key: str, compute, *, growth_pixels: int | No
                                 for name in GROWTH_CONTROL_FILES)
             else:
                 valid = all((out / name).is_file() for name in produced)
+                if valid and stage == "streetscape":
+                    valid = all(name == f"athletic_turf_{sha256_file(out / name)}.png"
+                                for name in produced if name.startswith("athletic_turf_"))
                 if valid and stage in ("context", "context_geometry"):
                     valid = record.get("output_hashes") == {name: sha256_file(out / name) for name in produced}
             if record["key"] == key and valid:
