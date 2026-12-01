@@ -3,12 +3,16 @@
 
 int main() {
   SettledWeight w;
-  // A balanced but moving load has a steady mean; it must not lock.
-  for (int i = 0; i < 60; ++i) assert(std::isnan(w.push(i % 2 ? 58 : 62)));
-  assert(std::isnan(w.push(0)));
-  // A slow ramp passes the within-block check, but not the between-block check.
-  for (int i = 0; i < 60; ++i) assert(std::isnan(w.push(60 + i * 0.03f)));
-  assert(std::isnan(w.push(0)));
-  for (int i = 0; i < 29; ++i) assert(std::isnan(w.push(i % 2 ? 61.2f : 62.8f)));
-  assert(w.push(61.2f) == 62.f);
+  uint32_t t = 0;
+  auto sample = [&](int raw) { return w.push(t += 100, raw); };
+  for (int i = 0; i < 40; ++i) assert(!sample(900000 + (i % 2 ? 2100 : -2100)));
+  for (int i = 0; i < 3; ++i) assert(!sample(110900));
+  for (int i = 0; i < 18; ++i) assert(!sample(900000));
+  for (int i = 0; i < 24; ++i) assert(!sample(1300000 + (i % 2 ? 1900 : -1900)));
+  assert(!sample(480000));
+  assert(!sample(110900));
+  assert(!sample(110900));
+  assert(sample(110900));
+  assert(w.stableRaw == 1300000);
+  assert(!sample(110900));
 }

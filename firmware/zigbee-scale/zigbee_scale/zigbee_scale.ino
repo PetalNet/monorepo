@@ -8,12 +8,11 @@
 #include <esp_sleep.h>
 
 constexpr auto clockPin = gpio_num_t(D6);
-constexpr int emptyCounts = 110900; // Empty platform with stock excitation ON.
-constexpr float countsPerLb = 10025; // 2026-11-30 stock LCD comparison: 1.02246× indicated weight, same tare.
 constexpr uint32_t pollSeconds = 5;
 RTC_DATA_ATTR bool consumed = false, timerOnly = false;
 RTC_DATA_ATTR unsigned falseWakes = 0;
 RTC_DATA_ATTR float lastKg = NAN;
+RTC_DATA_ATTR bool pendingWeight = false;
 RTC_DATA_ATTR unsigned deepSleeps = 0;
 
 bool usbHost() {
@@ -54,16 +53,17 @@ float weigh() {
   pinMode(D4, INPUT);
   digitalWrite(D6, LOW);
   SettledWeight window;
-  uint32_t start = millis(), lastSample = start;
-  while (millis() - start < 18000 && screenHigh()) {
+  uint32_t start = millis();
+  while (screenHigh()) {
     if (!digitalRead(D4)) {
       uint32_t now = millis();
-      if (now - lastSample > 250) window = {};
-      lastSample = now;
       int32_t raw = readCounts();
-      if (now - start >= 600) {
-        float kg = window.push((raw - emptyCounts) / countsPerLb * 0.45359237f);
-        if (isfinite(kg)) return kg;
+      if (Serial.isPlugged()) Serial.printf("Stable: t_ms=%lu raw=%ld tare=%d\n", (unsigned long)(now-start), (long)raw, window.tare);
+      if (now - start >= 600 && window.push(now, raw)) {
+        Serial.printf("Step-off: start_ms=%lu end_ms=%lu off_ms=%lu mean_counts=%.0f off_counts=%ld tare=%d\n",
+                      (unsigned long)(window.stableFrom-start), (unsigned long)(window.stableAt-start), (unsigned long)(now-start), window.stableRaw,
+                      (long)raw, window.tare);
+        return roundf((window.stableRaw - window.tare) / window.countsPerLb * 4.5359237f) / 10;
       }
     }
     delay(2);
@@ -71,7 +71,7 @@ float weigh() {
   return NAN;
 }
 
-void radioSession(bool service, float kg) {
+void radioSession(bool service) {
   static WeightEndpoint weight(10, "Weight", 39, 0.1f);
   analogSetPinAttenuation(D0, ADC_11db);
   analogReadMilliVolts(D0); // Discard the first conversion after changing channels.
@@ -79,22 +79,23 @@ void radioSession(bool service, float kg) {
   for (int i = 0; i < 16; ++i) { delay(2); mv += analogReadMilliVolts(D0); }
   float volts = mv / 8000.f; // 16 midpoint samples, 1:1 divider.
   static bool attempted = false;
-  if (attempted && !Zigbee.started()) return;
-  weight.seedBattery(volts);
-  weight.seed(isfinite(kg) ? kg : lastKg);
   if (!attempted) {
     attempted = true;
+    weight.seedBattery(volts);
+    weight.seed(lastKg);
     Zigbee.addEndpoint(&weight);
     Zigbee.setRxOnWhenIdle(false);
-    Zigbee.setTimeout(10000);
+    Zigbee.setTimeout(pdMS_TO_TICKS(30000));
     esp_zb_cfg_t cfg = ZIGBEE_DEFAULT_ED_CONFIG();
     cfg.nwk_cfg.zed_cfg.ed_timeout = ESP_ZB_ED_AGING_TIMEOUT_16384MIN;
-    if (!Zigbee.begin(&cfg)) { Serial.println("Zigbee start failed"); return; }
+    bool started = Zigbee.begin(&cfg);
+    Serial.printf("Radio: initialized=%d started=%d connected=%d\n", Zigbee.initialized(), started, Zigbee.connected());
   }
+  if (!Zigbee.initialized()) return;
   bool hosted = usbHost();
   uint32_t start = millis();
   while (!Zigbee.connected() && millis() - start < (service ? 120000u : 15000u)) {
-    if (hosted && !isfinite(kg) && (!usbHost() || (service && !consumed && qualifiedLevel(true)))) break;
+    if (hosted && !pendingWeight && (!usbHost() || (service && !consumed && qualifiedLevel(true)))) break;
     delay(50);
   }
   if (!Zigbee.connected()) { Serial.println("No coordinator; no report"); return; }
@@ -102,10 +103,12 @@ void radioSession(bool service, float kg) {
     uint32_t joined = millis();
     while (millis() - joined < 20000 && (!hosted || usbHost())) delay(50);
   }
-  if (isfinite(kg)) {
+  weight.seedBattery(volts);
+  weight.seed(lastKg);
+  if (pendingWeight) {
     bool ok = weight.report(ESP_ZB_ZCL_CLUSTER_ID_ANALOG_INPUT, ESP_ZB_ZCL_ATTR_ANALOG_INPUT_PRESENT_VALUE_ID);
-    Serial.printf("Weight %.1f kg: queue %s\n", kg, ok ? "ok" : "failed");
-    if (ok) lastKg = kg;
+    Serial.printf("Weight %.1f kg: queue %s\n", lastKg, ok ? "ok" : "failed");
+    if (ok) pendingWeight = false;
   }
   bool ok = weight.report(ESP_ZB_ZCL_CLUSTER_ID_POWER_CONFIG, ESP_ZB_ZCL_ATTR_POWER_CONFIG_BATTERY_PERCENTAGE_REMAINING_ID);
   Serial.printf("Battery %.2f V: queue %s\n", volts, ok ? "ok" : "failed");
@@ -120,11 +123,15 @@ void screenCycle(bool on, bool service, const char *source) {
     digitalWrite(D6, HIGH);
     Serial.printf("Screen on: wake=%s falseWakes=%u timerOnly=%d deepSleeps=%u\n",
                   source, falseWakes, timerOnly, deepSleeps);
-    if (isfinite(kg)) Serial.printf("Weight %.1f kg locally\n", kg);
+    if (isfinite(kg)) {
+      lastKg = kg;
+      pendingWeight = true;
+      Serial.printf("Weight %.1f kg locally\n", kg);
+    }
     else Serial.println("No settled weight");
   }
   if (!on) consumed = false;
-  if (service || isfinite(kg)) radioSession(service, kg);
+  if (service || pendingWeight) radioSession(service);
   if (consumed && qualifiedLevel(false)) consumed = false;
 }
 
@@ -145,6 +152,7 @@ void setup() {
   }
   screenCycle(on, service, service ? "reset" : wake == ESP_SLEEP_WAKEUP_EXT1 ? "GPIO" : "timer");
   uint32_t start = millis();
+  uint32_t lastRetry = start;
   bool sawHost = false;
   for (;;) {
     bool hosted = usbHost();
@@ -154,6 +162,10 @@ void setup() {
       Serial.printf("USB host awake; deepSleeps=%u\n", deepSleeps);
     }
     if (qualifiedLevel(!consumed)) screenCycle(!consumed, false, hosted ? "USB" : "awake");
+    if (pendingWeight && Zigbee.connected() && millis() - lastRetry >= 5000) {
+      radioSession(false);
+      lastRetry = millis();
+    }
     delay(25);
   }
   ++deepSleeps;
