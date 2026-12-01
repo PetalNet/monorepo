@@ -32,6 +32,8 @@ export interface KumaMonitor {
 	docker_host?: number | null;
 	active?: boolean | number;
 	pushToken?: string | null;
+	interval?: number;
+	maxretries?: number;
 }
 
 export interface Config {
@@ -335,6 +337,47 @@ export const edited = (
 	...(d.target.type === "push" && !existing["pushToken"] ? { pushToken: token } : {}),
 });
 
+// Kuma's own form defaults for a new monitor, shared with the heartbeat monitors (heartbeats.ts).
+export const monitorDefaults = {
+	parent: null,
+	method: "GET",
+	retryInterval: 60,
+	resendInterval: 0,
+	maxretries: 2,
+	timeout: 48,
+	maxredirects: 0,
+	accepted_statuscodes: ["200-299", "300-399", "400-499"],
+	ignoreTls: true,
+	upsideDown: false,
+	expiryNotification: false,
+	domainExpiryNotification: false,
+	notificationIDList: {},
+	active: true,
+	protocol: null,
+	location: "world",
+	ipFamily: null,
+	wsSubprotocol: "",
+	saveResponse: false,
+	saveErrorResponse: true,
+	responseMaxLength: 1024,
+	dns_resolve_type: "A",
+	dns_resolve_server: "",
+	proxyId: null,
+	basic_auth_user: "",
+	basic_auth_pass: "",
+	bearer_token: "",
+	authMethod: null,
+	httpBodyEncoding: "json",
+	kafkaProducerBrokers: [],
+	kafkaProducerSaslOptions: { mechanism: "None" },
+	rabbitmqNodes: [],
+	conditions: [],
+	cacheBust: false,
+	gamedigGivenPortOnly: true,
+	remote_browser: null,
+	screenshot_delay: 0,
+};
+
 // A new monitor, from Kuma's own form defaults. A backend that answers at all (even 401 or a redirect to its
 // login) is up; a refused connection, timeout or 5xx is down. No notification yet: alert delivery is the
 // one-bot step of the plan.
@@ -343,44 +386,8 @@ export function created(d: Desired, dockerHost: number | null, token: string) {
 		...owned(d, dockerHost),
 		// kuma-probe pushes every minute; Kuma marks a push monitor down when no push arrives in an interval.
 		...(d.target.type === "push" ? { pushToken: token } : {}),
-		parent: null,
-		method: "GET",
+		...monitorDefaults,
 		interval: d.target.type === "push" ? 120 : 60,
-		retryInterval: 60,
-		resendInterval: 0,
-		maxretries: 2,
-		timeout: 48,
-		maxredirects: 0,
-		accepted_statuscodes: ["200-299", "300-399", "400-499"],
-		ignoreTls: true,
-		upsideDown: false,
-		expiryNotification: false,
-		domainExpiryNotification: false,
-		notificationIDList: {},
-		active: true,
-		protocol: null,
-		location: "world",
-		ipFamily: null,
-		wsSubprotocol: "",
-		saveResponse: false,
-		saveErrorResponse: true,
-		responseMaxLength: 1024,
-		dns_resolve_type: "A",
-		dns_resolve_server: "",
-		proxyId: null,
-		basic_auth_user: "",
-		basic_auth_pass: "",
-		bearer_token: "",
-		authMethod: null,
-		httpBodyEncoding: "json",
-		kafkaProducerBrokers: [],
-		kafkaProducerSaslOptions: { mechanism: "None" },
-		rabbitmqNodes: [],
-		conditions: [],
-		cacheBust: false,
-		gamedigGivenPortOnly: true,
-		remote_browser: null,
-		screenshot_delay: 0,
 	};
 }
 

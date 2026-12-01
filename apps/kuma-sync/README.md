@@ -41,3 +41,13 @@ A monitor is paused only when its app leaves Authentik or becomes a demo, never 
 route this run; it is resumed when the app comes back, so pausing a managed monitor by hand only lasts until the next run. Any failed read fails the run, Authentik returning no apps
 stops it, and pausing half or more of its monitors needs `--force`. New monitors have no notification: alert
 delivery is a later step of the plan.
+
+## Heartbeat monitors
+
+kuma-sync also keeps one push monitor per scheduled job on the docker host, listed in
+`~/.config/kuma-heartbeat/jobs.json` there (deployed from PetalNet/petalnet-infra `scripts/kuma-heartbeat`, #145
+step 6). Each job's cron line runs through that directory's `kuma-heartbeat` wrapper, which pushes up or down from
+the job's exit status. kuma-sync creates, retunes (name, interval, no retries), resumes and pauses the monitors whose
+description starts `kuma-heartbeat <job>`, and writes the wrapper's `~/.config/kuma-heartbeat/tokens.json` (0600).
+Without a jobs file it leaves them alone; a malformed one fails the run, and pausing half or more of them needs
+`--force`.
