@@ -1,4 +1,4 @@
-"""Build an environment, report coverage, or preflight survey inputs."""
+"""Build an environment, report coverage, preflight survey inputs, or write an OSM road inventory."""
 
 from __future__ import annotations
 
@@ -33,7 +33,31 @@ def main(argv: list[str] | None = None) -> int:
         help="JSON object with source, method, used_for_fit (false), crs, vertical_datum, height_unit ('m') "
         "and points (at least two objects with id, easting, northing and elevation_m)",
     )
+    roads_parser = commands.add_parser("roads", help="write a streetscape inventory of OpenStreetMap roads for a site")
+    roads_parser.add_argument("site", type=Path, help="path to site.json")
+    roads_parser.add_argument("--out", type=Path, required=True, help="inventory to write, for sources.streetscape")
+    roads_parser.add_argument("--osm", type=Path, help="Overpass JSON to read; fetched and saved here when missing")
     args = parser.parse_args(argv)
+
+    if args.command == "roads":
+        from . import roads
+        from .site import load_site
+
+        try:
+            site = load_site(args.site)
+            if args.osm and args.osm.is_file():
+                osm = json.loads(args.osm.read_text())
+            else:
+                osm = roads.fetch(site.tile, site.crs)
+                if args.osm:
+                    args.osm.write_text(json.dumps(osm))
+            found, summary = roads.inventory(osm, site.tile, site.crs)
+        except (SiteError, OSError, ValueError) as error:
+            print(f"envgen: {error}", file=sys.stderr)
+            return 1
+        args.out.write_text(json.dumps(found, separators=(",", ":")) + "\n")
+        print(f"wrote {args.out}: {len(found['features'])} road surfaces; {json.dumps(summary)}")
+        return 0
 
     if args.command == "coverage":
         from .catalog import coverage_report
