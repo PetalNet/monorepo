@@ -7,20 +7,22 @@ import sqlite3
 import sys
 import time
 import unicodedata
+from itertools import pairwise
 from pathlib import Path
 
 MAX_TTL = 86400
 MAX_PROMPT = 8192
 PRIVATE_PATTERNS = re.compile(
-    r"@|(?:https?|ssh)://|\b(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*\b"
+    r"@|(?:https?|ssh)://|\b(?:[a-z0-9-]+(?:\.|\[\.\]))+[a-z][a-z0-9-]*\b"
     r"|\b(?:\d{1,3}\.){3}\d{1,3}\b|::|(?:[0-9a-f]{0,4}:){2,}[0-9a-f]{1,4}\b"
     r"|(?:\d[\s().+/-]*){6}|\b(?:student|campus|school)[\s_-]*(?:id|number)\b"
+    r"|\b(?:phone|mobile|telephone)\s+(?:number\b|no\.)"
+    r"|\bcall\s+(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|oh)[\s-]+){5}"
     r"|\b(?:mr|mrs|ms|dr|prof)\.?\s+[^\W\d_]+\b"
     r"|\b(?:my name is|named|contact)\s+[^\W\d_]+\b",
     re.IGNORECASE,
 )
-NAME_WORD = r"[A-Z][a-z]+(?:[-'’][A-Z]?[a-z]+)*"
-NAME_PAIR = re.compile(rf"\b{NAME_WORD}\s+(?:[A-Z]\.\s+)?{NAME_WORD}\b")
+NAME_WORD = re.compile(r"\b[^\W\d_]+(?:[-'’][^\W\d_]+)*\b")
 
 
 def digest(text):
@@ -35,21 +37,38 @@ def valid_prompt(text):
     )
 
 
+def folded_text(text):
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return " ".join(
+        "".join(
+            c for c in decomposed if not unicodedata.category(c).startswith("M")
+        ).split()
+    )
+
+
 def screen(prompt, markers):
     if not valid_prompt(prompt):
         raise ValueError("Expected one public text prompt of at most 8192 bytes")
     normalized = unicodedata.normalize("NFKC", prompt)
-    folded = " ".join(normalized.casefold().split())
+    folded = folded_text(normalized)
+    compact = re.sub(r"[\W_]+", "", folded)
+    names = [match for match in NAME_WORD.finditer(normalized) if match[0][0].isupper()]
     if (
         any(
             unicodedata.category(c).startswith("C") and c not in "\t\n\r"
             for c in normalized
         )
         or PRIVATE_PATTERNS.search(normalized)
-        or NAME_PAIR.search(normalized)
         or any(
-            re.search(r"(?<!\w)" + re.escape(marker) + r"(?!\w)", folded)
+            a[0] != "I"
+            and re.fullmatch(r"\s+(?:[A-Z]\.\s+)?", normalized[a.end() : b.start()])
+            for a, b in pairwise(names)
+        )
+        or any(
+            re.search(r"(?<![^\W_])" + re.escape(marker) + r"(?![^\W_])", folded)
+            or (len(key) >= 5 and key in compact)
             for marker in markers
+            for key in [re.sub(r"[\W_]+", "", marker)]
         )
     ):
         raise ValueError("Prompt contains a possible private marker; no grant recorded")
@@ -94,13 +113,9 @@ def main():
             if not 1 <= args.ttl <= MAX_TTL:
                 raise ValueError("Grant lifetime must be between 1 and 86400 seconds")
             markers = {
-                " ".join(line.split())
-                for line in unicodedata.normalize(
-                    "NFKC", (root / "private-markers.txt").read_text()
-                )
-                .casefold()
-                .splitlines()
-                if line.strip()
+                folded_text(line)
+                for line in (root / "private-markers.txt").read_text().splitlines()
+                if any(c.isalnum() for c in line)
             }
             if not markers:
                 raise ValueError(
