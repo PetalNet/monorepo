@@ -24,7 +24,7 @@ arduino-cli board list
 
 In Home Assistant, open **Settings → Devices & services → Zigbee Home Automation → Add device**. With the platform empty, upload with `arduino-cli upload --fqbn "$board" --port PORT --input-dir build zigbee_scale`, substituting the enumerated port. Reset reopens the join window without erasing network credentials. Wait until the interview finishes before stepping on.
 
-Endpoint 10 exposes Analog Input `presentValue` in kg and Power Configuration `batteryPercentageRemaining` in half-percent units. The battery percentage estimates charge from voltage; it is not a fuel gauge, particularly while USB is charging. The first boot reports battery; weight is unknown until a stable load is observed. Reports go directly to coordinator endpoint 1. A queued report is not proof that Home Assistant received it.
+Endpoint 10 exposes Analog Input `presentValue` in lb (engineering units 40, pounds-mass) and Power Configuration `batteryPercentageRemaining` in half-percent units. After upgrading from kg, refresh the cached engineering units before weighing. The battery percentage estimates charge from voltage; it is not a fuel gauge, particularly while USB is charging. The first boot reports battery; weight is unknown until a stable load is observed. Reports go directly to coordinator endpoint 1. A queued report is not proof that Home Assistant received it.
 
 The device advertises its receiver on during radio sessions so the parent can answer a secure rejoin directly. It remains an end device, not a router. On battery, deep sleep switches the radio off; do not rely on inbound commands being buffered while it sleeps. The stock 64-minute child aging timeout and 3-second keepalive apply while the stack runs. After a long sleep it must reattach. Only the latest undelivered weight is retained: a new accepted weight replaces it, and idle timer wakes do not bring up the radio just to retry.
 
@@ -55,7 +55,7 @@ export default {
 			name: "weight",
 			cluster: "genAnalogInput",
 			attribute: "presentValue",
-			unit: "kg",
+			unit: "lb",
 			description: "Settled platform weight",
 			access: "STATE",
 			reporting: false,

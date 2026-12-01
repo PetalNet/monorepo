@@ -5,7 +5,7 @@
 #include "BatteryEstimate.h"
 
 // Standard Analog Input server, deliberately WITHOUT optional application_type.
-// ZHA otherwise prioritizes application_type over engineering_units (kg=39).
+// ZHA otherwise prioritizes application_type over engineering_units.
 class WeightEndpoint : public ZigbeeEP {
 public:
   WeightEndpoint(uint8_t ep, const char *description, uint16_t units, float resolution)
