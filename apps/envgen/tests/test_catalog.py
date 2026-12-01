@@ -124,3 +124,14 @@ def test_unapproved_or_unpinned_files_cannot_establish_coverage(tmp_path):
     catalog.write_text(json.dumps({"tree_height": [dict(s, path_sha256="stale")]}))
     with pytest.raises(SiteError, match="hash mismatch"):
         coverage_report(catalog, GRID)
+
+
+@pytest.mark.parametrize("restriction", [{"internal_only": True}, {"license_conflict": "disputed"}])
+def test_restricted_sources_require_internal_build(tmp_path, restriction):
+    source = record(raster(tmp_path / "cover.tif", [[[1] * 4] * 2]), evidence="inferred", **restriction)
+    catalog = tmp_path / "sources.json"
+    catalog.write_text(json.dumps({"land_cover": [source]}))
+    public = coverage_report(catalog, GRID)["cells"][0]["layers"]["land_cover"]
+    assert public["gap_area_m2"] == 4 and public["sources"][0]["gap"] == "restricted source"
+    private = coverage_report(catalog, GRID, internal_build=True)
+    assert private["internal_only"] and private["cells"][0]["layers"]["land_cover"]["inferred_area_m2"] == 4

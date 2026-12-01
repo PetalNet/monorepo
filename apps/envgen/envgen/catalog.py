@@ -92,7 +92,7 @@ def _vector_index(path, src, crs, role):
     return shapely.STRtree(geoms)
 
 
-def coverage_report(catalog_path: Path, grid: dict) -> dict:
+def coverage_report(catalog_path: Path, grid: dict, *, internal_build: bool = False) -> dict:
     """Return per-layer evidence for every [west, south] in grid.tiles; never fetch a source."""
     crs = CRS.from_user_input(grid["crs"])
     side = grid["side_m"]
@@ -138,6 +138,8 @@ def coverage_report(catalog_path: Path, grid: dict) -> dict:
                 or str(s.get("license", "")).strip().lower() in ("", "unknown", "unverified", "none")
             ):
                 reason = "missing approval or rights"
+            elif (s.get("internal_only") or s.get("license_conflict")) and not internal_build:
+                reason = "restricted source"
             elif not s.get("path"):
                 reason = "not materialized locally"
             elif role == "lidar":
@@ -182,6 +184,13 @@ def coverage_report(catalog_path: Path, grid: dict) -> dict:
                             geom = geom.intersection(_raster_area(ds, 3 if layer == "imagery" else 1, bounds, crs))
                         if geom.area == 0:
                             geom = GeometryCollection()
+                    gap = reason
+                    if geom.is_empty and not gap:
+                        gap = (
+                            "no intersecting features; collection extent unknown"
+                            if vectors is not None
+                            else "no valid data in cell"
+                        )
                     for target in ("building_height", "tree_height") if role == "lidar" else (layer,):
                         row = cell["layers"][target]
                         row["sources"].append(
@@ -192,7 +201,7 @@ def coverage_report(catalog_path: Path, grid: dict) -> dict:
                                 evidence=evidence,
                                 valid_area_m2=geom.area,
                                 intersects=not geom.is_empty,
-                                gap=reason or ("no valid data in cell" if geom.is_empty else None),
+                                gap=gap,
                             )
                         )
                         areas.setdefault((index, target, evidence), []).append(geom)
@@ -203,6 +212,7 @@ def coverage_report(catalog_path: Path, grid: dict) -> dict:
                 area = shapely.union_all(areas.get((i, layer, label), []))
                 row[label + "_area_m2"] = area.difference(covered).area
                 covered = covered.union(area)
-            row["gap_area_m2"] = max(0.0, side * side - covered.area)
+            gap = side * side - covered.area
+            row["gap_area_m2"] = gap if gap > 8 * math.ulp(side * side) else 0.0
             row["unknown_area_m2"] += row["gap_area_m2"]
-    return {"crs": crs.to_string(), "side_m": side, "cells": cells}
+    return {"crs": crs.to_string(), "side_m": side, "internal_only": internal_build, "cells": cells}
