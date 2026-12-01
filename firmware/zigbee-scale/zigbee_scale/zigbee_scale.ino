@@ -10,7 +10,7 @@
 constexpr auto clockPin = gpio_num_t(D6);
 constexpr int emptyCounts = 110900; // Empty platform with stock excitation ON.
 constexpr float countsPerLb = 10250;
-constexpr uint32_t pollSeconds = 3;
+constexpr uint32_t pollSeconds = 5;
 RTC_DATA_ATTR bool consumed = false, timerOnly = false;
 RTC_DATA_ATTR unsigned falseWakes = 0;
 RTC_DATA_ATTR float lastKg = NAN;
@@ -100,9 +100,10 @@ void setup() {
   digitalWrite(D6, HIGH);
   ESP_ERROR_CHECK(gpio_hold_dis(clockPin));
   if (!service) rtc_gpio_deinit(gpio_num_t(D1));
-  Serial.begin(115200);
   analogSetPinAttenuation(D1, ADC_11db);
   bool on = qualifiedHigh();
+  bool diagnostic = service || (on && !consumed);
+  if (diagnostic) Serial.begin(115200);
   if (!consumed && !timerOnly) {
     if (wake == ESP_SLEEP_WAKEUP_EXT1 && !on && ++falseWakes >= 3) timerOnly = true;
     if (wake == ESP_SLEEP_WAKEUP_TIMER && on) timerOnly = true;
@@ -110,10 +111,10 @@ void setup() {
   float kg = NAN;
   if (on && !consumed) {
     consumed = true;
-    Serial.printf("Screen on: wake=%s falseWakes=%u timerOnly=%d\n",
-                  service ? "reset" : wake == ESP_SLEEP_WAKEUP_EXT1 ? "GPIO" : "timer", falseWakes, timerOnly);
     kg = weigh();
     digitalWrite(D6, HIGH);
+    Serial.printf("Screen on: wake=%s falseWakes=%u timerOnly=%d\n",
+                  service ? "reset" : wake == ESP_SLEEP_WAKEUP_EXT1 ? "GPIO" : "timer", falseWakes, timerOnly);
     if (!isfinite(kg)) Serial.println("No settled weight");
   }
   if (!on) consumed = false;
@@ -124,7 +125,7 @@ void setup() {
     ESP_ERROR_CHECK(esp_sleep_enable_ext1_wakeup_io(1ULL << D1, ESP_EXT1_WAKEUP_ANY_HIGH));
   }
   ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(uint64_t(pollSeconds) * 1000000));
-  Serial.flush();
+  if (diagnostic) Serial.flush();
   esp_deep_sleep_start();
 }
 
