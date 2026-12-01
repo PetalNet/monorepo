@@ -206,11 +206,11 @@ def test_unchanged_inputs_reuse_stages_and_a_new_dem_reruns_only_elevation(site,
     out = tmp_path / "out"
     assert build(site, out)["stages_reused"] == []
     first = (out / "heightmap.png").read_bytes()
-    assert build(site, out)["stages_reused"] == ["elevation", "surface", "macro_colour", "detail"]
+    assert build(site, out)["stages_reused"] == ["elevation", "surface", "macro_colour", "detail", "growth"]
     assert (out / "heightmap.png").read_bytes() == first
 
     h.write_dem(tmp_path / "dem.tif", function=lambda e, n: h.plane(e, n) + 5)
-    assert build(site, out)["stages_reused"] == ["surface", "macro_colour", "detail"]
+    assert build(site, out)["stages_reused"] == ["surface", "macro_colour", "detail", "growth"]
     lowest = h.plane(*load_site(site).tile.bounds()[:2]) + 5
     assert json.loads((out / "build.json").read_text())["landscape"]["min_m"] == pytest.approx(lowest, abs=0.01)
 
@@ -324,3 +324,280 @@ def test_the_gap_between_sunlit_and_shadowed_ground_is_found_and_one_peak_has_no
     # Black cells far under the floor are no peak of their own: the gap stays between the shadow and the sun.
     black = np.full(5000, -6.0)
     assert shadow_gap(np.concatenate([sunlit, shadow, black])) == pytest.approx(gap, abs=0.1)
+
+
+def test_survey_masks_drive_surface_and_growth_with_alpha_fallback_and_cached_artifacts(tmp_path, monkeypatch):
+    import importlib
+
+    from .test_orthophoto import write_survey
+
+    pipeline = importlib.import_module("envgen.build")
+    # The real build runs on smaller output colour/growth grids; all raster fitting and warping still execute.
+    monkeypatch.setattr(pipeline, "MACRO_PIXELS", 128)
+    monkeypatch.setattr(pipeline, "DETAIL_PIXELS", 256)
+    h.write_dem(tmp_path / "dem.tif")
+    h.write_imagery(tmp_path / "imagery.tif", split_easting=h.WEST)
+    site_path = h.write_site(tmp_path)
+    tile = load_site(site_path).tile
+    path, rgba = write_survey(tmp_path)
+    rgba[3, 120:140, 200:220] = 102  # Interior: 40% survey paving, 60% old grass must retain turf.
+    h.write_raster(path, rgba, tile.west, tile.north, 0.25)
+    dtm = np.full((126, 126), 100, dtype=np.float32)
+    for name in ("dtm", "dsm"):
+        h.write_raster(tmp_path / f"{name}.tif", dtm, tile.west, tile.north, 1.0)
+    spec = json.loads(site_path.read_text())
+    spec["sources"]["survey"] = {"kind": "file", "path": "dsm.tif", "terrain": "dtm.tif",
+                                 "orthophoto": "ortho.tif", "license": "test", "date": "2030"}
+    site_path.write_text(json.dumps(spec))
+    out = tmp_path / "out"
+    manifest = build(site_path, out)
+    report = manifest["orthophoto"]
+    assert report["file"] == "ortho_masks.png" and report["colour"] == "ortho_colour.png"
+    for name in ("ortho_masks.png", "ortho_masks.tif", "ortho_colour.png", "ortho_colour.tif",
+                 "survey_detail.png", "survey_detail.tif"):
+        assert name in manifest["artifacts"] and (out / name).is_file()
+    weights = {layer["name"]: np.asarray(Image.open(out / layer["file"]))
+               for layer in manifest["surface"]["layers"]}
+    assert weights["grass"][15, 60] > 250
+    assert weights["paved"][63, 60] > 250
+    assert weights["soil"][100, 60] > 250
+    assert weights["grass"][-2, 2] > 250  # alpha hole keeps the old grass, not survey soil
+    fallback = np.asarray(Image.open(out / manifest["surface"]["fallback_weights"]))
+    assert fallback[63, 60].tolist() == [255, 0, 0]
+    assert int(weights["grass"][52, 94]) == pytest.approx(153, abs=2)
+    assert int(weights["paved"][52, 94]) == pytest.approx(102, abs=2)
+    import hashlib
+
+    growth = manifest["turf"]["growth"]
+    colour = growth["colour_condition"]
+    assert colour["format"] == "nearest-grass-colour-rg-v1"
+    near = growth["near_condition"]
+    assert near["format"] == "nearest-grass-physical-rg-v1"
+    names = [growth["file"], growth["condition_file"], colour["file"], near["file"]]
+    assert set(names) == {"turf_growth.png", "turf_condition.png", "turf_colour_condition.png", "turf_near_condition.png"}
+    assert set(growth["control_sha1"]) == set(names)
+    for name in names:
+        assert growth["control_sha1"][name] == hashlib.sha1((out / name).read_bytes()).hexdigest()
+        assert name in manifest["artifacts"]
+        assert manifest["artifacts"][name] == hashlib.sha256((out / name).read_bytes()).hexdigest()
+        assert Image.open(out / name).size == (growth["pixels"], growth["pixels"])
+    assert not np.asarray(Image.open(out / colour["file"]))[..., 2].any()
+    assert Image.open(out / near["file"]).mode == "RGB"
+    assert np.array_equal(np.asarray(Image.open(out / near["file"])), np.asarray(Image.open(out / colour["file"])))
+    density = np.asarray(Image.open(out / manifest["turf"]["growth"]["file"]))[..., 0]
+    assert density[128, 128] == 0 and density[252, 3] > 0
+    assert density[106, 190] > 0
+    again = build(site_path, out)
+    assert {"orthophoto", "surface", "growth", "survey_detail"} <= set(again["stages_reused"])
+    original = {name: (out / name).read_bytes() for name in names}
+    (out / colour["file"]).write_bytes(b"mixed generation")
+    regenerated = build(site_path, out)
+    assert "growth" not in regenerated["stages_reused"]
+    assert all((out / name).read_bytes() == original[name] for name in names)
+    (out / "ortho_colour.png").unlink()
+    repaired = build(site_path, out)
+    assert "orthophoto" not in repaired["stages_reused"] and "surface" in repaired["stages_reused"]
+    # Newly covered pixels replace the old fallback: this changes mask bytes and all consumers of them.
+    rgba[3, -20:, -20:] = 255
+    h.write_raster(path, rgba, tile.west, tile.north, 0.25)
+    changed = build(site_path, out)
+    assert "orthophoto" not in changed["stages_reused"]
+    assert "surface" not in changed["stages_reused"] and "growth" not in changed["stages_reused"]
+    grass = np.asarray(Image.open(out / "surface_grass.png"))
+    assert 0 < grass[-2, 2] < 255  # New evidence fades into the old grass at the footprint edge.
+
+
+def test_raw_survey_colour_invalidates_growth_even_when_derived_maps_are_identical(tmp_path, monkeypatch):
+    import importlib
+
+    pipeline = importlib.import_module("envgen.build")
+    monkeypatch.setattr(pipeline, "MACRO_PIXELS", 128)
+    monkeypatch.setattr(pipeline, "DETAIL_PIXELS", 256)
+    # Isolate raw-photo cache invalidation from changes in the derived colour transform.
+    monkeypatch.setattr(pipeline, "clean_ortho_colour", lambda rgb, *_: (
+        np.broadcast_to(np.array([80, 120, 40])[:, None, None], rgb.shape).copy(), {}
+    ))
+    h.write_dem(tmp_path / "dem.tif")
+    h.write_imagery(tmp_path / "imagery.tif", split_easting=h.WEST)
+    site_path = h.write_site(tmp_path)
+    tile = load_site(site_path).tile
+    rgba = np.full((4, 504, 504), 255, dtype=np.uint8)
+    rgba[:3] = np.array([80, 120, 40])[:, None, None]
+    h.write_raster(tmp_path / "ortho.tif", rgba, tile.west, tile.north, .25)
+    for name in ("dtm", "dsm"):
+        h.write_raster(tmp_path / f"{name}.tif", np.full((126, 126), 100, dtype=np.float32),
+                       tile.west, tile.north, 1)
+    spec = json.loads(site_path.read_text())
+    spec["sources"]["survey"] = {"kind": "file", "path": "dsm.tif", "terrain": "dtm.tif",
+                                 "orthophoto": "ortho.tif", "license": "test", "date": "2030"}
+    site_path.write_text(json.dumps(spec))
+    out = tmp_path / "out"
+    before = build(site_path, out)
+    old_growth = np.asarray(Image.open(out / before["turf"]["growth"]["file"])).copy()
+    rgba[1] = 120 + np.random.default_rng(123).choice([-1, 1], (504, 504))
+    h.write_raster(tmp_path / "ortho.tif", rgba, tile.west, tile.north, .25)
+    after = build(site_path, out)
+    for name in ("ortho_masks.png", "ortho_masks.tif", "ortho_colour.png", "ortho_colour.tif"):
+        assert before["artifacts"][name] == after["artifacts"][name]
+    assert "growth" not in after["stages_reused"]
+    assert not np.array_equal(old_growth, np.asarray(Image.open(out / after["turf"]["growth"]["file"])))
+
+
+@pytest.mark.parametrize("damage", [
+    "corrupt_growth", "corrupt_physical", "corrupt_colour", "corrupt_near",
+    "missing_growth", "missing_physical", "missing_colour", "missing_near",
+    "incomplete", "duplicate_files", "extra_hash", "missing_hash", "wrong_hash",
+    "missing_metadata", "unsupported_format", "malformed_metadata", "wrong_near_file",
+    "invalid_pixels", "truncated_json", "invalid_utf8", "missing_result", "missing_key",
+    "nonobject_record", "nonobject_result",
+])
+def test_growth_cache_rejects_incomplete_or_damaged_generation(tmp_path, damage):
+    import hashlib
+    from envgen.build import GROWTH_CONTROL_FILES, NEAR_CONDITION_FORMAT, _cached
+
+    files = list(GROWTH_CONTROL_FILES)
+    calls = []
+
+    def generate():
+        assert not (tmp_path / "build.json").exists()
+        assert not (tmp_path / ".growth.json").exists()
+        calls.append(1)
+        for name in files:
+            (tmp_path / name).write_bytes(name.encode())
+        return {"files": files, "file": files[0], "condition_file": files[1], "pixels": 8,
+                "colour_condition": {"format": "nearest-grass-colour-rg-v1", "file": files[2]},
+                "near_condition": {"format": NEAR_CONDITION_FORMAT, "file": files[3]}, "control_sha1": {
+            name: hashlib.sha1((tmp_path / name).read_bytes()).hexdigest() for name in files
+        }}
+
+    (tmp_path / "build.json").write_text("old")
+    assert not _cached(tmp_path, "growth", "key", generate, growth_pixels=8)["cached"]
+    assert _cached(tmp_path, "growth", "key", generate, growth_pixels=8)["cached"]
+    record_path = tmp_path / ".growth.json"
+    record = json.loads(record_path.read_text())
+    result = record["result"]
+    roles = ["growth", "physical", "colour", "near"]
+    if damage.startswith("corrupt_"):
+        (tmp_path / files[roles.index(damage.removeprefix("corrupt_"))]).write_bytes(b"mixed generation")
+    elif damage.startswith("missing_") and damage.removeprefix("missing_") in roles:
+        (tmp_path / files[roles.index(damage.removeprefix("missing_"))]).unlink()
+    elif damage == "incomplete":
+        result["files"] = files[:-1]
+        del result["control_sha1"][files[-1]]
+    elif damage == "duplicate_files":
+        result["files"] = files[:-1] + [files[2]]
+    elif damage == "extra_hash":
+        result["control_sha1"]["other.png"] = "0" * 40
+    elif damage == "missing_hash":
+        del result["control_sha1"][files[0]]
+    elif damage == "wrong_hash":
+        result["control_sha1"][files[-1]] = "0" * 40
+    elif damage == "missing_metadata":
+        del result["near_condition"]
+    elif damage == "unsupported_format":
+        result["near_condition"]["format"] = "unknown"
+    elif damage == "malformed_metadata":
+        result["near_condition"] = "not an object"
+    elif damage == "wrong_near_file":
+        result["near_condition"]["file"] = files[2]
+    elif damage == "invalid_pixels":
+        result["pixels"] = 8.5
+    elif damage == "missing_result":
+        del record["result"]
+    elif damage == "missing_key":
+        del record["key"]
+    elif damage == "nonobject_record":
+        record = []
+    elif damage == "nonobject_result":
+        record["result"] = []
+    if damage == "truncated_json":
+        record_path.write_text("{")
+    elif damage == "invalid_utf8":
+        record_path.write_bytes(b"\xff")
+    else:
+        record_path.write_text(json.dumps(record))
+    (tmp_path / "build.json").write_text("old")
+    assert not _cached(tmp_path, "growth", "key", generate, growth_pixels=8)["cached"]
+    assert len(calls) == 2
+
+
+def test_non_growth_null_cache_retains_existing_failure_and_files(tmp_path):
+    from envgen.build import _cached
+
+    record = tmp_path / ".detail.json"
+    manifest = tmp_path / "build.json"
+    record.write_text("null")
+    manifest.write_text("old")
+    with pytest.raises(TypeError):
+        _cached(tmp_path, "detail", "key", lambda: pytest.fail("unexpected recomputation"))
+    assert record.read_text() == "null"
+    assert manifest.read_text() == "old"
+
+
+def test_growth_cache_recovers_from_positive_wrong_pixel_count(tmp_path, monkeypatch, site):
+    import importlib
+
+    pipeline = importlib.import_module("envgen.build")
+    monkeypatch.setattr(pipeline, "MACRO_PIXELS", 32)
+    monkeypatch.setattr(pipeline, "DETAIL_PIXELS", 64)
+    out = tmp_path / "out"
+    build(site, out)
+    record_path = out / ".growth.json"
+    record = json.loads(record_path.read_text())
+    record["result"]["pixels"] -= 1
+    record_path.write_text(json.dumps(record))
+
+    rebuilt = build(site, out)
+    assert "growth" not in rebuilt["stages_reused"]
+    repaired = json.loads(record_path.read_text())["result"]
+    assert repaired["pixels"] == 64
+    for name in repaired["files"]:
+        with Image.open(out / name) as image:
+            assert image.size == (repaired["pixels"], repaired["pixels"])
+    assert "growth" in build(site, out)["stages_reused"]
+
+
+@pytest.mark.parametrize(("stage", "field"), [
+    ("detail", "pixels"), ("detail", "zero"), ("detail", "log2_range"), ("elevation", "z_scale"),
+])
+def test_growth_cache_invalidates_on_consumed_decode_metadata(tmp_path, monkeypatch, site, stage, field):
+    import importlib
+
+    pipeline = importlib.import_module("envgen.build")
+    monkeypatch.setattr(pipeline, "MACRO_PIXELS", 32)
+    monkeypatch.setattr(pipeline, "DETAIL_PIXELS", 64)
+    out = tmp_path / "out"
+    build(site, out)
+    assert "growth" in build(site, out)["stages_reused"]
+    record_path = out / f".{stage}.json"
+    record = json.loads(record_path.read_text())
+    source_path = out / record["result"]["file"]
+    original_bytes = source_path.read_bytes()
+    record["result"][field] *= 2
+    record_path.write_text(json.dumps(record))
+
+    def recompute(*args, **kwargs):
+        assert not (out / ".growth.json").exists()
+        assert not (out / "build.json").exists()
+        raise RuntimeError("growth cache invalidated")
+
+    # Stop before decoding: changed pixel metadata deliberately no longer describes the unchanged image.
+    monkeypatch.setattr(pipeline, "build_growth", recompute)
+    with pytest.raises(RuntimeError, match="growth cache invalidated"):
+        build(site, out)
+    assert source_path.read_bytes() == original_bytes
+
+
+def test_colour_writer_uses_existing_unreal_layout_and_rgb_bytes(tmp_path):
+    from envgen.build import _write_rgb
+
+    controls = np.array([[[0.0, 0.5, 1.0], [0.1, 0.2, 0.3]],
+                         [[0.3, 0.2, 0.1], [1.0, 0.5, 0.0]],
+                         [[0, 0, 0], [0, 0, 0]]])
+    path = tmp_path / "colour.png"
+    _write_rgb(controls * 255, path)
+    assert np.asarray(Image.open(path)).tolist() == [
+        [[26, 255, 0], [0, 76, 0]],
+        [[51, 128, 0], [128, 51, 0]],
+        [[76, 0, 0], [255, 26, 0]],
+    ]
