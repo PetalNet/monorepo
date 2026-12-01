@@ -2030,12 +2030,22 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             "sha256": sha256_file(Path(site.streetscape.location)),
             "bytes_fetched": 0,
         }
+        def street_photo() -> np.ndarray:
+            # About 1 m pixels: finer than the 2 m paving mesh edges, coarse enough to average a car into its lot.
+            pixels = round(tile.size_m)
+            spacing = tile.size_m / pixels
+            rgb_bands = imagery_bands(site.imagery)[0]
+            north_up = _warp(imagery, site.crs, tile.west + spacing / 2, tile.north - spacing / 2, spacing, pixels,
+                             Resampling.average, rgb_bands[:3] if rgb_bands else None)
+            return surface.to_linear(np.stack([_fill_gaps(band, "imagery")[0] for band in north_up]))
+
         stages["streetscape"] = _cached(
             out,
             "streetscape",
             _stage_key(
-                "streetscape-4",
+                "streetscape-5",
                 grid,
+                sources["imagery"]["sha256"],
                 sources["streetscape"]["sha256"],
                 sorted(streetscape_inventory.images),
                 streetscape.SETTINGS,
@@ -2049,6 +2059,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 out,
                 json.loads((out / housing["file"]).read_text())["buildings"] if housing else (),
                 inventory=streetscape_inventory,
+                photo=street_photo(),
             ),
         )
     for name, source in vars(site).items():
