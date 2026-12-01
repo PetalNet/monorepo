@@ -397,7 +397,8 @@ def test_survey_masks_drive_surface_and_growth_with_alpha_fallback_and_cached_ar
     near = growth["near_condition"]
     assert near["format"] == "nearest-grass-physical-rg-v1"
     names = [growth["file"], growth["condition_file"], colour["file"], near["file"]]
-    assert set(names) == {"turf_growth.png", "turf_condition.png", "turf_colour_condition.png", "turf_near_condition.png"}
+    assert growth["file"] == manifest["procfill"]["growth_file"]
+    assert set(names) == {"procfill_growth.png", "turf_condition.png", "turf_colour_condition.png", "turf_near_condition.png"}
     assert set(growth["control_sha1"]) == set(names)
     for name in names:
         assert growth["control_sha1"][name] == hashlib.sha1((out / name).read_bytes()).hexdigest()
