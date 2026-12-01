@@ -22,7 +22,7 @@ export default (({ strict }) => ({
 	workspaces: {
 		"apps/vault-site": {
 			// The Nix wrapper invokes the indexer and bundles the browser entry point.
-			entry: ["workspace/build.ts!", "workspace/workspace.ts!"],
+			entry: ["workspace/archive.ts!", "workspace/build.ts!", "workspace/workspace.ts!"],
 		},
 		"apps/clarity": {
 			// Kit and the browser load these entry points by convention and URL.

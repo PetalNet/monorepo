@@ -15,6 +15,8 @@ VAULT_SITE_BASE_URL=host.example vault-site-build NOTES OUT
   into the notes.
 - `src/topics.ts` writes each topic's claims into its page in that copy: grouped under their headings, each with its
   text, source type, status and a link to the claim, retracted and superseded ones in a collapsed callout.
+- An active source with `owner` and `note_path` gets a `<tier>/owners/<owner>/<note_path>` page and a redirect from its record ID. Lookup uses the original case and directory; Quartz normalizes the URL. A leading dot in a path segment becomes `dot-` in the URL. Archive wikilinks resolve inside the owner and tier; ambiguous names and embeds stay literal. Test the packaged renderer with `bash apps/vault-site/test/archive.sh`.
+- Tier prefixes are not access controls. Every reader of a build can download its content and search indexes. Build from shared-only input for a shared-only audience.
 - `src/sanitize.ts` removes scripts, frames, embeds and event handlers from the rendered note bodies, because captured
   sources keep other sites' raw HTML.
 - `workspace/build.ts` indexes full-text search terms and incoming and outgoing links at build time. A reader loads
