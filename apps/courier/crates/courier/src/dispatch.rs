@@ -24,7 +24,6 @@ use tracing::{debug, info};
 use courier_core::{
     plugin::{PluginContext, PluginEntry, PluginRegistry, RoomMessageMeta},
     supervise::spawn_supervised,
-    text::truncate,
     watchdog::Heartbeat,
 };
 
@@ -74,12 +73,11 @@ impl Dispatcher {
 
         let msg_kind = message_kind(&ev.content.msgtype);
         let body_opt = message_body(&ev.content.msgtype);
-        let body_snippet = body_opt.map(|b| truncate(b, 200));
         info!(
             room_id = %room.room_id(),
             sender = %ev.sender,
             kind = %msg_kind,
-            body = ?body_snippet,
+            body_bytes = body_opt.map(str::len),
             "Incoming message"
         );
 
@@ -169,14 +167,6 @@ impl Dispatcher {
         let cmd = parts.next().unwrap_or("");
         let args_raw = parts.next().unwrap_or("").trim();
         let (normalized_cmd, routing) = classify_command_token(cmd, self.dev_id.as_deref());
-        info!(
-            cmd = %cmd,
-            normalized_cmd = %normalized_cmd,
-            route = ?routing,
-            args = %args_raw,
-            dev_active = self.dev_active,
-            "Parsed command token"
-        );
         let entry = self.registry.entry_by_command(&normalized_cmd)?;
         if !self.gate(&entry, routing, "command") {
             return None;
@@ -211,7 +201,6 @@ impl Dispatcher {
             let (normalized_mention, routing) =
                 classify_mention_token(token, self.dev_id.as_deref());
             let key = normalized_mention.to_lowercase();
-            debug!(token_raw = %token_raw, token = %token, key = %key, route = ?routing, "Checking mention token");
 
             let Some(entry) = self.registry.entry_by_mention(&key) else {
                 continue;
@@ -220,7 +209,7 @@ impl Dispatcher {
                 // Keep scanning for a later valid mention.
                 continue;
             }
-            info!(plugin = %entry.spec.id, token = %token, "Mention matched");
+            info!(plugin = %entry.spec.id, "Mention matched");
             let plugin_id = entry.spec.id.clone();
             // Use the FULL body as the prompt so earlier words are preserved
             // (the AI can see the initiator and routing prefix).
