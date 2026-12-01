@@ -18,7 +18,7 @@ from rasterio.warp import reproject, transform, transform_bounds
 from rasterio.windows import Window, from_bounds
 from scipy import ndimage
 
-from . import buildings, cover, frame, grain, lidar, light, orthophoto, surface, trees, turf
+from . import buildings, cover, frame, grain, lidar, light, orthophoto, streetscape, surface, survey_light, trees, turf
 from .acquire import acquire, sha256_file
 from .site import (
     CONTEXT_QUADS,
@@ -1740,7 +1740,65 @@ def build(site_path: Path, out: Path, cache: Path | None = None) -> dict:
         )
         housing = stages["buildings"]
 
+    survey_lighting = None
+    if site.survey and site.survey.orthophoto:
+        stages["survey_lighting"] = _cached(
+            out,
+            "survey_lighting",
+            _stage_key(
+                site.survey,
+                geo,
+                survey_light.VERSION,
+                [
+                    sha256_file(Path(path))
+                    for path in (site.survey.location, site.survey.terrain, site.survey.orthophoto)
+                ],
+            ),
+            lambda: {
+                "files": [],
+                "lighting": survey_light.from_survey(
+                    site.survey,
+                    geo["origin_latitude_deg"],
+                    geo["origin_longitude_deg"],
+                    geo["true_north_from_grid_north_deg"],
+                    site.crs,
+                ),
+            },
+        )
+        survey_lighting = stages["survey_lighting"]["lighting"]
+    solar_time = covering["sun"]["fitted_solar_time"] if covering else None
+    if survey_lighting:
+        solar_time = survey_lighting["solar_time"]
     half_cm = tile.size_m * 100 / 2
+    if site.streetscape:
+        if not Path(site.streetscape.location).is_file():
+            raise SiteError(f"sources.streetscape: {site.streetscape.location} does not exist")
+        streetscape_path = Path(site.streetscape.location)
+        streetscape_inventory = streetscape.load_inventory(streetscape_path, tile)
+        for name, data in streetscape_inventory.images.items():
+            staged = out / name
+            if staged.is_file() and staged.read_bytes() != data:
+                staged.unlink()
+        sources["streetscape"] = {
+            "kind": "file",
+            "path": site.streetscape.location,
+            "license": site.streetscape.license,
+            "date": site.streetscape.date,
+            "sha256": sha256_file(Path(site.streetscape.location)),
+            "bytes_fetched": 0,
+        }
+        stages["streetscape"] = _cached(
+            out,
+            "streetscape",
+            _stage_key(
+                "streetscape-4",
+                grid,
+                sources["streetscape"]["sha256"],
+                sorted(streetscape_inventory.images),
+                streetscape.SETTINGS,
+            ),
+            lambda: streetscape.build_inventory(streetscape_path, tile, out, inventory=streetscape_inventory),
+        )
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "pipeline_version": PIPELINE_VERSION,
@@ -1770,18 +1828,27 @@ def build(site_path: Path, out: Path, cache: Path | None = None) -> dict:
         "surface": {key: value for key, value in classes.items() if key not in ("files", "cached")},
         "lighting": light.lighting(
             site.target_date,
-            covering["sun"]["fitted_solar_time"] if covering else None,
+            solar_time,
             geo["origin_latitude_deg"],
             geo["origin_longitude_deg"],
             geo["true_north_from_grid_north_deg"],
         ),
-        "stencil_classes": STENCIL_CLASSES,
+        "stencil_classes": STENCIL_CLASSES | ({"prop": 8, "marking": 9} if site.streetscape else {}),
         "sources": sources,
     }
     artifacts = [elevation["file"], macro["file"], detail["file"], *classes["files"]]
+    if survey_lighting:
+        manifest["lighting"]["survey_fit"] = survey_lighting
     if ortho:
         manifest["orthophoto"] = {key: value for key, value in ortho.items() if key not in ("files", "cached")}
         artifacts += ortho["files"]
+    if survey_lighting:
+        manifest["lighting"]["survey_fit"] = survey_lighting
+    if "streetscape" in stages:
+        manifest["streetscape"] = {
+            key: value for key, value in stages["streetscape"].items() if key not in ("files", "cached")
+        }
+        artifacts += stages["streetscape"]["files"]
     if any(layer["name"] == "grass" for layer in classes["layers"]):
         manifest["turf"] = turf.describe()
         manifest["turf"]["growth"] = {key: value for key, value in stages["growth"].items() if key not in ("files", "cached")}
