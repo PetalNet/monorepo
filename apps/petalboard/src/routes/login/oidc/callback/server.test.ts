@@ -1,20 +1,32 @@
 import type { Cookies } from "@sveltejs/kit";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GET } from "./+server";
 
 describe("OIDC callback", () => {
-	it("rejects a bogus state before calling the token endpoint", async () => {
-		const fetcher = vi.spyOn(globalThis, "fetch");
-		const url = new URL("https://board.example.test/login/oidc/callback?state=bogus&code=code");
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
+
+	it.each([
+		["a bogus state", "__Host-oidc_tx", "bogus"],
+		["a legacy transaction cookie", "oidc_tx", "expected"],
+	])("rejects %s before calling the token endpoint", async (_, cookieName, state) => {
+		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("ORIGIN", "https://board.example.test");
+		vi.stubEnv("OIDC_ISSUER", "https://auth.example.test");
+		vi.stubEnv("OIDC_CLIENT_ID", "test-client");
+		vi.stubEnv("OIDC_CLIENT_SECRET", "test-secret");
+		const fetcher = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValue(new Response(null, { status: 500 }));
+		const url = new URL(`https://board.example.test/login/oidc/callback?state=${state}&code=code`);
+		const transaction = Buffer.from(
+			JSON.stringify({ state: "expected", nonce: "nonce", verifier: "verifier" }),
+		).toString("base64url");
 		const cookies = {
-			get: vi
-				.fn<Cookies["get"]>()
-				.mockReturnValue(
-					Buffer.from(
-						JSON.stringify({ state: "expected", nonce: "nonce", verifier: "verifier" }),
-					).toString("base64url"),
-				),
+			get: vi.fn<Cookies["get"]>((name) => (name === cookieName ? transaction : undefined)),
 			getAll: vi.fn<Cookies["getAll"]>().mockReturnValue([]),
 			set: vi.fn<Cookies["set"]>(),
 			delete: vi.fn<Cookies["delete"]>(),
@@ -40,8 +52,7 @@ describe("OIDC callback", () => {
 
 		await expect(GET(event)).rejects.toMatchObject({ status: 400 });
 
-		expect(cookies.delete).toHaveBeenCalledWith("oidc_tx", { path: "/login/oidc" });
+		expect(cookies.delete).toHaveBeenCalledWith("__Host-oidc_tx", { path: "/", secure: true });
 		expect(fetcher).not.toHaveBeenCalled();
-		fetcher.mockRestore();
 	});
 });
