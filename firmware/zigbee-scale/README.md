@@ -9,7 +9,7 @@ The XIAO ESP32-C6 listens to a TH231L through a second HX711. The original board
 | D4       | Added HX711 DT (channel A, gain 128, 10 SPS)                    |
 | D6       | Added HX711 SCK; held high in sleep                             |
 
-Leave D2, D5 and D7 unused. USB CDC **must** be enabled: D6 doubles as UART TX. The constants in `SettledWeight.h` are specific to this build. For another scale, use its **screen-on empty** count for `tare` and divide the loaded-minus-empty count by a known load in pounds for `countsPerLb`. The screen-off count is not a tare.
+Leave D2, D5 and D7 unused. USB CDC **must** be enabled: D6 doubles as UART TX. For another scale, set `nominalEmpty` in `SettledWeight.h` to its **screen-on empty** count and divide the loaded-minus-empty count by a known load in pounds for `countsPerLb`. The nominal value only identifies plausible empty samples; the actual tare is measured each cycle. The screen-off count is not a tare.
 
 ## Build and pair
 
@@ -17,7 +17,8 @@ With Arduino CLI and Espressif's `esp32:esp32@3.3.12` core installed, run from t
 
 ```sh
 board=esp32:esp32:XIAO_ESP32C6:CDCOnBoot=cdc,ZigbeeMode=ed,PartitionScheme=zigbee
-arduino-cli compile --fqbn "$board" --build-path build zigbee_scale
+arduino-cli compile --fqbn "$board" --build-path build \
+  --build-property compiler.c.elf.extra_flags=-Wl,--wrap=esp_zb_app_signal_handler zigbee_scale
 arduino-cli board list
 ```
 
@@ -29,7 +30,7 @@ Endpoint 10 exposes Analog Input `presentValue` in kg and Power Configuration `b
 
 After each wake the logger allows ten seconds for an awake USB data host to enumerate, polling the stock display during that window. Once detected, host frames keep the logger and serial port awake between weigh-ins even with the serial monitor closed. This detects USB data, not VBUS: a charger, charge-only cable or suspended bus cannot keep the board awake. The same ten-second window runs on battery before the five-second timer sleep, increasing idle draw. The HX711 stays powered down between acquisitions. The serial `deepSleeps` counter counts sleep entries since the last cold reset.
 
-Leave the scale empty with the LCD off. Step on, stand still until the stock display locks, note its reading and time, then step off. No weight should arrive while standing. While the display is on, the logger keeps the most recent 16 consecutive samples spanning 1.2–2 seconds with all readings within 0.2 lb of their mean. Three consecutive readings within 1 lb of the empty tare confirm step-off. Without both a stable window and step-off, it discards the cycle. USB diagnostics include the raw counts, tare, selected window and step-off times relative to acquisition start. Compare the single new HA reading with the LCD in matching units; repeat on battery.
+Leave the scale empty with the LCD off. Step on, stand still until the stock display locks, note its reading and time, then step off. The logger keeps the quietest 16-sample window spanning 1.2–2 seconds, with all readings within 0.4 lb of their mean. Five quiet empty readings supply a fresh tare. It reports on step-off, or when the stock excitation turns off if a pre-load tare was available. Without both a fresh tare and a steady load, it discards the cycle. USB diagnostics give raw counts, tare, window and end times, kg and lb. Compare the single new HA reading with the LCD in matching units; repeat on battery.
 
 VS must stay above 1.35 V for 50 ms. Deep sleep arms D1 high when waiting for a new event, with a five-second timer as a backup. A qualified timer wake or three unqualified GPIO wakes disable GPIO wake until reset. After weighing, the timer watches for the display to go off before rearming. The HX711 and radio remain off during idle ADC checks. The 115200-baud USB diagnostic on acquisition prints `wake=GPIO` or `wake=timer`, false-wake count and fallback state. Repeated timer captures or false wakes indicate digital wake isn't reliable; timer captures still count as measurements. For longer battery life, use a 3.3 V level conditioner that also rejects the stock board's 2–3 ms pulses before removing the backup timer. Measure whole-board current before estimating runtime.
 

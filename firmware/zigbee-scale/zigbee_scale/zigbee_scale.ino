@@ -54,21 +54,30 @@ float weigh() {
   digitalWrite(D6, LOW);
   SettledWeight window;
   uint32_t start = millis();
-  while (screenHigh()) {
+  const char *ended = "VS low";
+  while (millis() - start < 90000) {
+    if (!screenHigh()) {
+      if (qualifiedLevel(false)) break;
+      continue;
+    }
     if (!digitalRead(D4)) {
       uint32_t now = millis();
       int32_t raw = readCounts();
-      if (Serial.isPlugged()) Serial.printf("Stable: t_ms=%lu raw=%ld tare=%d\n", (unsigned long)(now-start), (long)raw, window.tare);
+      if (Serial) Serial.printf("Sample: t_ms=%lu raw=%ld tare=%.0f\n", (unsigned long)(now-start), (long)raw, window.tare);
       if (now - start >= 600 && window.push(now, raw)) {
-        Serial.printf("Step-off: start_ms=%lu end_ms=%lu off_ms=%lu mean_counts=%.0f off_counts=%ld tare=%d\n",
-                      (unsigned long)(window.stableFrom-start), (unsigned long)(window.stableAt-start), (unsigned long)(now-start), window.stableRaw,
-                      (long)raw, window.tare);
-        return roundf((window.stableRaw - window.tare) / window.countsPerLb * 4.5359237f) / 10;
+        ended = "step-off";
+        break;
       }
     }
     delay(2);
   }
-  return NAN;
+  float lb = window.pounds();
+  if (!isfinite(lb) || millis() - start >= 90000) return NAN;
+  float kg = roundf(lb * 4.5359237f) / 10;
+  Serial.printf("Step-off: end=%s window=%lu..%lu ms end_ms=%lu counts=%.0f tare=%.0f weight=%.1f kg (%.1f lb)\n",
+                ended, (unsigned long)(window.stableFrom-start), (unsigned long)(window.stableAt-start),
+                (unsigned long)(millis()-start), window.stableRaw, window.tare, kg, lb);
+  return kg;
 }
 
 void radioSession(bool service) {
@@ -87,7 +96,6 @@ void radioSession(bool service) {
     Zigbee.setRxOnWhenIdle(false);
     Zigbee.setTimeout(pdMS_TO_TICKS(30000));
     esp_zb_cfg_t cfg = ZIGBEE_DEFAULT_ED_CONFIG();
-    cfg.nwk_cfg.zed_cfg.ed_timeout = ESP_ZB_ED_AGING_TIMEOUT_16384MIN;
     bool started = Zigbee.begin(&cfg);
     Serial.printf("Radio: initialized=%d started=%d connected=%d\n", Zigbee.initialized(), started, Zigbee.connected());
   }
@@ -131,7 +139,7 @@ void screenCycle(bool on, bool service, const char *source) {
     else Serial.println("No settled weight");
   }
   if (!on) consumed = false;
-  if (service || pendingWeight) radioSession(service);
+  if (service || (on && pendingWeight)) radioSession(service);
   if (consumed && qualifiedLevel(false)) consumed = false;
 }
 
