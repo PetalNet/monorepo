@@ -213,6 +213,17 @@ def test_grey_imagery_with_an_alpha_band_builds(tmp_path):
     assert macro.shape == (1024, 1024, 3) and abs(macro.mean() - 120) < 2
 
 
+def test_imagery_gaps_survive_vehicle_removal_into_the_macro_colour_report(tmp_path):
+    h.write_dem(tmp_path / "dem.tif")
+    # The photo stops 40 m short of the tile's east edge: about 40 of its 127 m are uncovered.
+    imagery = np.full((3, 250, 167), 120, dtype=np.uint8)
+    h.write_raster(tmp_path / "imagery.tif", imagery, h.WEST - 60, h.SOUTH + h.SIZE_M + 60, 1.0)
+    manifest = build(h.write_site(tmp_path), tmp_path / "out")
+    assert manifest["macro_colour"]["filled_fraction"] == pytest.approx(20 / 127, abs=0.03)
+    # The vehicle stage reports into the manifest; a uniform photo has no vehicles.
+    assert manifest["vehicles"]["vehicle_share_of_paving"] == 0 and manifest["vehicles"]["priors"]
+
+
 def test_dem_gaps_are_filled_and_reported(tmp_path):
     def holed(easting, northing):
         return np.where((easting > h.WEST + 50) & (easting < h.WEST + 60), np.nan, h.plane(easting, northing))
@@ -229,11 +240,11 @@ def test_unchanged_inputs_reuse_stages_and_a_new_dem_reruns_only_elevation(site,
     out = tmp_path / "out"
     assert build(site, out)["stages_reused"] == []
     first = (out / "heightmap.png").read_bytes()
-    assert build(site, out)["stages_reused"] == ["elevation", "surface", "macro_colour", "detail", "growth"]
+    assert build(site, out)["stages_reused"] == ["elevation", "surface", "vehicles", "macro_colour", "detail", "growth"]
     assert (out / "heightmap.png").read_bytes() == first
 
     h.write_dem(tmp_path / "dem.tif", function=lambda e, n: h.plane(e, n) + 5)
-    assert build(site, out)["stages_reused"] == ["surface", "macro_colour", "detail", "growth"]
+    assert build(site, out)["stages_reused"] == ["surface", "vehicles", "macro_colour", "detail", "growth"]
     lowest = h.plane(*load_site(site).tile.bounds()[:2]) + 5
     assert json.loads((out / "build.json").read_text())["landscape"]["min_m"] == pytest.approx(lowest, abs=0.01)
 

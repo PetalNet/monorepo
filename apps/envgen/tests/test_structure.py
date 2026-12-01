@@ -158,7 +158,7 @@ def test_surround_passes_under_the_tile_and_follows_the_ground_outside_it(tmp_pa
     assert below.max() < CONTEXT_SINK_M + 0.2
     assert (out / context["colour"]).is_file()
     assert context["geometry_colour"] in manifest["artifacts"]
-    assert build(site, out)["stages_reused"] == ["elevation", "surface", "macro_colour", "detail", "growth", "context", "context_geometry"]
+    assert build(site, out)["stages_reused"] == ["elevation", "surface", "vehicles", "macro_colour", "detail", "growth", "context", "context_geometry"]
 
 
 def test_surround_must_be_larger_than_the_tile(tmp_path, capsys):
@@ -181,7 +181,8 @@ def test_a_new_elevation_model_with_lidar_reruns_the_colour_map_too(tmp_path):
     h.write_dem(tmp_path / "dem.tif", function=lambda e, n: h.plane(e, n) + 8)
     manifest = build(site, out)
 
-    assert manifest["stages_reused"] == []
+    # Vehicle removal reads the photo and the class weights, which the higher ground leaves unchanged.
+    assert manifest["stages_reused"] == ["vehicles"]
     assert manifest["cover"]["covered_fraction"] == 0
 
 
