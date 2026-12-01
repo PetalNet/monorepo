@@ -1,17 +1,13 @@
 #include "EnvGenLevelBuild.h"
+#include "EnvGenAtmosphere.h"
+#include "EnvGenStreetscape.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
-#include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
-#include "Components/SkyAtmosphereComponent.h"
-#include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
-#include "Engine/DirectionalLight.h"
-#include "Engine/PostProcessVolume.h"
 #include "Engine/SkinnedAsset.h"
-#include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
@@ -116,14 +112,6 @@ namespace
 	// Where the build checks the surface and the layer weights: fractions of the tile along north and east, spread unevenly.
 	const double CheckPoints[][2] = {{0.5, 0.5}, {0.1, 0.2}, {0.9, 0.2}, {0.15, 0.85}, {0.8, 0.9}, {0.33, 0.61}, {0.72, 0.41}, {0.05, 0.5}, {0.5, 0.95}};
 
-	/** The sun and exposure of the target day, from the manifest. */
-	struct FLighting
-	{
-		double GridAzimuthDeg = 0;
-		double ElevationDeg = 0;
-		double SunLux = 0;
-		double ExposureEv100 = 0;
-	};
 
 	/** A scanned ground material for one class: four maps and how much ground one repeat covers. */
 	struct FScan
@@ -258,6 +246,7 @@ namespace
 		float WallAlbedo = 0.25f, RoofRoughness = 0.85f;
 		// The photo's fine detail as a ratio to the macro colour: file, and how 8 bits map to a power of two.
 		FString RatioFile;
+		FString StreetscapeMaskFile;
 		double RatioLog2Range = 1, RatioZero = 127;
 		// The centimetre-scale grain of grass, measured from a survey orthophoto: file, how 8 bits map to a power of two,
 		// and how much ground one repeat covers.
@@ -278,7 +267,7 @@ namespace
 		TOptional<FSurface> Surround;
 		TArray<FLayer> Layers;
 		TArray<FCheckPoint> CheckPoints;
-		FLighting Lighting;
+		FEnvGenLighting Lighting;
 		// Photo colour in linear light times this is albedo; fitted to surfaces of known reflectance.
 		float AlbedoScale = 0.5f;
 		double TileSizeCm = 0;
@@ -728,6 +717,15 @@ namespace
 		if (Root->TryGetObjectField(TEXT("trees"), Trees))
 		{
 			Out.TreesFile = (*Trees)->GetStringField(TEXT("file"));
+		}
+		const TSharedPtr<FJsonObject>* Streetscape = nullptr;
+		if (Root->TryGetObjectField(TEXT("streetscape"), Streetscape))
+		{
+			if (!(*Streetscape)->TryGetStringField(TEXT("grass_mask"), Out.StreetscapeMaskFile) || Out.StreetscapeMaskFile != TEXT("streetscape_grass.png"))
+			{
+				Error = TEXT("streetscape grass_mask must be the exporter's streetscape_grass.png");
+				return false;
+			}
 		}
 		const TSharedPtr<FJsonObject>* Buildings = nullptr;
 		if (Root->TryGetObjectField(TEXT("buildings"), Buildings))
@@ -2033,7 +2031,7 @@ return ((float3((float2(1.6,0.65)*sway+lean)*tip,0) + float3(0,0,(Here.z-BladeRo
 	 * physical coordinates; distant colour mixes scales or offsets to hide repeats. The class weights are cut to a sharp
 	 * edge where they cross one half, so an edge is as crisp as the photo's rather than as wide as a weightmap texel.
 	 */
-	UMaterial* MakeGroundMaterial(UTexture2D* Macro, UTexture2D* Ratio, UTexture2D* Survey, UTexture2D* OrthoMasks, UTexture2D* OrthoColour, UTexture2D* FallbackWeights, UTexture2D* Grain, const FLawnTextures& Lawn, UTexture2D* RootBoundary, UTexture2D* RootFallback, const FManifest& Manifest, UTexture2D* Detail, UTexture2D* Growth, int32 Quads, double QuadCm, float AlbedoScale,
+	UMaterial* MakeGroundMaterial(UTexture2D* Macro, UTexture2D* Ratio, UTexture2D* Survey, UTexture2D* OrthoMasks, UTexture2D* OrthoColour, UTexture2D* FallbackWeights, UTexture2D* Grain, const FLawnTextures& Lawn, UTexture2D* RootBoundary, UTexture2D* RootFallback, UTexture2D* StreetscapeMask, const FManifest& Manifest, UTexture2D* Detail, UTexture2D* Growth, int32 Quads, double QuadCm, float AlbedoScale,
 		const TArray<FLayer>& Layers, const TArray<ULandscapeGrassType*>& GrassTypes, TArray<UPackage*>& Packages)
 	{
 		UMaterial* Material = NewAsset<UMaterial>(TEXT("M_Ground"), Packages);
@@ -2606,6 +2604,15 @@ return float4(dx,dy);
 			UMaterialExpressionTextureSample* GrowthAt = Sample(Material, Growth, Quads, SAMPLERTYPE_LinearColor, 900);
 			UMaterialExpressionLandscapeGrassOutput* Output = Node<UMaterialExpressionLandscapeGrassOutput>(Material, 300, 900);
 			Output->GrassTypes.Empty();
+			UMaterialExpressionTextureSample* StreetscapeAllowed = nullptr;
+			if (StreetscapeMask)
+			{
+				StreetscapeAllowed = Sample(Material, StreetscapeMask, Quads, SAMPLERTYPE_LinearGrayscale, 1100);
+				auto* Allowed = Node<UMaterialExpressionMultiply>(Material, 200, 1000);
+				Allowed->A.Connect(0, GrassPlacement);
+				Allowed->B.Connect(1, StreetscapeAllowed);
+				GrassPlacement = Allowed;
+			}
 			for (int32 Index = 0; Index < GrassTypes.Num(); ++Index)
 			{
 				const bool bTall = Manifest.Turf.Varieties[Index].Name == FName(TEXT("tall"));
@@ -2652,7 +2659,15 @@ return float4(dx,dy);
 							}
 						}
 						NearPlacement->Code = FString::Printf(TEXT("return %s>0.5 ? 1 : 0;"), *Eligible);
-						Density->A.Connect(0, NearPlacement);
+						if (StreetscapeAllowed)
+						{
+							// Near placement replaces GrassPlacement, so it must keep the streetscape exclusion.
+							auto* NearAllowed = Node<UMaterialExpressionMultiply>(Material, -50, 900 + Index * 100);
+							NearAllowed->A.Connect(0, NearPlacement);
+							NearAllowed->B.Connect(1, StreetscapeAllowed);
+							Density->A.Connect(0, NearAllowed);
+						}
+						else Density->A.Connect(0, NearPlacement);
 					}
 					// Individual roots clip the near layer; whole-tuft clearance remains for distant varieties.
 					Density->ConstB = 1;
@@ -3221,11 +3236,12 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 	 * Trace down onto buildings spread through the inventory, and return how far the worst hit is from the roof the
 	 * build placed, counting the traces that found no building. Trees are ignored: a crown may overhang a roof.
 	 */
-	double WorstBuildingTopErrorCm(UWorld* World, const FManifest& Manifest, const TArray<FBuilding>& Inventory, const AActor* Trees, int32& Checked, int32& Missed)
+	double WorstBuildingTopErrorCm(UWorld* World, const FManifest& Manifest, const TArray<FBuilding>& Inventory, const AActor* Trees, const TArray<AActor*>& Streetscape, int32& Checked, int32& Missed)
 	{
 		double Worst = 0;
 		Checked = Missed = 0;
 		FCollisionQueryParams Params;
+		Params.AddIgnoredActors(Streetscape);
 		if (Trees)
 		{
 			Params.AddIgnoredActor(Trees);
@@ -3245,36 +3261,6 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 			Worst = FMath::Max(Worst, FMath::Abs(Hit.Location.Z - Building.TopCm));
 		}
 		return Worst;
-	}
-
-	void AddSkyAndSun(UWorld* World, const FLighting& Lighting)
-	{
-		// World +X is grid north and +Y is east, so a sun at azimuth A lights the ground travelling towards A + 180.
-		ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 20000), FRotator(-Lighting.ElevationDeg, Lighting.GridAzimuthDeg + 180.0, 0));
-		Sun->SetActorLabel(TEXT("EnvGenSun"));
-		Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
-		Sun->GetLightComponent()->SetIntensity(float(Lighting.SunLux));
-		Cast<UDirectionalLightComponent>(Sun->GetLightComponent())->SetAtmosphereSunLight(true);
-
-		AActor* Atmosphere = World->SpawnActor<AActor>(ASkyAtmosphere::StaticClass(), FTransform::Identity);
-		Atmosphere->SetActorLabel(TEXT("EnvGenSkyAtmosphere"));
-
-		ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 20000), FRotator::ZeroRotator);
-		Sky->SetActorLabel(TEXT("EnvGenSkyLight"));
-		Sky->GetLightComponent()->SetMobility(EComponentMobility::Movable);
-		Sky->GetLightComponent()->SetRealTimeCapture(true);
-
-		// Exposure is fixed at the EV100 that puts mid-grey in this sun and sky at mid-grey.
-		APostProcessVolume* Exposure = World->SpawnActor<APostProcessVolume>(FVector::ZeroVector, FRotator::ZeroRotator);
-		Exposure->SetActorLabel(TEXT("EnvGenExposure"));
-		Exposure->bUnbound = true;
-		Exposure->Settings.bOverride_AutoExposureMinBrightness = true;
-		Exposure->Settings.bOverride_AutoExposureMaxBrightness = true;
-		Exposure->Settings.AutoExposureMinBrightness = float(Lighting.ExposureEv100);
-		Exposure->Settings.AutoExposureMaxBrightness = float(Lighting.ExposureEv100);
-		// Sharp frames matter more than cinematic blur for inspection and for simulated cameras.
-		Exposure->Settings.bOverride_MotionBlurAmount = true;
-		Exposure->Settings.MotionBlurAmount = 0;
 	}
 
 	void AddSiteInfo(UWorld* World, const FManifest& Manifest)
@@ -3379,6 +3365,8 @@ struct FEnvGenLevelBuild::FState
 	TArray<AActor*> BuildingActors;
 	int32 BuildingsPlaced = 0;
 	int32 MaterialErrors = 0;
+	TArray<AActor*> StreetscapeActors;
+	TSharedRef<FJsonObject> StreetscapeReceipt = MakeShared<FJsonObject>();
 	float Waited = 0;
 	int32 Frames = 0;
 };
@@ -3437,6 +3425,20 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		return false;
 	}
 
+	const auto StreetscapeHeight = [&](double North, double East) {
+		return EnvGenStreetscapeHeight(State->HeightBytes, Manifest.Tile.Vertices,
+			Manifest.Tile.LocationCm, Manifest.Tile.Scale, North, East);
+	};
+	TArray64<uint8> StreetscapeMaskBytes;
+	int32 StreetscapeMaskWidth = 0, StreetscapeMaskHeight = 0;
+	if ((!Manifest.StreetscapeMaskFile.IsEmpty() && !DecodePng(Manifest.Directory / Manifest.StreetscapeMaskFile,
+		ERGBFormat::Gray, 8, StreetscapeMaskBytes, StreetscapeMaskWidth, StreetscapeMaskHeight))
+		|| !ValidateEnvGenStreetscape(ManifestPath, StreetscapeHeight, Error))
+	{
+		UE_LOG(LogEnvGen, Error, TEXT("streetscape preflight failed: %s"), Error.IsEmpty() ? TEXT("cannot decode grass mask") : *Error);
+		return false;
+	}
+
 	// From scratch: nothing generated by an earlier run survives. The editor starts on a blank map first,
 	// so the old level and its assets are not loaded when their files go.
 	State->World = UEditorLoadingAndSavingUtils::NewBlankMap(false);
@@ -3456,6 +3458,12 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 	IFileManager::Get().Delete(*MapFile);
 
 	UTexture2D* Macro = MakeTexture(TEXT("T_MacroColour"), MacroSize.X, MacroSize.Y, TSF_BGRA8, MacroBytes.GetData(), true, State->Packages);
+	UTexture2D* StreetscapeMask = nullptr;
+	if (!Manifest.StreetscapeMaskFile.IsEmpty())
+	{
+		StreetscapeMask = MakeTexture(TEXT("T_StreetscapeGrass"), StreetscapeMaskWidth, StreetscapeMaskHeight,
+			TSF_G8, StreetscapeMaskBytes.GetData(), false, State->Packages, TC_Grayscale);
+	}
 	UTexture2D* Ratio = nullptr;
 	if (!Manifest.RatioFile.IsEmpty())
 	{
@@ -3669,7 +3677,7 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 			Variety.AlignToSurface = true;
 		}
 	}
-	UMaterial* Material = MakeGroundMaterial(Macro, Ratio, Survey, OrthoMasks, OrthoColour, FallbackWeights, Grain, Lawn, RootBoundary, RootFallback, Manifest, Detail, Growth, Manifest.Tile.Vertices - 1, Manifest.Tile.Scale.X, Manifest.AlbedoScale, Manifest.Layers, GrassTypes, State->Packages);
+	UMaterial* Material = MakeGroundMaterial(Macro, Ratio, Survey, OrthoMasks, OrthoColour, FallbackWeights, Grain, Lawn, RootBoundary, RootFallback, StreetscapeMask, Manifest, Detail, Growth, Manifest.Tile.Vertices - 1, Manifest.Tile.Scale.X, Manifest.AlbedoScale, Manifest.Layers, GrassTypes, State->Packages);
 	for (FLayer& Layer : Manifest.Layers)
 	{
 		Layer.Info = NewAsset<ULandscapeLayerInfoObject>(TEXT("LI_") + Layer.Name.ToString(), State->Packages);
@@ -3709,7 +3717,20 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		UMaterial* BuildingMaterial = MakeBuildingMaterial(Manifest.RoofRoughness, State->Packages);
 		State->BuildingActors = AddBuildings(State->World, Manifest, State->HeightBytes, State->Buildings, BuildingMaterial, State->Packages, State->BuildingsPlaced);
 	}
-	AddSkyAndSun(State->World, Manifest.Lighting);
+	if (!BuildEnvGenStreetscape(State->World, ManifestPath,
+		StreetscapeHeight,
+		State->Packages, State->StreetscapeActors, State->StreetscapeReceipt, Error))
+	{
+		UE_LOG(LogEnvGen, Error, TEXT("%s"), *Error);
+		return false;
+	}
+	State->StreetscapeReceipt->SetNumberField(TEXT("streetscape_lod0_components"),
+		LockEnvGenStreetscapeTerrainLOD(State->Landscape, State->StreetscapeActors));
+	if (!AddEnvGenAtmosphere(State->World, Manifest.Lighting, State->Packages, Error))
+	{
+		UE_LOG(LogEnvGen, Error, TEXT("%s"), *Error);
+		return false;
+	}
 	AddSiteInfo(State->World, Manifest);
 	APlayerStart* PlayerStart = State->World->SpawnActor<APlayerStart>(FVector(0, 0, 150), FRotator::ZeroRotator);
 	PlayerStart->SetActorLabel(TEXT("EnvGenPlayerStart"));
@@ -3743,6 +3764,7 @@ bool FEnvGenLevelBuild::Finish(float DeltaSeconds, bool& bSucceeded)
 	TArray<const AActor*> Standing;
 	Standing.Add(State->TreeActor);
 	Standing.Append(State->BuildingActors);
+	Standing.Append(State->StreetscapeActors);
 	const double WorstCm = WorstSurfaceErrorCm(State->World, Manifest, State->HeightBytes, Standing, Missed);
 	const int32 Components = State->Landscape->LandscapeComponents.Num();
 	const int32 TargetLayers = State->Landscape->GetTargetLayers().Num();
@@ -3753,13 +3775,14 @@ bool FEnvGenLevelBuild::Finish(float DeltaSeconds, bool& bSucceeded)
 	const double TreeTopCm = State->TreeActor ? WorstTreeTopErrorCm(State->TreeActor, Manifest, State->HeightBytes, State->Trees, TreesChecked, TreesMissed) : 0;
 	const bool bTreesOk = State->TreesPlaced == State->Trees.Num() && TreesMissed == 0 && TreeTopCm <= SurfaceToleranceCm;
 	int32 BuildingsChecked = 0, BuildingsMissed = 0;
-	const double BuildingTopCm = State->Buildings.IsEmpty() ? 0 : WorstBuildingTopErrorCm(State->World, Manifest, State->Buildings, State->TreeActor, BuildingsChecked, BuildingsMissed);
+	const double BuildingTopCm = State->Buildings.IsEmpty() ? 0 : WorstBuildingTopErrorCm(State->World, Manifest, State->Buildings, State->TreeActor, State->StreetscapeActors, BuildingsChecked, BuildingsMissed);
 	const bool bBuildingsOk = State->BuildingsPlaced == State->Buildings.Num() && BuildingsMissed == 0 && BuildingTopCm <= SurfaceToleranceCm;
 	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(State->Packages, false) && UEditorLoadingAndSavingUtils::SaveMap(State->World, State->MapPath);
 	const bool bMaterialsOk = State->MaterialErrors == 0;
 	bSucceeded = bMerged && bSurfaceOk && bWeightsOk && bMaterialsOk && bTreesOk && bBuildingsOk && bSaved;
 
 	TSharedRef<FJsonObject> Receipt = MakeShared<FJsonObject>();
+	Receipt->Values.Append(State->StreetscapeReceipt->Values);
 	Receipt->SetStringField(TEXT("map"), State->MapPath);
 	Receipt->SetStringField(TEXT("engine"), FEngineVersion::Current().ToString());
 	Receipt->SetNumberField(TEXT("landscape_components"), Components);
