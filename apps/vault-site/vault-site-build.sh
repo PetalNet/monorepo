@@ -29,6 +29,8 @@ rsync -a --no-links --chmod=u+w --exclude='.*' --include='/*/' --exclude='/*' "$
 cp "$INDEX" "$work/content/index.md"
 cp "$TOPICS" "$work/quartz/topics.ts"
 node "$work/quartz/topics.ts" "$work/content"
+cp "$WORKSPACE/archive.ts" "$work/quartz/archive.ts"
+node "$work/quartz/archive.ts" prepare "$work/content" "$work/archive.json"
 
 cat >"$work/quartz.config.yaml" <<EOF
 extends: $CONFIG
@@ -47,5 +49,6 @@ node quartz/bootstrap-cli.mjs build \
 
 cp "$SANITIZE" "$work/quartz/sanitize.ts"
 node "$work/quartz/sanitize.ts" "$out"
+node archive.ts redirects "$out" "$work/archive.json"
 node_modules/.bin/esbuild "$WORKSPACE/workspace.ts" --bundle --format=esm --minify --outfile="$out/static/workspace.mjs"
 node "$WORKSPACE/build.ts" "$out/static"

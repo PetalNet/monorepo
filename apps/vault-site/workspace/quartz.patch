@@ -26,3 +26,36 @@
        {
          loadTime: "beforeDOMReady",
          contentType: "inline",
+--- a/quartz/plugins/builtins/links.ts
++++ b/quartz/plugins/builtins/links.ts
+@@ -270,7 +270,8 @@
+             const outgoing: Set<SimpleSlug> = new Set()
+             const transformOptions: TransformOptions = {
+               strategy: opts.markdownLinkResolution,
+-              allSlugs: ctx.allSlugs,
++              // Archive names resolve in the archive staging step, never by global basename.
++              allSlugs: ctx.allSlugs.filter(s => !/^(shared|personal|agent)\/owners\//.test(s)),
+             }
+ 
+             // Permalinks: links are written relative to the note's file, and resolved by file
+@@ -288,7 +290,7 @@
+             const aliases = ctx.aliases ?? {}
+             const pageOptions: TransformOptions = {
+               ...transformOptions,
+-              allSlugs: pageSlugs(ctx.allSlugs, aliases),
++              allSlugs: pageSlugs(transformOptions.allSlugs, aliases),
+             }
+             const resolveLink = (raw: string): RelativeURL => {
+               let rel = transformLink(pathSlug, raw, pageOptions)
+@@ -303,7 +305,10 @@
+               if (page === undefined && !rebase) return rel
+               const hash = rel.indexOf("#")
+               const anchor = hash === -1 ? "" : rel.slice(hash)
+-              return (resolveRelative(fileSlug, page ?? targets.get(target) ?? target) +
++              const address = page ?? targets.get(target) ?? target
++              const archiveTier = /^(shared|personal|agent)\/owners\//.exec(address)?.[1]
++              if (archiveTier && !fileSlug.startsWith(archiveTier + "/")) return "#" as RelativeURL
++              return (resolveRelative(fileSlug, address) +
+                 anchor) as RelativeURL
+             }
+ 
