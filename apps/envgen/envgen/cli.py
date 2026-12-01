@@ -20,7 +20,7 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("--internal-build", action="store_true", help="allow restricted sources; never package this level for distribution")
     intake_parser = commands.add_parser(
         "survey-intake", help="check local survey inputs before building",
-        description="Check survey raster headers and shared bounds without running the build. "
+        description="Check local, north-up survey rasters in the site's projected metre CRS without running the build. "
         "In sources.survey, declare date (YYYY-MM-DD), license, attribution, height_unit ('m') and vertical_datum.",
     )
     intake_parser.add_argument("site", type=Path, help="path to site.json")

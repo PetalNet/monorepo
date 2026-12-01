@@ -12,8 +12,7 @@ from statistics import fmean
 import numpy as np
 import rasterio
 from rasterio.crs import CRS
-from rasterio.enums import ColorInterp
-from rasterio.errors import RasterioError
+from rasterio.errors import CRSError, RasterioError
 from rasterio.io import DatasetReader
 
 from .site import SiteError, load_site
@@ -49,9 +48,8 @@ def _open_raster(stack: ExitStack, path: Path, label: str, crs: CRS, *, photo: b
             or transform.a <= 0 or transform.e >= 0 or not raster.width or not raster.height):
         raise SiteError(f"{label}: expected a nonempty north-up raster with a finite geotransform")
     if photo:
-        if (raster.colorinterp[:4] != (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha)
-                or raster.dtypes[:4] != ("uint8",) * 4):
-            raise SiteError(f"{label}: expected uint8 red, green, blue and alpha in bands 1–4")
+        if raster.dtypes[:4] != ("uint8",) * 4:
+            raise SiteError(f"{label}: expected uint8 red, green, blue and coverage in bands 1–4")
     else:
         if raster.count != 1 or raster.dtypes[0].startswith("complex"):
             raise SiteError(f"{label}: expected one real-valued elevation band")
@@ -64,7 +62,7 @@ def _open_raster(stack: ExitStack, path: Path, label: str, crs: CRS, *, photo: b
 
 
 def _checkpoint_report(
-    path: Path, terrain: DatasetReader, crs: str, datum: str,
+    path: Path, terrain: DatasetReader, crs: CRS, datum: str,
     extent: tuple[float, float, float, float], survey_attribution: str,
 ) -> dict:
     _local_file(path, "check-points")
@@ -79,7 +77,11 @@ def _checkpoint_report(
     source, method = evidence.get("source"), evidence.get("method")
     if not _text(source) or not _text(method) or source.strip().casefold() == survey_attribution.strip().casefold():
         raise SiteError("check-points: identify a separate reference source and its measurement method")
-    if (evidence.get("crs") != crs or evidence.get("vertical_datum") != datum
+    try:
+        reference_crs = CRS.from_user_input(evidence.get("crs"))
+    except (CRSError, TypeError, ValueError) as error:
+        raise SiteError("check-points: expected a valid reference CRS") from error
+    if (reference_crs != crs or evidence.get("vertical_datum") != datum
             or evidence.get("height_unit") != "m"):
         raise SiteError("check-points: CRS, vertical datum and metre units must match the survey")
     points = evidence.get("points")
@@ -125,6 +127,7 @@ def _checkpoint_report(
     return {
         "status": "holdout_residuals",
         "count": len(residuals),
+        "error_sign": "terrain_minus_reference",
         "mean_error_m": largest * fmean(value / largest for value in residuals) if largest else 0.0,
         "rmse_m": largest * math.sqrt(fmean((value / largest) ** 2 for value in residuals)) if largest else 0.0,
         "max_abs_error_m": largest,
@@ -171,6 +174,10 @@ def validate_survey(site_path: Path, check_points: Path | None = None) -> dict:
         accuracy = {"status": "not_measured", "reason": "No independent check-points supplied."}
         if check_points is not None:
             accuracy = _checkpoint_report(
-                check_points, terrain, site.crs, survey.vertical_datum, (west, south, east, north), survey.attribution
+                check_points, terrain, crs, survey.vertical_datum, (west, south, east, north), survey.attribution
             )
-    return {"status": "passed", "validation": "raster headers and bounding boxes, not full pixel coverage", "accuracy": accuracy}
+    return {
+        "status": "preflight_ok",
+        "validation": "raster headers and bounding boxes only; no coverage, observation identity or accuracy gate",
+        "accuracy": accuracy,
+    }

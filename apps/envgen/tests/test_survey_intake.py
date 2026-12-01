@@ -25,7 +25,7 @@ def intake(tmp_path):
                 values[0, 3, 3] = 104
             out.write(values)
             if count == 4:
-                out.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha)
+                out.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.undefined)
     site = write_site(tmp_path)
     config = json.loads(site.read_text())
     config["sources"]["survey"] = {
@@ -53,16 +53,17 @@ def check_points(site, **changes):
 def test_intake_does_not_fetch_build_inputs_or_infer_accuracy(intake, capsys):
     assert main(["survey-intake", str(intake)]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["status"] == "passed"
+    assert report["status"] == "preflight_ok"
     assert report["accuracy"]["status"] == "not_measured"
     assert "rmse_m" not in report["accuracy"]
 
 
 def test_intake_reports_only_sampled_holdout_residuals(intake, capsys):
-    assert main(["survey-intake", str(intake), "--check-points", check_points(intake)]) == 0
+    assert main(["survey-intake", str(intake), "--check-points", check_points(intake, crs=CRS.lower())]) == 0
     accuracy = json.loads(capsys.readouterr().out)["accuracy"]
     assert accuracy["status"] == "holdout_residuals"
     assert accuracy["count"] == 2
+    assert accuracy["error_sign"] == "terrain_minus_reference"
     assert accuracy["mean_error_m"] == pytest.approx(1)
     assert accuracy["rmse_m"] == pytest.approx(math.sqrt(10))
     assert accuracy["max_abs_error_m"] == 4

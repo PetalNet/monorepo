@@ -44,6 +44,7 @@ class Source:
     license_url: str | None = None
     license_conflict: str | None = None
     internal_only: bool = False
+    # Survey intake declarations shared by the terrain and surface elevation bands.
     height_unit: str | None = None
     vertical_datum: str | None = None
 
@@ -56,7 +57,10 @@ class Source:
 
     @staticmethod
     def parse(raw: dict, base: Path, name: str) -> Source:
-        unknown = raw.keys() - (Source.__dataclass_fields__.keys() - {"location"} | {"path", "endpoint", "url"})
+        allowed_fields = Source.__dataclass_fields__.keys() - {"location"} | {"path", "endpoint", "url"}
+        if name != "survey":
+            allowed_fields -= {"height_unit", "vertical_datum"}
+        unknown = raw.keys() - allowed_fields
         if unknown:
             raise SiteError(f"sources.{name}: unknown fields: {', '.join(sorted(unknown))}")
         if "internal_only" in raw and not isinstance(raw["internal_only"], bool):
