@@ -11,7 +11,7 @@ from rasterio.enums import ColorInterp
 
 from envgen import frame, orthophoto, surface
 from envgen.acquire import sha256_file
-from envgen.build import build_orthophoto, clean_ortho_colour
+from envgen.build import build_orthophoto, build_survey_detail, clean_ortho_colour
 from envgen.site import load_site, tile_for_boundary
 
 from . import helpers as h
@@ -48,7 +48,13 @@ def test_identified_fabric_cover_stays_hidden_but_is_not_tree_canopy(tmp_path):
     for name, survey in (("known", site.survey), ("unknown", replace(site.survey, observations=None))):
         out = tmp_path / name
         out.mkdir()
-        build_orthophoto(replace(site, survey=survey), tmp_path / "imagery.tif", out, None, None)
+        ortho = build_orthophoto(replace(site, survey=survey), tmp_path / "imagery.tif", out, None, None)
+        if name == "known":
+            Image.fromarray(np.full((127, 127), 255, dtype=np.uint8)).save(out / "grass.png")
+            detail = build_survey_detail(site, out, None, [{"name": "grass", "file": "grass.png"}], ortho)
+            with rasterio.open(out / "survey_detail.tif") as raster:
+                assert raster.read()[:, 384, 120].tolist() == [detail["zero"]] * 3 + [0]
+                assert raster.read(4)[380, 200] == 255
     with rasterio.open(tmp_path / "known" / "ortho_masks.tif") as src:
         known = src.read()
     with rasterio.open(tmp_path / "unknown" / "ortho_masks.tif") as src:
@@ -98,6 +104,22 @@ def test_native_masks_fit_classes_preserve_alpha_and_png_layout(tmp_path):
     assert np.array_equal(png, frame.to_unreal_layout(np.moveaxis(encoded, 0, -1)))
     assert report["classification"]["splits"][0]["split"]
     assert report["classification"]["splits"][1]["split"]
+
+
+def test_native_mask_smoothing_across_rectangular_pixel_block_edge(tmp_path, monkeypatch):
+    path, data = write_survey(tmp_path)
+    data[:3, 250:, :168] = 110
+    with rasterio.open(path, "r+") as source:
+        source.transform = rasterio.Affine(.25, 0, tile().west, 0, -.01, tile().north)
+        source.write(data)
+    monkeypatch.setitem(orthophoto.SETTINGS, "block_pixels", 252)
+    report = run_survey(tmp_path, path)
+    with rasterio.open(tmp_path / report["raster"]) as source:
+        grass = source.read(1)
+    # Gaussian step response: six rows per sigma; the west-east edge uses the half-pixel floor.
+    assert 32 <= grass[256, 80] <= 40
+    assert 212 <= grass[243, 80] <= 225
+    assert grass[150, 169] <= 1
 
 
 def test_survey_boundary_fades_influence_without_erasing_native_evidence(tmp_path):
@@ -333,6 +355,7 @@ def test_rejected_survey_detail_retains_a_filterable_weight_for_material_fallbac
 
     pipeline = importlib.import_module("envgen.build")
     monkeypatch.setattr(pipeline, "DETAIL_PIXELS", 64)
+    monkeypatch.setattr(pipeline, "SURVEY_POOL_M", 1.0)
     visible = np.ones((64, 64), dtype=np.float32)
     visible[:8, :8] = 0
     monkeypatch.setattr(pipeline, "open_ground", lambda *_: visible)
@@ -352,6 +375,10 @@ def test_rejected_survey_detail_retains_a_filterable_weight_for_material_fallbac
         ratio, weight = raster.read(1), raster.read(4)
     assert ratio[4, 4] == report["zero"] and weight[4, 4] == 0
     assert weight[-8, -8] == 255 and np.ptp(ratio[-12:, -12:]) > 0
+    # Each pooled cell contains two samples of each grey. Average their light, not their sRGB codes.
+    low, high = ((np.array([100, 180]) / 255 + 0.055) / 1.055) ** 2.4
+    expected = round(report["zero"] * (1 + np.log2(high / ((low + high) / 2))))
+    assert ratio[-8, -8] == expected
     # A missing native pixel must not darken a neutral valid neighbour when filtering combines them.
     values[3, -4:, -4:] = 0
     h.write_raster(tmp_path / "ortho.tif", values, tile().west, tile().north, 0.5)

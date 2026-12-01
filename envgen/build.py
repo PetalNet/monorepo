@@ -54,7 +54,7 @@ from .site import (
 
 # Part of every stage key. Bump it by hand when a code change alters a stage's output for the same
 # inputs (frame.py and the resampling included); nothing detects that automatically.
-PIPELINE_VERSION = 20
+PIPELINE_VERSION = 21
 
 GROWTH_CONTROL_FILES = (
     "turf_growth.png", "turf_condition.png", "turf_colour_condition.png", "turf_near_condition.png",
@@ -852,9 +852,19 @@ def build_orthophoto(site: Site, imagery: Path, out: Path, covering: dict | None
         labels = buildings.label_under(labels, roof_cells)
         shown &= ~roof_cells
         height = np.where(roof_cells, 0, height)
-    return orthophoto.build(
+    result = orthophoto.build(
         Path(site.survey.orthophoto), out, tile, site.crs, labels, names, height, shown, clean_ortho_colour, evidence
     )
+    if "raster" in result:
+        name = "survey_ground_visible.tif"
+        with rasterio.open(out / name, "w", driver="GTiff", count=1, dtype="uint8", compress="deflate",
+                           height=tile.vertices, width=tile.vertices, crs=site.crs,
+                           transform=from_origin(tile.west - tile.quad_m / 2, tile.north + tile.quad_m / 2,
+                                                 tile.quad_m, tile.quad_m)) as dst:
+            dst.write(shown.astype(np.uint8), 1)
+        result["ground_visibility"] = name
+        result["files"].append(name)
+    return result
 
 
 def read_weights(out: Path, layers: list[dict]) -> np.ndarray:
@@ -1160,7 +1170,7 @@ def build_growth(
     if ortho and "raster" in ortho:
         fallback = np.asarray(Image.open(out / fallback_weights)).swapaxes(0, 1)[::-1, :, 0].astype(np.float32) / 255
         native = orthophoto.sample(out / ortho["raster"], site.tile, site.crs, pixels,
-                                  out / ortho["colour_raster"])
+                                  out / ortho["colour_raster"], cell_centred=True)
         coverage = np.clip(native[:3].sum(axis=0), 0, 1)
         grass = native[0] + _sample_cells(fallback, pixels) * (1 - coverage)
     encoded = np.asarray(Image.open(out / detail["file"])).swapaxes(0, 1)[::-1]
@@ -1228,8 +1238,24 @@ def build_survey_detail(
         width, height = source.width, source.height
         bounds = source.bounds
         rows, columns = orthophoto._shape(width, height, pixel_m, SURVEY_POOL_M, orthophoto.SETTINGS["fit_max_pixels"])
-        pooled_rgba = source.read([1, 2, 3, 4], out_shape=(4, rows, columns), resampling=Resampling.average)
-        pooled = np.tensordot(grain.LUMA, grain.to_linear(pooled_rgba[:3]), 1)
+        def samples():
+            block = orthophoto.SETTINGS["block_pixels"]
+            for row in range(0, height, block):
+                for col in range(0, width, block):
+                    window = Window(col, row, min(block, width - col), min(block, height - row))
+                    data = source.read([1, 2, 3, 4], window=window)
+                    ri = ((row + np.arange(window.height) + 0.5) * rows / height).astype(int)
+                    ci = ((col + np.arange(window.width) + 0.5) * columns / width).astype(int)
+                    yield window, np.ix_(ri, ci), np.tensordot(grain.LUMA, grain.to_linear(data[:3]), 1), data[3]
+
+        light = np.zeros((rows, columns), np.float64)
+        alpha_sum = np.zeros_like(light)
+        count = np.zeros((rows, columns), np.int64)
+        for _, bins, luminance, alpha in samples():
+            np.add.at(light, bins, luminance * alpha)
+            np.add.at(alpha_sum, bins, alpha)
+            np.add.at(count, bins, 1)
+        pooled = (light / np.maximum(alpha_sum, 1)).astype(np.float32)
         pooled_transform = source.transform * source.transform.scale(width / columns, height / rows)
         x = left + (np.arange(columns) + 0.5) * pooled_transform.a
         y = top + (np.arange(rows) + 0.5) * pooled_transform.e
@@ -1238,13 +1264,17 @@ def build_survey_detail(
         inside = ((row >= 0) & (row < DETAIL_PIXELS))[:, None] & ((column >= 0) & (column < DETAIL_PIXELS))[None, :]
         at = np.ix_(np.clip(row, 0, DETAIL_PIXELS - 1), np.clip(column, 0, DETAIL_PIXELS - 1))
         mine = np.where(inside, own[at], -1)
-        sunlit = np.where(inside, open_cells[at], 0) * (pooled_rgba[3] >= 250)
+        sunlit = np.where(inside, open_cells[at], 0) * (alpha_sum >= 250 * count)
         if ortho and "raster" in ortho:
             with rasterio.open(out / ortho["raster"]) as masks:
                 shares = masks.read(out_shape=(4, rows, columns), resampling=Resampling.average) / 255
             # A photo DSM can miss roofs and crowns; new cover may hide more, never reopen known cover.
             sunlit = np.minimum(sunlit, 1 - shares[3])
-            sunlit *= pooled_rgba[3] >= 250
+            with rasterio.open(out / ortho["ground_visibility"]) as visible:
+                ground = np.zeros((rows, columns), np.uint8)
+                reproject(rasterio.band(visible, 1), ground, dst_crs=source.crs, dst_transform=pooled_transform,
+                          resampling=Resampling.min)
+            sunlit *= ground
         sigma = MACRO_LOW_PASS_M / pooled_transform.a
         smooth = np.ones_like(pooled)
         for index in range(len(layers)):
@@ -1273,28 +1303,13 @@ def build_survey_detail(
         trust = np.minimum(_blur(sunlit.astype(np.float32), DETAIL_FADE_CELLS), sunlit)
         profile = source.profile | {"driver": "GTiff", "count": 4, "dtype": "uint8", "nodata": None,
                                     "compress": "deflate", "tiled": True, "blockxsize": 256, "blockysize": 256}
-        block = orthophoto.SETTINGS["block_pixels"]
         with rasterio.open(out / "survey_detail.tif", "w", **profile) as target:
-            for first_row in range(0, height, block):
-                for first_column in range(0, width, block):
-                    window = Window(
-                        first_column, first_row, min(block, width - first_column), min(block, height - first_row)
-                    )
-                    data = source.read([1, 2, 3, 4], window=window)
-                    valid = data[3] > 0
-                    luminance = np.tensordot(grain.LUMA, grain.to_linear(data[:3]), 1)
-                    ri = np.minimum(
-                        ((first_row + np.arange(data.shape[1]) + 0.5) * rows / height).astype(int), rows - 1
-                    )
-                    ci = np.minimum(
-                        ((first_column + np.arange(data.shape[2]) + 0.5) * columns / width).astype(int), columns - 1
-                    )
-                    at = np.ix_(ri, ci)
-                    weight = np.where(valid, trust[at], 0)
-                    ratio = np.log2(np.maximum(luminance, 1e-4) / np.maximum(smooth[at], 1e-4))
-                    ratio = np.clip(ratio, -DETAIL_LOG2_RANGE, DETAIL_LOG2_RANGE) * weight
-                    level = np.clip(np.rint(DETAIL_ZERO + DETAIL_ZERO * ratio / DETAIL_LOG2_RANGE), 1, 2 * DETAIL_ZERO)
-                    target.write(np.stack([level, level, level, np.rint(weight * 255)]).astype(np.uint8), window=window)
+            for window, bins, luminance, alpha in samples():
+                weight = np.where(alpha > 0, trust[bins], 0)
+                ratio = np.log2(np.maximum(luminance, 1e-4) / np.maximum(smooth[bins], 1e-4))
+                ratio = np.clip(ratio, -DETAIL_LOG2_RANGE, DETAIL_LOG2_RANGE) * weight
+                level = np.clip(np.rint(DETAIL_ZERO + DETAIL_ZERO * ratio / DETAIL_LOG2_RANGE), 1, 2 * DETAIL_ZERO)
+                target.write(np.stack([level, level, level, np.rint(weight * 255)]).astype(np.uint8), window=window)
     orthophoto.write_png(out / "survey_detail.tif", out / "survey_detail.png")
     return {
         "file": "survey_detail.png",
@@ -1497,6 +1512,9 @@ def _cached(out: Path, stage: str, key: str, compute, *, growth_pixels: int | No
                                 for name in GROWTH_CONTROL_FILES)
             else:
                 valid = all((out / name).is_file() for name in produced)
+                if valid and stage == "streetscape":
+                    valid = all(name == f"athletic_turf_{sha256_file(out / name)}.png"
+                                for name in produced if name.startswith("athletic_turf_"))
                 if valid and stage in ("context", "context_geometry"):
                     valid = record.get("output_hashes") == {name: sha256_file(out / name) for name in produced}
             if record["key"] == key and valid:
@@ -1785,6 +1803,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 site.seed,
                 turf.GROWTH_SETTINGS,
                 NEAR_CONDITION_FORMAT,
+                "cell-centred-survey-masks",
                 {name: detail[name] for name in ("pixels", "zero", "log2_range")},
                 stages["elevation"]["z_scale"],
                 scipy.__version__,
@@ -1828,7 +1847,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             out,
             "survey_detail",
             _stage_key(
-                "survey-detail-packed-weight-v1",
+                "survey-detail-linear-pooling-v2",
                 grid,
                 site.crs,
                 sha256_file(Path(site.survey.orthophoto)),

@@ -1766,7 +1766,7 @@ return lerp(Texture2DSampleGrad(Scan,ScanSampler,UV,dx,dy).rgb,varied,blend);
 	 * The blade's material: the grass class's own colour (its mean photo colour times the albedo scale), darker at the
 	 * root and lighter at the tip, and a little different from tuft to tuft.
 	 */
-	UMaterial* MakeBladeMaterial(UTexture2D* Macro, UTexture2D* Growth, UTexture2D* Condition, UTexture2D* NearCondition, UTexture2D* RootBoundary, UTexture2D* FallbackWeights, const FLawnTextures& Lawn, const FManifest& Manifest, const FTuftVariety& Variety, TArray<UPackage*>& Packages)
+	UMaterial* MakeBladeMaterial(UTexture2D* Macro, UTexture2D* Growth, UTexture2D* Condition, UTexture2D* NearCondition, UTexture2D* RootBoundary, UTexture2D* FallbackWeights, UTexture2D* StreetscapeMask, const FLawnTextures& Lawn, const FManifest& Manifest, const FTuftVariety& Variety, TArray<UPackage*>& Packages)
 	{
 		UMaterial* Material = NewAsset<UMaterial>(TEXT("M_GrassBlade_") + Variety.Name.ToString(), Packages);
 		Material->TwoSided = true;
@@ -2025,14 +2025,12 @@ float stature=clamp(Growth.b*2*spread,0.45,1.8);
 return ((float3((float2(1.6,0.65)*sway+lean)*tip,0) + float3(0,0,(Here.z-BladeRoot.z)*(stature-1)+relief))*fade + (Root-Here)*(1-fade))
 )") + (Variety.Name == FName(TEXT("near")) ? TEXT(";\n") : TEXT("*(1-smoothstep(2200,2500,reach));\n"));
 			UMaterialExpression* FinalOffset = Offset;
-			if (Variety.Name == FName(TEXT("near")) && FallbackWeights)
+			if (Variety.Name == FName(TEXT("near")) && (FallbackWeights || StreetscapeMask))
 			{
-				UMaterialExpression* RootWeight = NearSurfaceWeights(Material, RootCoords, RootBoundary, FallbackWeights, Manifest);
 				UMaterialExpressionCustom* ClipRoot = Node<UMaterialExpressionCustom>(Material, 100, 1600);
 				ClipRoot->OutputType = CMOT_Float3;
 				ClipRoot->Inputs.Empty();
-				for (const auto& Pair : {TPair<const TCHAR*, UMaterialExpression*>(TEXT("Weights"), RootWeight),
-					TPair<const TCHAR*, UMaterialExpression*>(TEXT("Root"), Root),
+				for (const auto& Pair : {TPair<const TCHAR*, UMaterialExpression*>(TEXT("Root"), Root),
 					TPair<const TCHAR*, UMaterialExpression*>(TEXT("Here"), Here),
 					TPair<const TCHAR*, UMaterialExpression*>(TEXT("Offset"), Offset)})
 				{
@@ -2040,7 +2038,28 @@ return ((float3((float2(1.6,0.65)*sway+lean)*tip,0) + float3(0,0,(Here.z-BladeRo
 					In.InputName = Pair.Key;
 					In.Input.Connect(0, Pair.Value);
 				}
-				ClipRoot->Code = TEXT("return Weights.r>0.5 ? Offset : Root-Here-float3(0,0,5);");
+				FString Allowed = TEXT("true");
+				if (FallbackWeights)
+				{
+					FCustomInput& Weights = ClipRoot->Inputs.AddDefaulted_GetRef();
+					Weights.InputName = TEXT("Weights");
+					Weights.Input.Connect(0, NearSurfaceWeights(Material, RootCoords, RootBoundary, FallbackWeights, Manifest));
+					Allowed = TEXT("Weights.r>0.5");
+				}
+				if (StreetscapeMask)
+				{
+					auto* Mask = Node<UMaterialExpressionTextureSample>(Material, -900, 1800);
+					Mask->Texture = StreetscapeMask;
+					Mask->SamplerType = SAMPLERTYPE_LinearGrayscale;
+					Mask->Coordinates.Connect(0, RootCoords);
+					Mask->MipValueMode = TMVM_MipLevel;
+					Mask->ConstMipValue = 0;
+					FCustomInput& Street = ClipRoot->Inputs.AddDefaulted_GetRef();
+					Street.InputName = TEXT("Street");
+					Street.Input.Connect(1, Mask);
+					Allowed += TEXT(" && Street>0.5");
+				}
+				ClipRoot->Code = TEXT("return ") + Allowed + TEXT(" ? Offset : Root-Here-float3(0,0,5);");
 				FinalOffset = ClipRoot;
 			}
 			UMaterialEditingLibrary::ConnectMaterialProperty(FinalOffset, TEXT(""), MP_WorldPositionOffset);
@@ -3534,6 +3553,37 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		return false;
 	}
 
+	const bool bCalibratedTurf = !Manifest.Turf.FieldGreen.IsEmpty();
+	TMap<FString, TArray64<uint8>> VerifiedControlPixels;
+	if (bCalibratedTurf)
+	{
+		for (const FString& Name : {Manifest.Turf.GrowthFile, Manifest.Turf.ConditionFile, Manifest.Turf.ColourConditionFile, Manifest.Turf.NearConditionFile})
+		{
+			TArray64<uint8> Compressed, Pixels;
+			int32 Width = 0, Height = 0;
+			if (!FFileHelper::LoadFileToArray(Compressed, *(Manifest.Directory / Name)) ||
+				!FSHA1::HashBuffer(Compressed.GetData(), Compressed.Num()).ToString().Equals(Manifest.Turf.ControlSha1[Name], ESearchCase::IgnoreCase) ||
+				((Name == Manifest.Turf.ColourConditionFile || Name == Manifest.Turf.NearConditionFile) &&
+					(Compressed.Num() < 26 || Compressed[24] != 8 || Compressed[25] != 2)) ||
+				!DecodeImageBytes(Compressed, ERGBFormat::BGRA, 8, Pixels, Width, Height, EImageFormat::PNG) ||
+				Width != Manifest.Turf.ControlPixels || Height != Manifest.Turf.ControlPixels)
+			{
+				UE_LOG(LogEnvGen, Error, TEXT("invalid turf control %s; rebuild the pipeline"), *Name);
+				return false;
+			}
+			if (Name == Manifest.Turf.ColourConditionFile || Name == Manifest.Turf.NearConditionFile)
+			{
+				for (int64 Index = 0; Index < Pixels.Num(); Index += 4)
+					if (Pixels[Index] != 0)
+					{
+						UE_LOG(LogEnvGen, Error, TEXT("invalid turf reserved channel in %s; rebuild the pipeline"), *Name);
+						return false;
+					}
+			}
+			VerifiedControlPixels.Add(Name, MoveTemp(Pixels));
+		}
+	}
+
 	// From scratch: nothing generated by an earlier run survives. The editor starts on a blank map first,
 	// so the old level and its assets are not loaded when their files go.
 	State->World = UEditorLoadingAndSavingUtils::NewBlankMap(false);
@@ -3564,6 +3614,10 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 	{
 		StreetscapeMask = MakeTexture(TEXT("T_StreetscapeGrass"), StreetscapeMaskWidth, StreetscapeMaskHeight,
 			TSF_G8, StreetscapeMaskBytes.GetData(), false, State->Packages, TC_Grayscale);
+		// A streamed coarse mip can put every blade of an edge tuft on the wrong side.
+		StreetscapeMask->NeverStream = true;
+		StreetscapeMask->MipGenSettings = TMGS_NoMipmaps;
+		StreetscapeMask->PostEditChange();
 	}
 	UTexture2D* Ratio = nullptr;
 	if (!Manifest.RatioFile.IsEmpty())
@@ -3691,42 +3745,10 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		Layer.Relief = MakeTexture(TEXT("T_") + Name + TEXT("_Relief"), Scan.Width, Scan.Height, TSF_G8, Scan.Relief.GetData(), false, State->Packages);
 	}
 	UTexture2D* ColourCondition = nullptr;
-	const bool bCalibratedTurf = !Manifest.Turf.FieldGreen.IsEmpty();
-	TMap<FString, TArray64<uint8>> VerifiedControlPixels;
 	if (bCalibratedTurf)
 	{
-		for (const FString& Name : {Manifest.Turf.GrowthFile, Manifest.Turf.ConditionFile, Manifest.Turf.ColourConditionFile, Manifest.Turf.NearConditionFile})
-		{
-			TArray64<uint8> Compressed, Pixels;
-			int32 Width = 0, Height = 0;
-			if (!FFileHelper::LoadFileToArray(Compressed, *(Manifest.Directory / Name)) ||
-				!FSHA1::HashBuffer(Compressed.GetData(), Compressed.Num()).ToString().Equals(Manifest.Turf.ControlSha1[Name], ESearchCase::IgnoreCase) ||
-				((Name == Manifest.Turf.ColourConditionFile || Name == Manifest.Turf.NearConditionFile) &&
-					(Compressed.Num() < 26 || Compressed[24] != 8 || Compressed[25] != 2)) ||
-				!DecodeImageBytes(Compressed, ERGBFormat::BGRA, 8, Pixels, Width, Height, EImageFormat::PNG) ||
-				Width != Manifest.Turf.ControlPixels || Height != Manifest.Turf.ControlPixels)
-			{
-				UE_LOG(LogEnvGen, Error, TEXT("invalid turf control %s; rebuild the pipeline"), *Name);
-				return false;
-			}
-			if (Name == Manifest.Turf.ColourConditionFile || Name == Manifest.Turf.NearConditionFile)
-			{
-				for (int64 Index = 0; Index < Pixels.Num(); Index += 4)
-					if (Pixels[Index] != 0)
-					{
-						UE_LOG(LogEnvGen, Error, TEXT("invalid turf reserved channel in %s; rebuild the pipeline"), *Name);
-						return false;
-					}
-			}
-			if (Name == Manifest.Turf.ColourConditionFile)
-			{
-				ColourCondition = MakeTexture(TEXT("T_TurfColourCondition"), Width, Height, TSF_BGRA8, Pixels.GetData(), false, State->Packages, TC_VectorDisplacementmap);
-			}
-			else
-			{
-				VerifiedControlPixels.Add(Name, MoveTemp(Pixels));
-			}
-		}
+		TArray64<uint8> Pixels = MoveTemp(VerifiedControlPixels.FindChecked(Manifest.Turf.ColourConditionFile));
+		ColourCondition = MakeTexture(TEXT("T_TurfColourCondition"), Manifest.Turf.ControlPixels, Manifest.Turf.ControlPixels, TSF_BGRA8, Pixels.GetData(), false, State->Packages, TC_VectorDisplacementmap);
 	}
 	UTexture2D* Growth = nullptr;
 	if (!Manifest.Turf.GrowthFile.IsEmpty())
@@ -3795,7 +3817,7 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 			ULandscapeGrassType* GrassType = NewAsset<ULandscapeGrassType>(TEXT("LGT_Grass_") + Tuft.Name.ToString(), State->Packages);
 			GrassTypes.Add(GrassType);
 			FGrassVariety& Variety = GrassType->GrassVarieties.AddDefaulted_GetRef();
-			Variety.GrassMesh = MakeGrassTuft(MakeBladeMaterial(Macro, Growth, Condition, NearCondition, RootBoundary, RootFallback, Lawn, Manifest, Tuft, State->Packages), Tuft, Manifest.Turf.BladeColours, Index, State->Packages);
+			Variety.GrassMesh = MakeGrassTuft(MakeBladeMaterial(Macro, Growth, Condition, NearCondition, RootBoundary, RootFallback, StreetscapeMask, Lawn, Manifest, Tuft, State->Packages), Tuft, Manifest.Turf.BladeColours, Index, State->Packages);
 			if (!Variety.GrassMesh) return false;
 			Variety.GrassDensity = FPerPlatformFloat(Tuft.DensityPer100M2);
 			Variety.StartCullDistance = FPerPlatformInt(Tuft.StartCullCm);

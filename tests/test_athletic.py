@@ -71,6 +71,27 @@ def test_override_changes_material_paint_and_grass_together(tmp_path):
     assert record["classification"] == "athletic_turf" and record["effective_surface"] == "natural_grass"
 
 
+def test_cached_field_restores_corrupt_atlas(tmp_path):
+    from envgen.build import build as build_site
+    from tests import helpers
+
+    helpers.write_dem(tmp_path / "dem.tif")
+    helpers.write_imagery(tmp_path / "imagery.tif", split_easting=helpers.WEST + 63)
+    site = helpers.write_site(tmp_path)
+    raw = json.loads(site.read_text())
+    (tmp_path / "fields.json").write_text(json.dumps(scene()))
+    raw["sources"]["streetscape"] = dict(kind="file", path="fields.json", license="CC0", date="2030")
+    site.write_text(json.dumps(raw))
+    out = tmp_path / "built"
+    build_site(site, out)
+    atlas, = out.glob("athletic_turf_*.png")
+    expected = atlas.read_bytes()
+    assert "streetscape" in build_site(site, out)["stages_reused"]
+    Image.new("RGBA", (2, 2), "purple").save(atlas)
+    assert "streetscape" not in build_site(site, out)["stages_reused"]
+    assert atlas.read_bytes() == expected
+
+
 @pytest.mark.parametrize(
     "change",
     [
