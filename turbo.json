@@ -103,6 +103,10 @@
 			"cache": false,
 			"command": ["uv", "run", "--locked", "bash", "test.sh"]
 		},
+		"muse-adapter#test": {
+			"cache": false,
+			"command": ["uv", "run", "--locked", "python", "-m", "unittest"]
+		},
 		"janet-dictation-model#test": {
 			"cache": false,
 			"command": [
