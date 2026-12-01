@@ -350,7 +350,7 @@ def build_trees(
         json.dumps({"columns": trees.COLUMNS, "trees": [[tree[name] for name in trees.COLUMNS] for tree in records]})
     )
     count = lambda field: {
-        str(value): sum(tree[field] == value for tree in records) for value in sorted({tree[field] for tree in records})
+        str(value): sum(tree[field] == value for tree in records) for value in sorted({tree[field] for tree in records}, key=str)
     }
     priors = [] if mix else ["prior: no species; no inventory mix in the site file"]
     if mix:

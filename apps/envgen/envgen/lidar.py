@@ -121,7 +121,7 @@ def _prepare(source: Source, tile: Tile, crs: str, cache: Path, get) -> tuple[np
     keep &= (
         (points[:, 0] >= tile.west)
         & (points[:, 0] < tile.east)
-        & (points[:, 1] >= tile.south)
+        & (points[:, 1] > tile.south)
         & (points[:, 1] < tile.north)
     )
     return np.ascontiguousarray(points[keep]), fetched
