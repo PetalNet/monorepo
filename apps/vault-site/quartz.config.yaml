@@ -36,6 +36,9 @@ plugins:
   # Notes use $ for money, not math.
   - source: "@quartz-community/latex"
     enabled: false
+  # The graph loads d3 and pixi from a CDN, which the site's CSP blocks.
+  - source: "@quartz-community/graph"
+    enabled: false
   - source: "@quartz-community/og-image"
     enabled: false
   - source: "@quartz-community/cname"
