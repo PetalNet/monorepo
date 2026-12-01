@@ -35,11 +35,16 @@ uv run --locked envgen build site.json --out build/ --cache cache/
 | Macro colour  | the imagery, the sunlit ground and the classes  | `macro_colour.png`, low-passed at 12 m within each class; albedo when the site has a reflectance raster |
 | Detail        | the imagery, the sunlit ground and the classes  | `detail_ratio.png`: the photo over its own 12 m low-pass, per class, at about 0.5 m, as a power of two  |
 | Grain         | a survey orthophoto, the grass class            | `grain.png`: a tileable texture with the orthophoto's grass grain                                       |
+| <<<<<<< HEAD  |
+| Survey detail | a survey orthophoto, the sunlit ground, classes | `survey_detail.png`: weighted luminance detail in RGB, detail weight in alpha                           |
+| =======       |
 | Survey detail | a survey orthophoto, the sunlit ground, classes | `survey_detail.png`: the detail ratio at the orthophoto's pixel size, one channel                       |
-| Surround      | both rasters at coarse spacing, if asked for    | `context_heightmap.png`, `context_colour.png`                                                           |
-| Trees         | the cover rasters, the classes, a survey, a mix | `trees.json`: one row per tree                                                                          |
-| Buildings     | footprints, lidar, the photo, the classes       | `buildings.json`: one record per building                                                               |
-| Manifest      | everything above                                | `build.json`: placement, georeference, stencil classes, hashes                                          |
+
+> > > > > > > envgen/foundation
+> > > > > > > | Surround | both rasters at coarse spacing, if asked for | `context_heightmap.png`, `context_colour.png` |
+> > > > > > > | Trees | the cover rasters, the classes, a survey, a mix | `trees.json`: one row per tree |
+> > > > > > > | Buildings | footprints, lidar, the photo, the classes | `buildings.json`: one record per building |
+> > > > > > > | Manifest | everything above | `build.json`: placement, georeference, stencil classes, hashes |
 
 - A source is either a local raster (`"kind": "file"`) or an ArcGIS ImageServer
   (`"kind": "arcgis_imageserver"`), which covers USGS 3DEP elevation and many state imagery services.
@@ -269,8 +274,15 @@ downloads them once and checks the hashes; about 10 MB. Nothing is stored in git
 
 The Landscape material height-blends the classes. Evidence sets the colour that varies over tens of metres (the
 macro colour map times the albedo scale), and the scan adds structure: its colour divided by its own mean, so it
-never shifts the colour. The colour and roughness of each scan are read at two scales and turns, mixed by broad noise, so the repeat does
-not show from the air.
+never shifts the colour. Within 15 m, colour, normal and roughness use the same physical scan coordinates.
+Between 15 and 30 m, grass gradually mixes two scales and turns; dirt and paving colour transition to three
+overlapping, independently offset samples. This avoids mixing unrelated colour features against one normal
+map up close while breaking distant repeats. Scan colour fades from full strength within 15 m
+to 20% beyond 100 m, allowing the photo's broad pattern to dominate at distance.
+
+The fine photographic ratio and recycled grain fade toward neutral near the camera, using a 20% share within
+3 m and full share beyond 20 m. Native masks, growth and low-frequency colour remain in place; the registered
+material scans supply the close surface structure. The distance and share are visual priors.
 
 The ground colour also carries the detail ratio (`detail_ratio.png`): each 0.5 m pixel of the photo divided by the
 12 m low-pass of its own class's sunlit ground, in linear light, stored as a power of two (8 bits, 127 steps per
@@ -296,14 +308,45 @@ pixels, where noise flattens the slope, and would take most of the contrast out.
 curve as sRGB is a prior, as are the limit of one stop either way (lot paint on asphalt clips there) and the fade over 2 cells at the edge of hidden ground; the manifest's `detail.priors` lists them. The source is the imagery's date (2024-08 on the real tile), not the target date's, so
 a row mown since is not in it. The ratio is a 2048 pixel texture, uncompressed (block compression has steps of about 5 % in a channel, as large as the rows it carries): 16 MB, about 22 with mips.
 
-The class weights are cut to a sharp edge in the material where they cross one half (`EdgeSharpness` 0.12, a look), moved
+The class weights blend around one half (`EdgeSharpness` 0.35, a look), moved
 by 0.15 of the scan's relief, centred on 0.5 as if each scan's relief averaged one half (a look): a weightmap texel is 0.5 m and its ramp reads as a blur several metres wide from the
 air.
 
 ### Grain and survey detail
 
 The tile's photo is half a metre a pixel, so a field from the air has rows and patches and no blade-scale texture. A
-survey orthophoto (`sources.survey.orthophoto`, 2.3 cm a pixel on the real tile) has it. Two stages use it.
+survey orthophoto (`sources.survey.orthophoto`, about 2.3 cm stored sampling on the real tile) has it.
+Stored sampling does not establish the image's independently resolved detail.
+
+- **Orthophoto masks and colour** (`orthophoto.py`). Native mask channels are grass, paving, soil and canopy.
+  The first three sum to the source alpha coverage; canopy is independent. Landscape weights and turf density
+  use averaged masks, while the ground material reads native masks through a virtual texture. Outside the irregular
+  alpha footprint, the original imagery remains in use. A separate colour texture is pooled to at least 25 cm and
+  filtered within each class over 12 m for luminance, excluding cover and detected shadows. Visible pooled hue
+  remains, retaining brown and green lane variation. Fine luminance comes from survey detail, so the colour layer
+  does not apply it twice. Recolouring into the calibrated seasonal ground preserves luminance and compresses
+  saturation into the material's valid range. Processed survey RGB is not treated as calibrated albedo.
+  Unfitted shadows can retain a colour cast; hue alone cannot distinguish a shadow from coloured ground.
+  Its alpha fades survey influence over 12 m inside the irregular coverage boundary for material weights,
+  growth and detail replacement. Native evidence masks retain the source coverage unchanged.
+  Native alpha gaps are reduced conservatively onto the colour grid before computing physical distances;
+  this can move the blend boundary by at most one colour cell, without losing gaps narrower than that cell.
+  Within 3 m of the camera, survey detail is filtered toward 10 cm sampling so photographic blade texture
+  does not compete with the close material scan. Automatic temporal mip bias is disabled for this sample.
+  Pixel UV gradients shorter than 10 cm in world space are enlarged near the camera, fading out by 15 m.
+  Both gradient directions are retained for anisotropic filtering at grazing angles. This bounds individual
+  gradient lengths, not the footprint's minor axis. Larger photo patterns remain.
+  Native processing runs in overlapping windows, with bounded pooled grids and streamed PNG output.
+  A rejected RGB split remains recorded in the manifest. It does not establish that the ground is all grass.
+- **Optional observations** (`sources.survey.observations`). A schema-1 JSON file must identify the orthophoto's
+  SHA-256 and CRS. Features contain `id`, `feature_type`, `confidence`, and projected `[west, south, east, north]`
+  bounds. High-confidence `bare_soil_*` envelopes restrict a calibrated bright-fragment detector; pixels must also
+  pass its colour, alpha, height and darkness tests. Envelopes are search areas, never filled material masks.
+  Optional `ground_classifier` cuts are `light6_gt`, `red_minus_blue_fraction_lt`, and `exg6_lt`, fitted for that
+  acquisition. Dark or mixed ground remains unresolved. No paving is inferred from these bare-fragment observations.
+  Individually inspected crowns can refine matched height-backed tree positions and widths. Their centres approximate
+  crown centres, not surveyed trunks, and their height retains its original source and date.
+  Identified temporary fabric covers stay hidden from ground colour and are excluded from tree-canopy evidence.
 
 - **Grain** (`grain.py`). The log of each pixel's luminance over its own 0.3 m low-pass, measured on 256-pixel blocks
   that are pure grass in the tile's class map and have pixels all over. The quietest quarter of those blocks gives a
@@ -320,18 +363,28 @@ survey orthophoto (`sources.survey.orthophoto`, 2.3 cm a pixel on the real tile)
   white balance and exposure cancel. Real tile: slopes 1.06, 0.99 and 1.03 for red, green and blue, each explaining
   96 % or more of its band: bright pixels are a little redder, and the grain is close to grey. The same distribution
   cut in 8 equal shares is the colour of single blades (`grain.blade_colours`, 0.47 to 1.6 of the ground's colour).
-- **Survey detail** (`build_survey_detail`). The detail ratio of the previous section, again from the orthophoto at its
-  own pixel size, luminance only (one channel: colour at that size is hundreds of megabytes). The low-pass runs on the
-  orthophoto pooled to 0.5 m. Inside the footprint it replaces the imagery's ratio, which is the same ground a year or two
-  earlier, and the grain is not laid over it. It is a virtual texture (`r.VirtualTextures=True` in the host project), 14439 by
-  13495 pixels on the real tile, mapped by its place in the tile (`survey_detail.west_m` and the extents in the manifest).
-  Where the orthophoto has no pixel (its footprint is not a box) the file holds 0 and the material keeps the imagery's ratio and the grain there. The orthophoto's own shadows are not masked (its sun is not the imagery's): a prior. On the real tile the footprint is
-  west of the fly and walk stations, so it shows in the walk tour's later frames (about frame 2600) and the overview.
+- **Survey detail** (`build_survey_detail`). The luminance ratio from the orthophoto at its own pixel size;
+  its low-pass runs on the orthophoto pooled to 0.5 m. RGB repeats the same encoded log2 ratio, multiplied by the
+  detail weight stored in alpha (`survey_detail.weight_channel = "alpha"`). Missing and rejected samples have
+  neutral RGB (127) and zero alpha. The material divides the sampled log ratio by its sampled weight, bounds it
+  to the recorded range, then blends with the older imagery ratio and grass grain by that weight. Both channels
+  share one texture sample, so filtering across a missing sample does not introduce a dark edge. Rejected survey
+  detail therefore permits fallback texture rather than leaving a neutral patch with no grain.
+  This is an uncompressed linear RGBA virtual texture (`r.VirtualTextures=True` in the host project), 14439 by
+  13495 source pixels on the real tile, mapped by `survey_detail.west_m` and the recorded extents. It stores more
+  bytes per texel than the previous G8 format; visible pages stream through Unreal's virtual-texture pools, and
+  runtime allocation and frame cost require measurement. Older manifests without the alpha marker retain their
+  single-channel decoder and zero sentinel.
+  Existing cover masks and the survey's shadow test reject uncertain detail. A rejected shadow fit uses a
+  -1.5-stop darkness prior on seasonal ground; this is not complete shadow removal. Replaced grain is procedural,
+  not recovered detail from hidden ground. On the real tile the footprint is west of the fly and walk stations,
+  so it shows in the walk tour's later frames (about frame 2600) and the overview.
 
 ### Grass
 
-The grass class grows tufts: Landscape Grass, three varieties, all numbers in the manifest's `turf` (`turf.py`), none in
-the engine code. A variety is so much leaf over a square metre of ground (its leaf area index), so wider blades are
+The grass class grows Landscape Grass tufts. Placement sharpens the imported grass coverage with the same relief rule
+as the visible surface. The two-metre taller-growth fringe follows both sides of the grass edge and stops beyond it. `turf.py` supplies three blade varieties and a sparse, close-range
+broadleaf variety. A blade variety is so much leaf over a square metre of ground (its leaf area index), so wider blades are
 fewer: **near** (index 1.0, blades 0.8 to 1.4 cm wide, 24 to a tuft, about 2000 blades a square metre, drawn to 15 m),
 **clump** (index 0.2, drawn out to 65 m, with blades as wide as a pixel is at 15 m, where the near variety ends:
 1.6 cm, so the sward keeps its texture where a real blade is far under a pixel) and **tall** (index 0.02, drawn to 50 m). Blade height is the
@@ -339,9 +392,49 @@ summer mowing height a land-grant university extension guide gives cool-season l
 MG10 and G6705); the tall variety stands 1.5 times the top of that, a prior (the one-third rule of mowing). Everything
 else is a prior and the manifest's `turf.priors` lists it: the indices (real mown turf has several times the near
 one; what is drawn is the top of the sward), blade counts, radii, widths, draw distances, size spread (0.85 to 1.15),
-the lens, the blade's brightness from root (0.85) to tip (1.15), and that no variety casts a shadow (a tuft's own
-shadow blackens it against a sward that has none). The earlier patch noise, which thinned the tufts between patches
-4 m wide, is gone: it had no source and left bare ground at a walker's feet.
+the lens, the blade's brightness from root (0.65) to tip (1.12), and that no variety casts a shadow (a tuft's own
+shadow blackens it against a sward that has none).
+
+`turf_growth.png` stores short-tuft density, tall-tuft density, and half the height multiplier. Relative photo
+green/red contrast drives growth, with native survey colour inside its footprint. Correlated 1.2 m noise, terrain
+hollows, 2 m edge fringes and canopy shelter introduce height variation and taller margins. These responses are priors,
+not measured mowing heights. The short sward retains the original full density; surface weights alone reduce coverage.
+The height envelope ranges from 0.85 to 1.5 times the mowing range.
+
+Growth generation also writes `turf_condition.png` (original physical RG), `turf_colour_condition.png`
+(colour authority), and `turf_near_condition.png` (near physical response). The near control copies the
+original physical RG inside `grass > 0.5`, including legitimate zeros, and continues it outside from
+the nearest original grass cell using the same EDT donor selection as colour. This is a continuation
+prior, not measured wear or height. Empty masks retain physical zeros; full masks retain physical values.
+Colour and near response own separate arrays and files even when their bytes agree.
+
+The manifest names the near format `nearest-grass-physical-rg-v1`. All four files and their SHA-1s
+form one growth generation; the artifact inventory also records each SHA-256. Its cache key includes
+the near policy, consumed detail decode metadata and elevation scale. Calibrated native imports require
+four distinct controls, matching hashes and positive integral square dimensions from metadata; old or
+malformed calibrated builds require a pipeline rebuild. Near controls must be RGB8 PNG with reserved B zero.
+The native importer creates a distinct linear, uncompressed `T_TurfNearCondition`, with streaming disabled,
+full mips and zero LOD bias. Only near physical response samples it at root coordinates and mip zero.
+Other varieties keep the original physical control, Growth keeps vertex coordinates, and Lawn keeps colour.
+
+Pure non-grass masks suppress growth. Mixed path edges retain vegetation in proportion to the engine's surface
+weight, without an earlier majority-class cutoff. The broadleaf shape is clover-like and its species and abundance
+are priors. One blade in thirteen receives a restrained straw tint within the seasonal palette.
+
+Blade materials use two-sided foliage transmission, root ambient occlusion (0.4 at the base), roughness 0.6 and specular 0.25.
+Within 3 m, ground and blade roots share a shaded, straw-tinted macro colour modulated by the same normalized grass scan.
+The ground returns to the photographic sward colour between 3 and 15 m; this is a close-contact blend, not exact sampling
+of every distant ground layer. The substrate tint and shading are priors. Blade-specific colour returns over the lowest
+quarter of each blade. Roots are distributed uniformly over each tuft disk, and tuft brightness varies only 5% so
+individual blade colour and height carry the variation instead of whole repeated bundles.
+Rounded blade normals vary with blade orientation, with an upward bias to keep both visible sides lit.
+World-position gusts bend tips while retaining roots. Ground and blade roots share 0.65 cm procedural relief;
+its derivatives also perturb ground normals. Wind amplitudes and relief are visual priors, not terrain measurements.
+Grass displacement fades to zero between 22 and 25 m; the engine disables its evaluation beyond 25 m.
+Curved blades include folded tips and varied resting angles. A stable seed per blade combines with the instance
+seed to vary individual stature and resting bend within each tuft; the photo still sets its growth envelope.
+The extra bend stays within 3 cm and leaves roots fixed. The scan's colour contrast
+and close normal strength are increased to retain surface detail where the sward thins; these are visual priors.
 The engine shrinks a tuft away between its start and end distance and has no nearest distance, so a variety is drawn
 from the camera out. The clump's wide blades are kept from a walker's feet by its material: nearer than 8 m a clump
 is drawn in to its own root, and it grows to full size by 15 m, the distances over which the near variety shrinks
@@ -349,9 +442,10 @@ away (`appear_cm` in the manifest). Each variety has its own blade material for 
 Each blade has its own colour: one of the 8 the grain stage measured, each as likely as the next, held in the tuft
 mesh's third and fourth UV channels (the mesh build writes its own unwrap into the second).
 That multiplies the ground's own macro colour at the blade's place, times the albedo scale, so tufts follow the straw and green the
-data shows. A blade is lit as the ground under it: its material's normal is world up, because a two-sided blade's normal
-turns over on the side the camera sees and half of them took no sun (checked by turning shadows off, then the engine's virtual shadow maps off,
-then the shading model: no change; world-up normal: blade pixels from 38 to 58 in sRGB against 85 for the ground). The host
+data shows. Earlier host tests used a constant world-up normal after half the two-sided blades took no sun:
+turning shadows off, then virtual shadow maps off, then changing the shading model made no difference;
+the world-up normal moved blade pixels from 38 to 58 in sRGB against 85 for the ground. Rounded,
+upward-biased normals now retain orientation-dependent lighting instead of that constant. The host
 project makes grass maps while the game runs (`grass.GrassMap.UseRuntimeGeneration=1`): the level is
 regenerated, never cooked. No source gives a sward's density.
 
@@ -481,6 +575,8 @@ runs, Space jumps. F swaps to a flying pawn from another plugin when the project
 a fraction of the tile. After an 8 s warm-up it records 60 s of frames (`-EnvGenTourSeconds=` changes
 that), writes `Saved/EnvGen/tour_<name>.json` and `.csv`, and exits; `-EnvGenTourStay` keeps the game
 open. `-EnvGenTourCsv` also records the engine's CSV profile for the measured period.
+For a locked-camera motion check, `-EnvGenTourHoldAtSeconds=20` stops the camera after 20 measured seconds
+while world time continues. `-EnvGenTourFrameStart=630` skips approach captures at 30 fps.
 
 | Tour       | Height above ground | Nominal speed | Loop radii, as a fraction of the tile side |
 | ---------- | ------------------- | ------------- | ------------------------------------------ |
@@ -521,5 +617,5 @@ Before moving to a new engine version, these show whether it can host the work:
 
 ## Not in this slice
 
-Roof shapes, streets, sidewalks, a mesh for each species, wind, weather and a moving sun, the manual edit layer that regeneration leaves alone, and
+Roof shapes, streets, sidewalks, a mesh for each species, tree wind, weather and a moving sun, the manual edit layer that regeneration leaves alone, and
 the simulator exports.
