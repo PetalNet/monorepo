@@ -137,21 +137,24 @@ void setup() {
   ESP_ERROR_CHECK(gpio_hold_dis(clockPin));
   if (!service) rtc_gpio_deinit(gpio_num_t(D1));
   analogSetPinAttenuation(D1, ADC_11db);
+  Serial.begin(115200);
   bool on = consumed ? !qualifiedLevel(false) : qualifiedLevel(true);
-  bool diagnostic = service || (on && !consumed) || usbHost();
-  if (diagnostic) Serial.begin(115200);
   if (!consumed && !timerOnly) {
     if (wake == ESP_SLEEP_WAKEUP_EXT1 && !on && ++falseWakes >= 3) timerOnly = true;
     if (wake == ESP_SLEEP_WAKEUP_TIMER && on) timerOnly = true;
   }
   screenCycle(on, service, service ? "reset" : wake == ESP_SLEEP_WAKEUP_EXT1 ? "GPIO" : "timer");
-  if (usbHost()) {
-    if (!diagnostic) Serial.begin(115200);
-    Serial.printf("USB host awake; deepSleeps=%u\n", deepSleeps);
-    do {
-      delay(25);
-      if (qualifiedLevel(!consumed)) screenCycle(!consumed, false, "USB");
-    } while (usbHost());
+  uint32_t start = millis();
+  bool sawHost = false;
+  for (;;) {
+    bool hosted = usbHost();
+    if (!hosted && (sawHost || millis() - start >= 10000u)) break;
+    if (hosted && !sawHost) {
+      sawHost = true;
+      Serial.printf("USB host awake; deepSleeps=%u\n", deepSleeps);
+    }
+    if (qualifiedLevel(!consumed)) screenCycle(!consumed, false, hosted ? "USB" : "awake");
+    delay(25);
   }
   ++deepSleeps;
   ESP_ERROR_CHECK(gpio_hold_en(clockPin));
@@ -159,7 +162,7 @@ void setup() {
     ESP_ERROR_CHECK(esp_sleep_enable_ext1_wakeup_io(1ULL << D1, ESP_EXT1_WAKEUP_ANY_HIGH));
   }
   ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(uint64_t(pollSeconds) * 1000000));
-  if (diagnostic) Serial.flush();
+  Serial.flush();
   esp_deep_sleep_start();
 }
 

@@ -27,7 +27,7 @@ Endpoint 10 exposes Analog Input `presentValue` in kg and Power Configuration `b
 
 ## Check the physical build
 
-An awake USB data host keeps the logger and serial port awake between weigh-ins, even with the serial monitor closed. It detects USB start-of-frame packets rather than VBUS. A charger, charge-only cable, disconnected host or suspended bus still allows deep sleep. USB mode uses the same screen qualification and weighing filter; the HX711 remains powered down between acquisitions. The serial `deepSleeps` counter counts sleep entries since the last cold reset.
+After each wake the logger allows ten seconds for an awake USB data host to enumerate, polling the stock display during that window. Once detected, host frames keep the logger and serial port awake between weigh-ins even with the serial monitor closed. This detects USB data, not VBUS: a charger, charge-only cable or suspended bus cannot keep the board awake. The same ten-second window runs on battery before the five-second timer sleep, increasing idle draw. The HX711 stays powered down between acquisitions. The serial `deepSleeps` counter counts sleep entries since the last cold reset.
 
 Leave the scale empty with the LCD off. No weight should arrive from the stock board's brief step-detection pulses. Step on, stand still until the stock display locks, note its reading, then step off and wait for the LCD to go dark. Confirm one new weight in Home Assistant, compare in matching units, and check the battery entity. Repeat across multiple sleep cycles, including on battery power. The filter requires three consecutive 10-sample blocks with similar means; stepping off early or moving too much intentionally produces no report.
 
