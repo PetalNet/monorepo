@@ -5,12 +5,16 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import httpx
+import nio
 from asgi_lifespan import LifespanManager
+from nio.crypto import OlmDevice, OutboundGroupSession
 
+from matrix_transport import MatrixTransport
 from server import application
-from turns import Refused, Turns, digest
+from turns import NotSent, Refused, Turns, digest
 
 ROUTE = {
     "room": "!p:example.test",
@@ -102,8 +106,93 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             await self.turns.ask(PROMPT, ID, timeout=0)
         self.wire.reply("17\n")
         self.wire.reply("late duplicate")
+        with self.assertRaisesRegex(Refused, "already submitted"):
+            await self.turns.ask(PROMPT, str(uuid.uuid4()))
+        self.grants.clear()
         self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17\n")
         self.assertEqual(len(self.wire.sent), 1)
+
+    async def test_local_send_refusal_does_not_block_next_attempt(self):
+        with (
+            patch.object(
+                self.wire, "send", AsyncMock(side_effect=NotSent("Unverified"))
+            ),
+            self.assertRaises(NotSent),
+        ):
+            await self.turns.ask(PROMPT, ID)
+        self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17")
+
+    async def test_ghost_reply_requires_verified_bridge_session(self):
+        pin = {
+            "user": "@bot:example.test",
+            "device": "BRIDGE",
+            "ed25519": "sign",
+            "curve25519": "curve",
+        }
+        route = dict(
+            ROUTE,
+            bridge_device=pin,
+            members=[ROUTE["user"], ROUTE["peer"], pin["user"]],
+            homeserver="https://example.test",
+            device="TEST",
+        )
+        transport = MatrixTransport(route, self.tmp.name, "synthetic")
+        self.addAsyncCleanup(transport.client.close)
+        self.addCleanup(transport.client.store.database.close)
+        room = nio.MatrixRoom(route["room"], route["user"], encrypted=True)
+        bot = OlmDevice(
+            pin["user"], pin["device"], {k: pin[k] for k in ("ed25519", "curve25519")}
+        )
+        olm = transport.client.olm
+        olm.device_store.add(bot)
+        transport.client.store.save_device_keys({bot.user_id: {bot.id: bot}})
+        outbound = OutboundGroupSession()
+        outbound.mark_as_shared()
+        olm.create_group_session(
+            pin["curve25519"],
+            pin["ed25519"],
+            room.room_id,
+            outbound.id,
+            outbound.session_key,
+        )
+        payload = {
+            "room_id": room.room_id,
+            "type": "m.room.message",
+            "content": {
+                "msgtype": "m.text",
+                "body": "19",
+                "m.relates_to": {"m.in_reply_to": {"event_id": "$sent"}},
+            },
+        }
+        event = olm.decrypt_megolm_event(
+            nio.MegolmEvent.from_dict(
+                {
+                    "type": "m.room.encrypted",
+                    "event_id": "$ghost",
+                    "sender": route["peer"],
+                    "origin_server_ts": 1000,
+                    "room_id": room.room_id,
+                    "content": {
+                        "algorithm": "m.megolm.v1.aes-sha2",
+                        "ciphertext": outbound.encrypt(json.dumps(payload)),
+                        "sender_key": pin["curve25519"],
+                        "device_id": pin["device"],
+                        "session_id": outbound.id,
+                    },
+                }
+            )
+        )
+        self.assertFalse(event.verified)
+        self.wire.lose_ack = True
+        with self.assertRaises(Refused):
+            await self.turns.ask(PROMPT, ID)
+        self.turns.ack(self.wire.sent[0][1], PROMPT, "$sent")
+        transport.on_message(self.turns, room, event)
+        with self.assertRaisesRegex(Refused, "No correlated reply"):
+            await self.turns.ask(PROMPT, ID, timeout=0)
+        transport.client.verify_device(bot)
+        transport.on_message(self.turns, room, event)
+        self.assertEqual((await self.turns.ask(PROMPT, ID, timeout=0))["text"], "19")
 
     async def test_offline_or_unsuitable_input_cannot_send(self):
         self.wire.offline = True

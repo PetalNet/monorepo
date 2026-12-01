@@ -10,6 +10,10 @@ class Refused(Exception):
     pass
 
 
+class NotSent(Refused):
+    pass
+
+
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -42,9 +46,6 @@ class Turns:
             raise Refused("Request ID must be a UUID") from None
         if not isinstance(text, str) or not text.strip() or len(text.encode()) > 8192:
             raise Refused("Expected one public text prompt of at most 8192 bytes")
-        # Grants are minted out of band. Neither API can classify its own text as public.
-        if self.grants.get(digest(text), 0) <= time.time():
-            raise Refused("Exact prompt has no current public-material grant")
         async with self.lock:
             with self.db:
                 self.db.execute(
@@ -56,6 +57,14 @@ class Turns:
                 if row and row["prompt"] != text:
                     raise Refused("Request ID already used for different text")
                 if not row:
+                    if self.grants.get(digest(text), 0) <= time.time():
+                        raise Refused(
+                            "Exact prompt has no current public-material grant"
+                        )
+                    if self.db.execute(
+                        "SELECT 1 FROM turns WHERE prompt=?", (text,)
+                    ).fetchone():
+                        raise Refused("Prompt already submitted; reuse its request ID")
                     if self.db.execute(
                         "SELECT 1 FROM turns WHERE result IS NULL"
                     ).fetchone():
@@ -65,6 +74,8 @@ class Turns:
                     ).fetchone():
                         raise Refused("At most one new turn per minute")
                     await self.transport.check()
+                    if self.grants[digest(text)] <= time.time():
+                        raise Refused("Public-material grant expired during preflight")
                     txn = str(uuid.uuid4())
                     self.db.execute(
                         "INSERT INTO turns(id,prompt,txn,created) VALUES (?,?,?,unixepoch())",
@@ -75,7 +86,13 @@ class Turns:
                 try:
                     async with asyncio.timeout(timeout):
                         sent = await self.transport.send(text, txn)
-                except (OSError, TimeoutError):
+                except NotSent:
+                    with self.db:
+                        self.db.execute(
+                            "DELETE FROM turns WHERE id=? AND sent IS NULL", (key,)
+                        )
+                    raise
+                except Exception:  # noqa: BLE001 - an unknown delivery outcome must never trigger a resend.
                     raise Refused(
                         "Delivery uncertain; retry this request ID to observe, not resend"
                     ) from None
