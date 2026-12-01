@@ -21,7 +21,7 @@ arduino-cli compile --fqbn "$board" --build-path build zigbee_scale
 arduino-cli board list
 ```
 
-In Home Assistant, open **Settings → Devices & services → Zigbee Home Automation → Add device**. With the platform empty, upload with `arduino-cli upload --fqbn "$board" --port PORT --input-dir build zigbee_scale`, substituting the enumerated port. Reset reopens the join window without erasing network credentials. Wait until the interview finishes before stepping on. If using Zigbee2MQTT **instead** of ZHA, install `zigbee-scale.mjs` as an external converter before enabling pairing. Use only one coordinator.
+In Home Assistant, open **Settings → Devices & services → Zigbee Home Automation → Add device**. With the platform empty, upload with `arduino-cli upload --fqbn "$board" --port PORT --input-dir build zigbee_scale`, substituting the enumerated port. Reset reopens the join window without erasing network credentials. Wait until the interview finishes before stepping on.
 
 Endpoint 10 exposes Analog Input `presentValue` in kg and Power Configuration `batteryPercentageRemaining` in half-percent units. The battery percentage estimates charge from voltage; it is not a fuel gauge, particularly while USB is charging. The first boot reports battery; weight is unknown until a stable load is observed. Reports go directly to coordinator endpoint 1. A queued report is not proof that Home Assistant received it.
 
@@ -30,3 +30,31 @@ Endpoint 10 exposes Analog Input `presentValue` in kg and Power Configuration `b
 Leave the scale empty with the LCD off. No weight should arrive from the stock board's brief step-detection pulses. Step on, stand still until the stock display locks, note its reading, then step off and wait for the LCD to go dark. Confirm one new weight in Home Assistant, compare in matching units, and check the battery entity. Repeat across multiple sleep cycles, including on battery power. The filter requires three consecutive 10-sample blocks with similar means; stepping off early or moving too much intentionally produces no report.
 
 VS must stay above 1.35 V for 50 ms. Deep sleep arms D1 high when waiting for a new event, with a three-second timer as a backup. A qualified timer wake or three unqualified GPIO wakes disable GPIO wake until reset. After weighing, the timer watches for the display to go off before rearming. The HX711 and radio remain off during idle ADC checks. The 115200-baud USB diagnostic on acquisition prints `wake=GPIO` or `wake=timer`, false-wake count and fallback state. Repeated timer captures or false wakes indicate digital wake isn't reliable; timer captures still count as measurements. For longer battery life, use a 3.3 V level conditioner that also rejects the stock board's 2–3 ms pulses before removing the backup timer. Measure whole-board current before estimating runtime.
+
+## Optional Zigbee2MQTT converter
+
+Only if using Zigbee2MQTT **instead of** ZHA: in the Zigbee2MQTT frontend, open **Settings → Dev console → External converters**, add `zigbee-scale.mjs` with the contents below, and save before pairing. The host provides `zigbee-herdsman-converters`; nothing extra runs on the scale.
+
+```js
+import { battery, numeric } from "zigbee-herdsman-converters/lib/modernExtend";
+
+export default {
+	zigbeeModel: ["ZigbeeScale"],
+	model: "ZigbeeScale",
+	vendor: "DIY",
+	description: "Bathroom scale logger",
+	extend: [
+		numeric({
+			name: "weight",
+			cluster: "genAnalogInput",
+			attribute: "presentValue",
+			unit: "kg",
+			description: "Settled platform weight",
+			access: "STATE",
+			reporting: false,
+			homeassistant: { deviceClass: "weight" },
+		}),
+		battery({ percentage: true, percentageReporting: false }),
+	],
+};
+```
