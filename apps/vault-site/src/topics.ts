@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // node topics.ts CONTENT: writes each topic's claims into its page in CONTENT, a copy of the vault's notes.
 // A vault topic note holds only its title and summary; its claims are separate notes in the same tier that name it in
 // their `topic` frontmatter. Each topic page gets its claims grouped under their headings (the topic's `headings`
@@ -81,7 +82,7 @@ function claimLines(tier: string, claim: Claim, prefix: string): string[] {
 	const meta = [
 		claim.sourceType,
 		claim.status,
-		...(claim.reason === undefined ? [] : [claim.reason]),
+		...(claim.reason === undefined ? [] : [claim.reason.replace(/\s*\n\s*/g, " ")]),
 	];
 
 	// The trailing backslash is a Markdown hard line break, so the details sit on their own line under the claim.

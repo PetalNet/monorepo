@@ -25,7 +25,7 @@ ln -s "$QUARTZ/node_modules" "$work/quartz/node_modules"
 # build works on the copy and never writes into the notes. The scripts run from the Quartz copy, so they resolve
 # Quartz's own packages (yaml, hast).
 mkdir "$work/content"
-rsync -a --no-links --exclude='.*' --include='/*/' --exclude='/*' "$notes/" "$work/content/"
+rsync -a --no-links --chmod=u+w --exclude='.*' --include='/*/' --exclude='/*' "$notes/" "$work/content/"
 cp "$INDEX" "$work/content/index.md"
 cp "$TOPICS" "$work/quartz/topics.ts"
 node "$work/quartz/topics.ts" "$work/content"
