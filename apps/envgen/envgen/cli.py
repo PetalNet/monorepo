@@ -1,4 +1,4 @@
-"""Build an environment or preflight its local survey inputs."""
+"""Build an environment, report coverage, or preflight survey inputs."""
 
 from __future__ import annotations
 
@@ -18,6 +18,10 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("--out", type=Path, required=True, help="directory for build artifacts")
     build_parser.add_argument("--cache", type=Path, help="directory for fetched sources (default: OUT/cache)")
     build_parser.add_argument("--internal-build", action="store_true", help="allow restricted sources; never package this level for distribution")
+    coverage = commands.add_parser("coverage", help="write a per-cell JSON inventory to stdout")
+    coverage.add_argument("catalog", type=Path, help="local source records grouped by role")
+    coverage.add_argument("grid", type=Path, help="JSON with crs, side_m and tiles (projected [west, south] pairs)")
+    coverage.add_argument("--internal-build", action="store_true", help="include approved sources restricted to private work")
     intake_parser = commands.add_parser(
         "survey-intake", help="check local survey inputs before building",
         description="Check local, north-up survey rasters in the site's projected metre CRS without running the build. "
@@ -31,6 +35,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.command == "coverage":
+        from .catalog import coverage_report
+
+        try:
+            report = coverage_report(args.catalog, json.loads(args.grid.read_text()), internal_build=args.internal_build)
+        except (KeyError, ValueError, TypeError, OSError, RuntimeError) as error:
+            print(f"envgen: invalid coverage input: {error}", file=sys.stderr)
+            return 1
+        print(json.dumps(report, indent=2))
+        return 0
     try:
         if args.command == "survey-intake":
             from .survey_intake import validate_survey
