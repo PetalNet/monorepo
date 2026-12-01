@@ -63,3 +63,7 @@ schedul = "schedul"
 OT = "OT"
 # three.js MeshStandardMaterial property name.
 metalness = "metalness"
+
+[default.extend-identifiers]
+# UE 5.8 exposes this engine flag with this spelling.
+UseGrassVarityPerQualityLevels = "UseGrassVarityPerQualityLevels"

@@ -112,6 +112,8 @@ def cast_shadow(
     for step in range(1, min(reach, max(rows, columns)) + 1):
         # What stands `step` cells towards the sun, lowered by how far a ray climbs on the way there.
         down, right = round(step * step_row), round(step * step_column)
+        if abs(down) >= rows or abs(right) >= columns:
+            break
         here = (slice(max(0, -down), rows - max(0, down)), slice(max(0, -right), columns - max(0, right)))
         there = (slice(max(0, down), rows - max(0, -down)), slice(max(0, right), columns - max(0, -right)))
         shadow[here] |= surface[there] - step * rise > ground_m[here] + 0.5
