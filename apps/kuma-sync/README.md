@@ -8,6 +8,7 @@ node src/main.ts                 # print the plan, change nothing
 node src/main.ts --apply         # create, update, resume and pause monitors to match
 node src/main.ts --apply --force # also when that pauses half or more of its monitors
 node src/main.ts --host user@ip  # docker host to read (default docker@10.10.10.14)
+node src/main.ts --host local    # on the docker host itself: local shell, Kuma on 127.0.0.1:3001
 ```
 
 One ssh call to the docker host reads Authentik's applications (with the `authentik-token` vault key, which never
@@ -51,3 +52,9 @@ the job's exit status. kuma-sync creates, retunes (name, interval, no retries), 
 description starts `kuma-heartbeat <job>`, and writes the wrapper's `~/.config/kuma-heartbeat/tokens.json` (0600).
 Without a jobs file it leaves them alone; a malformed one fails the run, and pausing half or more of them needs
 `--force`.
+
+## Where it runs
+
+On .14 itself, as the docker user's `kuma-sync.timer` (hourly, `--apply --host local`), from a release of main in
+`~/releases/kuma-sync/<commit>` with a `current` link. The unit, timer and deploy steps are in PetalNet/petalnet-infra
+`scripts/kuma-sync`. Run it by hand from 202 or a checkout with the default `--host` for a dry run over ssh.

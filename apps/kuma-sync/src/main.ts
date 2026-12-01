@@ -1,9 +1,11 @@
 // kuma-sync: give every Authentik app on the lab a Kuma monitor that checks the app itself, and keep them in step.
 //
-//   kuma-sync [--apply] [--force] [--host docker@10.10.10.14]
+//   kuma-sync [--apply] [--force] [--host docker@10.10.10.14 | --host local]
 //
 // Without --apply it prints the plan and changes nothing. Everything is read on the docker host over one ssh
-// call, so the Authentik token never leaves it; Kuma is reached through an ssh port forward.
+// call, so the Authentik token never leaves it; Kuma is reached through an ssh port forward. With `--host local` it
+// runs on the docker host itself (its systemd --user timer there): the same commands run in a local shell and Kuma
+// is reached on its loopback port.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -40,6 +42,18 @@ const apply = args.includes("--apply");
 const force = args.includes("--force");
 const host =
 	(args.includes("--host") ? args[args.indexOf("--host") + 1] : undefined) ?? "docker@10.10.10.14";
+const local = host === "local";
+
+// Runs a shell command on the docker host: over ssh, or in a local shell with `--host local`.
+function run(command: string, input?: string) {
+	return local
+		? spawnSync("bash", ["-c", command], { input, encoding: "utf8", maxBuffer: 64 << 20 })
+		: spawnSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, command], {
+				input,
+				encoding: "utf8",
+				maxBuffer: 64 << 20,
+			});
+}
 
 // Prints the heartbeat job list (or null without one), then the five JSON lines parseSnapshot reads. Any failed read fails the whole run (set -e), so an Authentik
 // outage can't look like "no apps". The token stays in shell variables and reaches curl on a file descriptor,
@@ -63,22 +77,10 @@ ss -ltnH | awk '{print $4}' | jq -Rsc 'split("\n") | map(select(. != ""))'`;
 
 // The script travels as base64 so no shell on the way expands it, and its errors are not echoed.
 const script = Buffer.from(remote).toString("base64");
-const out = spawnSync(
-	"ssh",
-	[
-		"-o",
-		"BatchMode=yes",
-		"-o",
-		"ConnectTimeout=10",
-		"--",
-		host,
-		`echo ${script} | base64 -d | bash`,
-	],
-	{ encoding: "utf8", maxBuffer: 64 << 20 },
-);
+const out = run(`echo ${script} | base64 -d | bash`);
 
 if (out.status !== 0) {
-	throw new Error(`reading the docker host failed (ssh exit ${String(out.status)})`);
+	throw new Error(`reading the docker host failed (exit ${String(out.status)})`);
 }
 
 const split = out.stdout.indexOf("\n");
@@ -89,22 +91,24 @@ if (snapshot.apps.length === 0) {
 	throw new Error("Authentik returned no applications; refusing to plan");
 }
 
-const port = 30000 + Math.floor(Math.random() * 20000);
-const tunnel = spawn(
-	"ssh",
-	[
-		"-N",
-		"-o",
-		"BatchMode=yes",
-		"-o",
-		"ExitOnForwardFailure=yes",
-		"-L",
-		`${String(port)}:127.0.0.1:3001`,
-		"--",
-		host,
-	],
-	{ stdio: "ignore" },
-);
+const port = local ? 3001 : 30000 + Math.floor(Math.random() * 20000);
+const tunnel = local
+	? undefined
+	: spawn(
+			"ssh",
+			[
+				"-N",
+				"-o",
+				"BatchMode=yes",
+				"-o",
+				"ExitOnForwardFailure=yes",
+				"-L",
+				`${String(port)}:127.0.0.1:3001`,
+				"--",
+				host,
+			],
+			{ stdio: "ignore" },
+		);
 const sleep = (ms: number) =>
 	new Promise((resolve) => {
 		setTimeout(resolve, ms);
@@ -259,27 +263,18 @@ try {
 	}
 } finally {
 	kuma?.close();
-	tunnel.kill();
+	tunnel?.kill();
 }
 
 // kuma-probe's list and the heartbeat wrapper's tokens hold push tokens, so each is written 0600 on the docker
 // host and travels on stdin, never in an argument.
 function writeSecret(dir: string, file: string, data: unknown) {
-	const written = spawnSync(
-		"ssh",
-		[
-			"-o",
-			"BatchMode=yes",
-			"-o",
-			"ConnectTimeout=10",
-			"--",
-			host,
-			`umask 077 && mkdir -p ${dir} && cat > ${dir}/${file}.new && mv -f ${dir}/${file}.new ${dir}/${file}`,
-		],
-		{ input: `${JSON.stringify(data, null, 1)}\n`, encoding: "utf8" },
+	const written = run(
+		`umask 077 && mkdir -p ${dir} && cat > ${dir}/${file}.new && mv -f ${dir}/${file}.new ${dir}/${file}`,
+		`${JSON.stringify(data, null, 1)}\n`,
 	);
 
 	if (written.status !== 0) {
-		throw new Error(`writing ${dir}/${file} failed (ssh exit ${String(written.status)})`);
+		throw new Error(`writing ${dir}/${file} failed (exit ${String(written.status)})`);
 	}
 }
