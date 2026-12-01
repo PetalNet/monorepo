@@ -4,7 +4,7 @@ This service exposes one encrypted Matrix DM as `ask_public` at `/mcp` and a nar
 
 Only the local service user or an operator with host access can grant a prompt. There is no network grant endpoint; both send interfaces still require the dedicated bearer token. One new turn per minute and one unresolved turn per ledger are allowed. The optional operator workflow still uses the configured private `grant_file`: a JSON object mapping SHA-256 of exact UTF-8 bytes to Unix expiry. Start with `{}`; replace the file atomically when editing it. New turns read current grants before and after route preflight, so changes do not require a restart. Missing, invalid, expired and overlong operator grants do not authorize a send.
 
-### Local grant helper and audit
+## Local grant helper and audit
 
 Before using the helper, put a private `private-markers.txt` in `state_dir`, with one person name or alias, school name, restricted project, client or compliance term, organization identifier, or short internal host name per line. Keep this list out of source control; deployment-specific names are blocked only if listed. The helper also checks for likely names and contact, address and identifier patterns. This is a conservative filter, not proof that a prompt is public. Use only standalone public questions; never include private context, even if the helper would miss it.
 
@@ -14,6 +14,8 @@ uv run --locked muse-grant CONFIG.json audit
 ```
 
 Pass the same text to `ask_public` with a UUID. Whitespace, including a final newline, matters. The grant defaults to ten minutes; `grant --ttl SECONDS` accepts 1 to 86400 seconds. Run the helper as the service user once the adapter has initialized its ledger. The `public_audit` table in `state_dir/turns.sqlite3` records each helper grant, the grant sequence used by a new turn, and subsequent events with the turn's request ID and status. Operator hash grants are independently trusted, not screened by the helper; the text and status of a turn they authorize are logged when it starts with no helper grant sequence. Removing an operator hash grant does not revoke a helper grant; helper grants remain current until expiry. `audit` prints only the audit table in JSON Lines order, without reply bodies, route information or credentials. Share that output with authorized readers, not the SQLite file. Audit events remain after the turn replay window expires. Unused grants have no turn events; a turn interrupted by a crash or client disconnect may show only `awaiting_reply` until it is observed or reconciled.
+
+## Service operation
 
 `uv run --locked muse-adapter CONFIG.json` binds only to loopback. The JSON config contains `state_dir` (a private directory with a verified `matrix-nio` device store), `matrix_token_file`, `api_token_file`, `grant_file` and `route`. The route contains `homeserver` (HTTPS), `room` (the verified portal room ID), `user`, `device`, `peer` (the remote agent's Matrix sender), and `members` (the exact expected set of joined Matrix users). Never configure a personal Matrix account or share the appservice token. The adapter does not register devices, join rooms or verify devices automatically.
 
