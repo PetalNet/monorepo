@@ -16,11 +16,28 @@ param(
 	[string] $Materials,
 	[string[]] $ExtraPlugin = @(),
 	[string] $DroneClass,
+	[switch] $InternalBuild,
 	[switch] $SkipCompile,
 	[int] $TimeoutSeconds = 3600
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+if ($Manifest) {
+	$inputManifest = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
+	$restricted = $inputManifest.internal_only -isnot [bool] -or $inputManifest.internal_only -or -not $inputManifest.sources
+	foreach ($source in $inputManifest.sources.PSObject.Properties.Value) {
+		if ($source.internal_only -or $source.license_conflict) { $restricted = $true }
+	}
+	if ($restricted -and -not $InternalBuild) { throw 'Internal or unclassified manifest. Rebuild from permitted sources, or pass -InternalBuild for private use.' }
+	if (-not $InternalBuild -and (Test-Path $WorkDir) -and (Get-ChildItem -LiteralPath $WorkDir -Force | Select-Object -First 1)) {
+		throw 'Use a fresh work directory for a distributable level; existing files have no verified source history.'
+	}
+}
+
+# Copying plugins or configuration changes the cook inputs even when no level build follows.
+$receipt = Join-Path $WorkDir 'Saved\EnvGen\build_receipt.json'
+if (Test-Path -LiteralPath $receipt) { Remove-Item -LiteralPath $receipt -ErrorAction Stop }
 
 function Copy-Tree([string] $From, [string] $To) {
 	robocopy $From $To /E /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -57,12 +74,11 @@ if ($Manifest) {
 	if (-not $Materials) { throw 'a level build needs -Materials, the directory fetch-materials.ps1 filled' }
 	# The editor changes its working directory, so it needs an absolute path.
 	$manifestPath = (Resolve-Path $Manifest).Path
-	$receipt = Join-Path $WorkDir 'Saved\EnvGen\build_receipt.json'
-	Remove-Item $receipt -ErrorAction SilentlyContinue
 
 	# The full editor, not a commandlet: the engine merges Landscape edit layers on the GPU over several frames.
 	$editor = Join-Path $EngineRoot 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 	$arguments = @("`"$project`"", "-EnvGenManifest=`"$manifestPath`"", "-EnvGenMaterials=`"$((Resolve-Path $Materials).Path)`"", '-RenderOffscreen', '-unattended', '-nosplash', '-nopause', '-stdout')
+	if ($InternalBuild) { $arguments += '-EnvGenInternalBuild' }
 	$process = Start-Process $editor -ArgumentList $arguments -PassThru -NoNewWindow
 	# Windows PowerShell only reports ExitCode for a process whose handle was read before it exited.
 	$null = $process.Handle
@@ -73,4 +89,13 @@ if ($Manifest) {
 	if (Test-Path $receipt) { Get-Content $receipt }
 	if ($null -eq $process.ExitCode -or $process.ExitCode -ne 0) { throw "the level build failed (exit code '$($process.ExitCode)')" }
 	if (-not (Test-Path $receipt)) { throw 'the editor exited without building the level: no receipt was written' }
+	$result = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+	if ($result.succeeded -isnot [bool] -or -not $result.succeeded) { throw 'unsuccessful level build receipt' }
+	$result | Add-Member -NotePropertyName internal_only -NotePropertyValue ([bool]$InternalBuild) -Force
+	if (-not $InternalBuild) {
+		. (Join-Path $here 'level-content.ps1')
+		$result | Add-Member -NotePropertyName content_sha256 -NotePropertyValue @(Get-LevelContent $WorkDir)
+		$result | Add-Member -NotePropertyName manifest_sha256 -NotePropertyValue (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+	}
+	$result | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $receipt -Encoding UTF8
 }

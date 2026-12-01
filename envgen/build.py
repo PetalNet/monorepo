@@ -19,6 +19,7 @@ from rasterio.windows import Window, from_bounds
 from scipy import ndimage
 
 from . import buildings, cover, frame, grain, lidar, light, orthophoto, streetscape, surface, survey_light, trees, turf
+from . import imagery as imagery_sources
 from .acquire import acquire, sha256_file
 from .site import (
     CONTEXT_QUADS,
@@ -603,6 +604,7 @@ def build_surface(
     tile = site.tile
     for stale in out.glob("surface_*.png"):
         stale.unlink()
+    (out / "leafoff_masks.tif").unlink(missing_ok=True)
     bands, has_nir = imagery_bands(site.imagery)
     rgb = _warp(imagery, site.crs, tile.west, tile.north, tile.quad_m, tile.vertices, Resampling.average, bands)
     rgb = np.stack([_fill_gaps(band, "imagery")[0] for band in rgb])
@@ -610,6 +612,20 @@ def build_surface(
     rgb = rgb[:3]
     shown = open_ground(out, covering, tile.vertices) > 0
     labels, names, fit = surface.classify(rgb, shown, tile.quad_m, nir)
+    mask_files = []
+    if site.mask_imagery:
+        mask_reference = np.array([imagery_sources.NAMES.index(name) for name in names], dtype=np.uint8)[labels]
+        labels, names, evidence = imagery_sources.classify(site, labels, names, survey_masks=bool(ortho and "raster" in ortho), shown=shown)
+        fit["mask_sources"] = evidence
+        mask_fit = evidence["evidence"]["mask_imagery"].get("fit")
+        if site.mask_imagery.internal_only or site.mask_imagery.license_conflict:
+            evidence["native_export_skipped"] = "source delivery restrictions"
+        elif mask_fit and mask_fit["splits"] and mask_fit["splits"][0]["split"]:
+            native = imagery_sources.write_native_masks(
+                site.mask_imagery, mask_fit["splits"], out / "leafoff_masks.tif", mask_reference, tile, site.crs
+            )
+            fit["mask_sources"]["native"] = native
+            mask_files.append(native["file"])
     if roofs is not None:
         # The ground under a roof is the class of the ground around it: the roof's own colour is not ground.
         labels = buildings.label_under(labels, _sample_cells(roofs, tile.vertices))
@@ -648,7 +664,7 @@ def build_surface(
         elif layer["name"] in luminance:
             layer["mean_linear_rgb"] = luminance[layer["name"]]["mean_linear_rgb"]
     return {
-        "files": [layer["file"] for layer in layers] + ([fallback_weights] if fallback_weights else []),
+        "files": [layer["file"] for layer in layers] + mask_files + ([fallback_weights] if fallback_weights else []),
         "fallback_weights": fallback_weights,
         "layers": layers,
         "check_points": surface.check_points(unreal, names),
@@ -1379,9 +1395,13 @@ def _cached(out: Path, stage: str, key: str, compute, *, growth_pixels: int | No
     return result | {"cached": False}
 
 
-def build(site_path: Path, out: Path, cache: Path | None = None) -> dict:
+def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_build: bool = False) -> dict:
     """Run every stage for one site. Returns the manifest that was written to build.json."""
     site = load_site(site_path)
+    restricted = [name for name, source in vars(site).items()
+                  if isinstance(source, Source) and (source.internal_only or source.license_conflict)]
+    if restricted and not internal_build:
+        raise SiteError(f"restricted sources: {', '.join(restricted)}; remove them or use --internal-build for private work")
     tile = site.tile
     out.mkdir(parents=True, exist_ok=True)
     cache = cache or out / "cache"
@@ -1489,6 +1509,9 @@ def build(site_path: Path, out: Path, cache: Path | None = None) -> dict:
             sources["imagery"]["sha256"],
             cover_hashes,
             bands,
+            [sources["mask_imagery"]["raster_files"], site.mask_imagery.bands, site.mask_imagery.internal_only,
+             site.mask_imagery.license_conflict, imagery_sources.VERSION,
+             sources.get("survey_orthophoto")] if site.mask_imagery else None,
             [sources["reflectance"]["sha256"], site.reflectance.date] if reflectance else None,
             surface.PURE_SHARE,
             surface.PURE_SUNLIT,
@@ -1799,6 +1822,9 @@ def build(site_path: Path, out: Path, cache: Path | None = None) -> dict:
             ),
             lambda: streetscape.build_inventory(streetscape_path, tile, out, inventory=streetscape_inventory),
         )
+    for name, source in vars(site).items():
+        if isinstance(source, Source) and name in sources:
+            sources[name].update(source.delivery_terms())
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "pipeline_version": PIPELINE_VERSION,
@@ -1837,6 +1863,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None) -> dict:
         "sources": sources,
     }
     artifacts = [elevation["file"], macro["file"], detail["file"], *classes["files"]]
+    manifest["internal_only"] = internal_build
     if survey_lighting:
         manifest["lighting"]["survey_fit"] = survey_lighting
     if ortho:
