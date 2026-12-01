@@ -107,11 +107,16 @@ function render(content: string, manifest: string) {
 					return note;
 				}
 
-				if (ids.has(target)) {
-					return ids.get(target);
+				const id = target.replace(new RegExp(`^/?${note.tier}/sources/`), "").replace(/\.md$/, "");
+
+				if (ids.has(id)) {
+					return ids.get(id);
 				}
 
-				if (/[\\:%?#<>|\p{Cc}]/u.test(target)) {
+				if (
+					/[\\:%?#<>|\p{Cc}]/u.test(target) ||
+					/\.(?:png|jpe?g|gif|webp|svg|pdf|mp[34]|wav|webm|canvas)$/i.test(target)
+				) {
 					return undefined;
 				}
 
@@ -190,15 +195,20 @@ function redirects(out: string, manifest: string) {
 	const index = JSON.parse(
 		fs.readFileSync(path.join(out, "static/contentIndex.json"), "utf8"),
 	) as Record<string, { filePath: string }>;
+	const addresses = new Set<string>();
 
 	for (const [slug, { filePath }] of Object.entries(index)) {
 		if (!expected.delete(filePath)) {
 			continue;
 		}
 
-		if (!slug.startsWith(`${filePath.split("/")[0] ?? ""}/owners/`)) {
+		const address = slug.replace(/\/index$/, "");
+
+		if (!slug.startsWith(`${filePath.split("/")[0] ?? ""}/owners/`) || addresses.has(address)) {
 			throw new Error(`Archive permalink collision: ${filePath}`);
 		}
+
+		addresses.add(address);
 
 		const href = path
 			.relative(path.dirname(filePath), slug)
