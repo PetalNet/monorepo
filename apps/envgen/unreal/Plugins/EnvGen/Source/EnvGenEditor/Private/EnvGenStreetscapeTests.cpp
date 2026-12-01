@@ -49,7 +49,10 @@ bool FEnvGenStreetscapeMalformed::RunTest(const FString& Parameters)
 		TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0]],\"triangles\":[[0.5,0,0]],\"collision\":false}"),
 		TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0]],\"triangles\":[[\"bad\",0,0]],\"collision\":false}"),
 		TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0]],\"triangles\":[],\"collision\":false}"),
-		TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0]],\"triangles\":[[0,0,0]],\"collision\":false}")
+		TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0]],\"triangles\":[[0,0,0]],\"collision\":false}"),
+		TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0.04],[1,0,0.04],[0,1,0.04]],\"triangles\":[[0,1,2]],\"collision\":false,\"tint\":[[1,1,1],[1,1,1]]}"),
+		TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0.04],[1,0,0.04],[0,1,0.04]],\"triangles\":[[0,1,2]],\"collision\":false,\"tint\":[[1,1,1],[1,1,1],[0,1,1]]}"),
+		TEXT("{\"material\":\"paint_white\",\"vertices\":[[0,0,0.07],[1,0,0.07],[0,1,0.07]],\"triangles\":[[0,1,2]],\"collision\":false,\"tint\":[[1,1,1],[1,1,1],[1,1,1]]}")
 	};
 	const FString ValidRow = TEXT("{\"material\":\"asphalt\",\"vertices\":[[0,0,0.04],[1,0,0.04],[0,1,0.04]],\"triangles\":[[0,1,2]],\"collision\":false}");
 	const FString ValidInventory = TEXT("{\"schema_version\":1,\"feature_count\":1,\"counts\":{\"surface\":1},\"meshes\":[") + ValidRow + TEXT("]}");
@@ -63,6 +66,11 @@ bool FEnvGenStreetscapeMalformed::RunTest(const FString& Parameters)
 	TestFalse(TEXT("valid geometry reaches the world requirement"), BuildEnvGenStreetscape(nullptr, ManifestPath,
 		[](double, double) { return 0.; }, ControlPackages, ControlActors, MakeShared<FJsonObject>(), ControlError));
 	TestEqual(TEXT("positive control parsed successfully"), ControlError, FString(TEXT("streetscape needs a world after validation")));
+	const FString Tinted = TEXT("{\"material\":\"concrete\",\"vertices\":[[0,0,0.04],[1,0,0.04],[0,1,0.04]],\"triangles\":[[0,1,2]],\"collision\":false,\"tint\":[[0.4,1,2],[1,1,1],[1.5,1.2,0.9]]}");
+	FFileHelper::SaveStringToFile(TEXT("{\"schema_version\":1,\"feature_count\":2,\"counts\":{\"surface\":2},\"meshes\":[") + ValidRow + TEXT(",") + Tinted + TEXT("]}"), *(Directory / TEXT("streetscape.json")));
+	FString TintedError;
+	TestTrue(TEXT("a paved mesh with one tint per vertex passes preflight"), ValidateEnvGenStreetscape(ManifestPath,
+		[](double, double) { return 0.; }, TintedError));
 	const FString Sliver = TEXT("{\"material\":\"asphalt\",\"vertices\":[[400,0,0.04],[400.00001,0,0.04],[400,0.00001,0.04]],\"triangles\":[[0,1,2]],\"collision\":false}");
 	const FString SliverInventory = TEXT("{\"schema_version\":1,\"feature_count\":2,\"counts\":{\"surface\":2},\"meshes\":[") + ValidRow + TEXT(",") + Sliver + TEXT("]}");
 	FFileHelper::SaveStringToFile(SliverInventory, *(Directory / TEXT("streetscape.json")));
@@ -1088,3 +1096,56 @@ bool FEnvGenStreetscapeAthletic::RunTest(const FString& Parameters)
 	return true;
 }
 #endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnvGenStreetscapeTint, "EnvGen.Streetscape.PhotoTint",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FEnvGenStreetscapeTint::RunTest(const FString& Parameters)
+{
+	const FString Directory = FPaths::ProjectSavedDir() / TEXT("Automation/StreetscapeTint");
+	IFileManager::Get().MakeDirectory(*Directory, true);
+	const FString ManifestPath = Directory / TEXT("build.json");
+	FFileHelper::SaveStringToFile(TEXT("{\"streetscape\":{\"file\":\"streetscape.json\"},\"stencil_classes\":{\"ground\":1,\"road\":5,\"prop\":8,\"marking\":9}}"), *ManifestPath);
+	// Every corner has its own tint, with no two channels equal, so a swapped or overwritten channel shows.
+	FFileHelper::SaveStringToFile(TEXT(R"JSON({"schema_version":1,"feature_count":1,"counts":{"surface":1},"meshes":[{"material":"concrete","vertices":[[0,0,0.04],[1,0,0.04],[0,1,0.04]],"triangles":[[0,1,2]],"collision":false,"tint":[[0.5,0.75,1.25],[1.5,0.625,0.875],[1.75,1.125,0.4375]]}]})JSON"),
+		*(Directory / TEXT("streetscape.json")));
+	// Keyed by (north cm, east cm): world X is north, Y is east.
+	const TMap<FIntPoint, FVector3f> Expected = {
+		{FIntPoint(0, 0), FVector3f(.5f, .75f, 1.25f)},
+		{FIntPoint(0, 100), FVector3f(1.5f, .625f, .875f)},
+		{FIntPoint(100, 0), FVector3f(1.75f, 1.125f, .4375f)},
+	};
+	UWorld* World = UWorld::CreateWorld(EWorldType::Editor, false);
+	TArray<UPackage*> Packages;
+	TArray<AActor*> Actors;
+	FString Error;
+	if (TestTrue(TEXT("build a tinted paving mesh"), BuildEnvGenStreetscape(World, ManifestPath,
+		[](double, double) { return 0.; }, Packages, Actors, MakeShared<FJsonObject>(), Error)))
+	{
+		int32 Checked = 0;
+		for (AActor* Actor : Actors)
+		{
+			const auto* Component = Actor ? Actor->FindComponentByClass<UStaticMeshComponent>() : nullptr;
+			const UStaticMesh* Mesh = Component ? Component->GetStaticMesh() : nullptr;
+			if (!Mesh || !Mesh->GetRenderData()) continue;
+			const FStaticMeshLODResources& LOD = Mesh->GetRenderData()->LODResources[0];
+			const auto& UVs = LOD.VertexBuffers.StaticMeshVertexBuffer;
+			TestTrue(TEXT("tinted paving keeps three UV channels"), UVs.GetNumTexCoords() >= 3);
+			if (UVs.GetNumTexCoords() < 3) continue;
+			for (uint32 Index = 0; Index < LOD.VertexBuffers.PositionVertexBuffer.GetNumVertices(); ++Index)
+			{
+				const FVector3f P = LOD.VertexBuffers.PositionVertexBuffer.VertexPosition(Index);
+				const FVector3f* Tint = Expected.Find(FIntPoint(FMath::RoundToInt(P.X), FMath::RoundToInt(P.Y)));
+				if (!TestNotNull(TEXT("built vertex is an inventory corner"), Tint)) continue;
+				const FVector2f RG = UVs.GetVertexUV(Index, 1), B = UVs.GetVertexUV(Index, 2);
+				TestTrue(TEXT("UV1 carries the corner's red and green tint"), RG.Equals(FVector2f(Tint->X, Tint->Y), 1.e-3f));
+				TestTrue(TEXT("UV2 carries the corner's blue tint"), FMath::IsNearlyEqual(B.X, Tint->Z, 1.e-3f));
+				++Checked;
+			}
+		}
+		TestEqual(TEXT("all three corners were checked"), Checked, 3);
+	}
+	World->DestroyWorld(false);
+	IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	return true;
+}
