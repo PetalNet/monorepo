@@ -1,5 +1,7 @@
 import asyncio
 import json
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -12,9 +14,10 @@ import nio
 from asgi_lifespan import LifespanManager
 from nio.crypto import OlmDevice, OutboundGroupSession
 
+from grants import digest
 from matrix_transport import MatrixTransport
 from server import application
-from turns import NotSent, Refused, Turns, digest
+from turns import NotSent, Refused, Turns
 
 ROUTE = {
     "room": "!p:example.test",
@@ -84,14 +87,128 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.wire = Wire()
-        self.grants = {digest(PROMPT): int(time.time()) + 600}
+        self.root = Path(self.tmp.name)
+        self.grant_file = self.root / "grants.json"
+        self.config = self.root / "service.json"
+        self.config.write_text(json.dumps({"state_dir": str(self.root)}))
+        self.write_grants(PROMPT)
         self.open()
+
+    def write_grants(self, *prompts, ttl=600):
+        self.grant_file.write_text(
+            json.dumps({digest(p): int(time.time()) + ttl for p in prompts})
+        )
 
     def open(self):
         self.turns = self.wire.turns = Turns(
-            Path(self.tmp.name) / "test.db", ROUTE, self.grants, self.wire
+            self.root / "turns.sqlite3", ROUTE, self.grant_file, self.wire
         )
         self.addCleanup(self.turns.db.close)
+
+    def grant_cli(self, command, *args, prompt=""):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("grants.py")),
+                self.config,
+                command,
+                *args,
+            ],
+            input=prompt,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    async def test_grant_cli_screens_and_audits_exact_prompt_without_restart(self):
+        self.write_grants()
+        self.assertNotEqual(self.grant_cli("grant", prompt=PROMPT).returncode, 0)
+        (self.root / "private-markers.txt").write_text(
+            "Avery\nnode42\nExample University\nProjectx\n"
+        )
+        for prompt in (
+            "send to synthetic@example.test",
+            "call +1 (555) 010-1234",
+            "call five five five one two three four",
+            "ask avery",
+            "ask avéry",
+            "ask a v e r y",
+            "ask AveryJones",
+            "what about Alex Smith?",
+            "what about ALEX SMITH?",
+            "what about José García?",
+            "what about McDonald Smith?",
+            "ask Dr. Doe",
+            "student ID AB-23",
+            "student record 12345678",
+            "ask example UNIVERSITY",
+            "ping node42",
+            "ping node.corp.test",
+            "ping node[.]corp.test",
+            "ping 192.0.2.5",
+            "ping 2001:db8::5",
+            "ask about ＰＲＯＪＥＣＴＸ",
+            "a\u200bb",
+            "x" * 8193,
+        ):
+            with self.subTest(prompt=prompt):
+                result = self.grant_cli("grant", prompt=prompt)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(prompt, result.stderr)
+        self.assertNotEqual(
+            self.grant_cli("grant", "--ttl", "86401", prompt=PROMPT).returncode, 0
+        )
+        self.assertEqual(self.grant_cli("audit").stdout, "")
+        with self.assertRaisesRegex(Refused, "grant"):
+            await self.turns.ask(PROMPT, ID)
+        result = self.grant_cli("grant", "--ttl", "86400", prompt=PROMPT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.assertRaisesRegex(Refused, "grant"):
+            await self.turns.ask(PROMPT.rstrip(), ID)
+        with (
+            patch("grants.time.time", return_value=time.time() + 86401),
+            self.assertRaisesRegex(Refused, "grant"),
+        ):
+            await self.turns.ask(PROMPT, ID)
+        self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17")
+        self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17")
+        audit = self.grant_cli("audit")
+        self.assertEqual(audit.returncode, 0, audit.stderr)
+        entries = [json.loads(line) for line in audit.stdout.splitlines()]
+        self.assertEqual(
+            [row["event"] for row in entries], ["granted", "awaiting_reply", "text"]
+        )
+        self.assertEqual([row["prompt"] for row in entries], [PROMPT] * 3)
+        self.assertEqual(entries[0]["expires"] - entries[0]["at"], 86400)
+        self.assertEqual(entries[1]["grant_seq"], entries[0]["seq"])
+        self.assertEqual(entries[-1]["request_id"], ID)
+        self.assertNotIn("reply", entries[-1])
+
+    async def test_operator_grant_is_reread_and_rechecked_after_preflight(self):
+        for invalid in (
+            "[]",
+            "{",
+            json.dumps({digest(PROMPT): int(time.time()) + 90000}),
+        ):
+            self.grant_file.write_text(invalid)
+            with self.assertRaisesRegex(Refused, "grant"):
+                await self.turns.ask(PROMPT, ID)
+        self.write_grants(PROMPT, ttl=-1)
+        with self.assertRaisesRegex(Refused, "grant"):
+            await self.turns.ask(PROMPT, ID)
+        self.write_grants(PROMPT)
+
+        async def revoke():
+            self.write_grants()
+
+        with (
+            patch.object(self.wire, "check", revoke),
+            self.assertRaisesRegex(Refused, "preflight"),
+        ):
+            await self.turns.ask(PROMPT, ID)
+        self.assertEqual(self.wire.sent, [])
+        self.write_grants(PROMPT)
+        self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17")
 
     async def test_lost_ack_restart_and_duplicates(self):
         self.wire.lose_ack = True
@@ -122,7 +239,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.wire.reply("late duplicate")
         with self.assertRaisesRegex(Refused, "already submitted"):
             await self.turns.ask(PROMPT, str(uuid.uuid4()))
-        self.grants.clear()
+        self.write_grants()
         with self.assertRaisesRegex(Refused, "interrupted"):
             await self.turns.ask(PROMPT, ID)
         self.assertEqual(len(self.wire.sent), 1)
@@ -180,7 +297,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.wire.reply("late")
         with self.assertRaisesRegex(Refused, "expired"):
             await self.turns.ask(PROMPT, ID)
-        self.grants[digest("new")] = time.time() + 60
+        self.write_grants(PROMPT, "new")
         with self.assertRaisesRegex(Refused, "unresolved"):
             await self.turns.ask("new", str(uuid.uuid4()))
         self.assertEqual(
@@ -189,6 +306,13 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             ],
             1,
         )
+        audit = [
+            json.loads(line) for line in self.grant_cli("audit").stdout.splitlines()
+        ]
+        self.assertEqual(
+            [row["event"] for row in audit], ["awaiting_reply", "unresolved"]
+        )
+        self.assertEqual([row["request_id"] for row in audit], [ID, ID])
 
     async def test_unverified_root_interrupts_and_settlement_cannot_extend_deadline(
         self,
