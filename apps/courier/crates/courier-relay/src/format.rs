@@ -1,39 +1,13 @@
 //! Pure text formatting for relayed messages.
 
-use matrix_sdk::ruma::{OwnedEventId, events::room::message::MessageType};
-
-use courier_core::text::to_bold;
-
-/// Context about the original message when the inbound is a reply.
-#[derive(Debug, Clone)]
-pub struct ReplyContext {
-    /// `event_id` of the original event being replied to (in the source
-    /// room).
-    pub source_event_id: OwnedEventId,
-    /// Display name of the original sender, used for the
-    /// "Parker replied to <X>: ..." header.
-    pub original_sender_display: String,
-}
+use matrix_sdk::ruma::events::room::message::MessageType;
 
 /// Format a text-like message for relaying, or `None` for media/other types.
-pub fn format_text_message(
-    msg: &MessageType,
-    display_name_bold: &str,
-    reply: Option<&ReplyContext>,
-) -> Option<String> {
-    match msg {
-        MessageType::Text(t) => {
-            let (_quoted, main) = split_reply_fallback(&t.body);
-            Some(format_output(reply, display_name_bold, main.trim(), ""))
-        }
-        MessageType::Notice(n) => {
-            let (_quoted, main) = split_reply_fallback(&n.body);
-            Some(format_output(reply, display_name_bold, main.trim(), ""))
-        }
-        MessageType::Emote(e) => {
-            let (_quoted, main) = split_reply_fallback(&e.body);
-            Some(format_output(reply, display_name_bold, main.trim(), "* "))
-        }
+pub fn format_text_message(msg: &MessageType, display_name_bold: &str) -> Option<String> {
+    let (body, prefix) = match msg {
+        MessageType::Text(t) => (&t.body, ""),
+        MessageType::Notice(n) => (&n.body, ""),
+        MessageType::Emote(e) => (&e.body, "* "),
         MessageType::Audio(_)
         | MessageType::File(_)
         | MessageType::Image(_)
@@ -41,33 +15,10 @@ pub fn format_text_message(
         | MessageType::ServerNotice(_)
         | MessageType::Video(_)
         | MessageType::VerificationRequest(_)
-        | _ => None,
-    }
-}
-
-pub fn format_output(
-    reply: Option<&ReplyContext>,
-    display_name_bold: &str,
-    main: &str,
-    prefix: &str,
-) -> String {
-    let mut out = String::new();
-    if let Some(r) = reply {
-        // "<Parker> replied to <Friend>: <body>" — proper attribution. When
-        // the receiving client supports m.relates_to, this body is also hung
-        // under a native reply pointer; when it doesn't, the text alone is
-        // enough to know who the reply targeted.
-        let other_bold = to_bold(&r.original_sender_display);
-        out.push_str(display_name_bold);
-        out.push_str(" replied to ");
-        out.push_str(&other_bold);
-    } else {
-        out.push_str(display_name_bold);
-    }
-    out.push_str(": ");
-    out.push_str(prefix);
-    out.push_str(main);
-    out
+        | _ => return None,
+    };
+    let (_, main) = split_reply_fallback(body);
+    Some(format!("{display_name_bold}: {prefix}{}", main.trim()))
 }
 
 /// The human caption used after relayed media, or `None` for non-media.
@@ -117,17 +68,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reply_header_formatting() {
-        let plain = format_output(None, "𝐏𝐚𝐫𝐤𝐞𝐫", "hi", "");
-        assert_eq!(plain, "𝐏𝐚𝐫𝐤𝐞𝐫: hi");
-
-        let reply = ReplyContext {
-            source_event_id: "$abc:hs".try_into().expect("valid event id"),
-            original_sender_display: "Eli".to_owned(),
-        };
-        let with_reply = format_output(Some(&reply), "𝐏𝐚𝐫𝐤𝐞𝐫", "yes", "");
-        assert!(with_reply.contains("replied to"), "got: {with_reply}");
-        assert!(with_reply.ends_with(": yes"), "got: {with_reply}");
+    fn relay_body_does_not_quote_the_sender_of_the_copy() {
+        let msg = MessageType::text_plain("> <@relay:hs> original\n\nanswer");
+        assert_eq!(
+            format_text_message(&msg, "Reader").as_deref(),
+            Some("Reader: answer")
+        );
     }
 
     #[test]

@@ -42,8 +42,8 @@ use matrix_sdk::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
             relation::{InReplyTo, Reply},
             room::message::{
-                AddMentions, ForwardThread, OriginalSyncRoomMessageEvent, Relation, ReplyMetadata,
-                RoomMessageEventContent, SyncRoomMessageEvent,
+                OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent,
+                SyncRoomMessageEvent,
             },
         },
         serde::Raw,
@@ -59,23 +59,16 @@ use courier_core::{
     text::to_bold,
 };
 
-use crate::format::ReplyContext;
 use crate::ledger::DeliveryLedger;
 use crate::plan::{DEFAULT_BACKFILL_LIMIT, LOOKUP_TIMEOUT, RelayPlan};
 use crate::state::LastSeen;
-
-/// Soft cap on the cross-room reply mapping; when exceeded the map is fully
-/// cleared. Old threading info loses fidelity (replies fall back to
-/// text-only), new conversations keep threading. Bounded memory > perfect
-/// history.
-const REPLY_MAP_CAP: usize = 50_000;
 
 const BACKFILL_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Outer safety-net budget for one relayed event, declared to the host via
 /// [`Plugin::passive_budget`]. Every network call in the relay is already
 /// individually bounded; the worst legitimate case per target is roughly
-/// reply lookup (15s) + display lookup (15s) + media download (2×90s+15s) +
+/// display lookup (15s) + media download (2×90s+15s) +
 /// media upload (2×120s+15s) + caption (3×30s+18s) ≈ 9.5 minutes, and a
 /// cluster can fan out to several targets. A too-small outer budget kills
 /// valid media relays mid-flight before their own bounded retries finish —
@@ -88,14 +81,6 @@ pub struct Relay {
     plan: RwLock<Option<Arc<RelayPlan>>>,
     backfill_started: AtomicBool,
     last_seen: Mutex<Option<LastSeen>>,
-    /// Cross-room event mapping for native reply forwarding.
-    /// Key = (`source_room_id`, `source_event_id`); value = which target
-    /// room got which `event_id` when that source event was relayed. Used to
-    /// emit a native `m.relates_to.m.in_reply_to` pointer in target rooms.
-    /// In-memory only: a restart loses the map and in-flight conversations
-    /// briefly fall back to text-only reply headers until the next
-    /// round-trip re-seeds them.
-    reply_map: RwLock<HashMap<(OwnedRoomId, OwnedEventId), HashMap<OwnedRoomId, OwnedEventId>>>,
     /// Per-(source event, target room) delivery ledger — the source of truth
     /// for "has this event reached this leg".
     ledger: Mutex<Option<DeliveryLedger>>,
@@ -114,7 +99,6 @@ impl Relay {
             plan: RwLock::default(),
             backfill_started: AtomicBool::new(false),
             last_seen: Mutex::default(),
-            reply_map: RwLock::default(),
             ledger: Mutex::default(),
             room_locks: Mutex::default(),
             health,
@@ -300,16 +284,9 @@ impl Relay {
         let display_name = resolve_display_name(source_room, &event.sender).await;
         let display_name_bold = to_bold(&display_name);
 
-        // If the inbound is a reply, figure out who it replied to so we can
-        // render "X replied to Y: ..." AND look up the target-room twin
-        // event for a native Matrix reply.
-        let reply_context = extract_reply_context(&event.content, source_room).await;
-
-        let formatted_text = format::format_text_message(
-            &event.content.msgtype,
-            &display_name_bold,
-            reply_context.as_ref(),
-        );
+        let replied_to = replied_to(&event.content);
+        let formatted_text =
+            format::format_text_message(&event.content.msgtype, &display_name_bold);
 
         let mut all_delivered = true;
 
@@ -328,11 +305,13 @@ impl Relay {
 
             // Native reply pointer when we know the original's twin in this
             // target room; plain content otherwise.
-            let native_reply_target = if let Some(rctx) = reply_context.as_ref() {
-                let guard = self.reply_map.read().await;
-                guard
-                    .get(&(source_id.clone(), rctx.source_event_id.clone()))
-                    .and_then(|m| m.get(&target_id).cloned())
+            let native_reply_target = if let Some(id) = replied_to {
+                self.with_ledger(history_dir, |ledger| {
+                    ledger
+                        .reply_target(source_id.as_str(), id.as_str(), target_id.as_str())
+                        .and_then(|id| OwnedEventId::try_from(id).ok())
+                })
+                .await
             } else {
                 None
             };
@@ -344,25 +323,18 @@ impl Relay {
 
             let send_res = if let Some(text) = formatted_text.as_ref() {
                 let mut content = RoomMessageEventContent::text_plain(text.clone());
-                if let Some(target_event_id) = native_reply_target.as_ref() {
-                    // ReplyMetadata only uses `sender` for AddMentions, which
-                    // we suppress; passing the bot's own id is fine.
-                    if let Some(bot_user_id) = client.user_id() {
-                        let bot_uid = bot_user_id.to_owned();
-                        let meta = ReplyMetadata::new(target_event_id, &bot_uid, None);
-                        content = content.make_reply_to(meta, ForwardThread::No, AddMentions::No);
-                    } else {
-                        // Extremely unlikely (client without a logged-in
-                        // user); fall back to a raw relates_to pointer.
-                        content.relates_to = Some(Relation::Reply(Reply::new(InReplyTo::new(
-                            target_event_id.clone(),
-                        ))));
-                    }
-                }
+                content.relates_to = native_reply_target.clone().map(native_reply);
                 media::send_text_bounded(&room_handle, &content, &txn_id).await
             } else {
-                media::forward_media(client, &room_handle, event, opts.reupload_media, &txn_id)
-                    .await
+                media::forward_media(
+                    client,
+                    &room_handle,
+                    event,
+                    opts.reupload_media,
+                    &txn_id,
+                    native_reply_target.as_ref(),
+                )
+                .await
             };
 
             match send_res {
@@ -372,6 +344,7 @@ impl Relay {
                         history_dir,
                         source_event_id.as_str(),
                         target_id.as_str(),
+                        resp.event_id.as_str(),
                     )
                     .await;
                     info!(
@@ -381,15 +354,6 @@ impl Relay {
                         threaded = native_reply_target.is_some(),
                         "Relayed message"
                     );
-                    // Record (source_event -> target_event) so a future reply
-                    // to this source event can be threaded in this target.
-                    self.record_relay(
-                        source_id.clone(),
-                        source_event_id.clone(),
-                        target_id.clone(),
-                        resp.event_id.clone(),
-                    )
-                    .await;
                     if formatted_text.is_none()
                         && opts.caption_media
                         && let Some(kind) = format::media_kind(&event.content.msgtype)
@@ -442,9 +406,15 @@ impl Relay {
         .await;
     }
 
-    async fn ledger_record_delivery(&self, history_dir: &Path, event_id: &str, target: &str) {
+    async fn ledger_record_delivery(
+        &self,
+        history_dir: &Path,
+        event_id: &str,
+        target: &str,
+        copy: &str,
+    ) {
         self.with_ledger(history_dir, |ledger| {
-            ledger.record_delivery(event_id, target);
+            ledger.record_delivery(event_id, target, copy);
         })
         .await;
     }
@@ -470,24 +440,6 @@ impl Relay {
     ) -> Option<ledger::DeliveryRecord> {
         self.with_ledger(history_dir, |ledger| ledger.get(event_id).cloned())
             .await
-    }
-
-    async fn record_relay(
-        &self,
-        source_room: OwnedRoomId,
-        source_event: OwnedEventId,
-        target_room: OwnedRoomId,
-        target_event: OwnedEventId,
-    ) {
-        let mut guard = self.reply_map.write().await;
-        if guard.len() >= REPLY_MAP_CAP {
-            warn!(cap = REPLY_MAP_CAP, "Reply map cap hit; clearing");
-            guard.clear();
-        }
-        guard
-            .entry((source_room, source_event))
-            .or_default()
-            .insert(target_room, target_event);
     }
 
     async fn run_startup_backfill(
@@ -678,46 +630,16 @@ fn log_leg_failure(source: &OwnedRoomId, target: &OwnedRoomId, err: &str, failur
     }
 }
 
-/// If `content` is a reply (or a reply-within-thread), pull the in-reply-to
-/// event id and resolve the original sender's display name. Returns `None`
-/// for non-replies or when the original event can't be fetched / parsed.
-async fn extract_reply_context(
-    content: &RoomMessageEventContent,
-    source_room: &Room,
-) -> Option<ReplyContext> {
-    let in_reply_to_event_id = match content.relates_to.as_ref()? {
-        Relation::Reply(reply) => reply.in_reply_to.event_id.clone(),
-        Relation::Thread(t) => t.in_reply_to.as_ref().map(|r| r.event_id.clone())?,
-        Relation::Replacement(_) | _ => return None,
-    };
+fn replied_to(content: &RoomMessageEventContent) -> Option<&OwnedEventId> {
+    match content.relates_to.as_ref()? {
+        Relation::Reply(reply) => Some(&reply.in_reply_to.event_id),
+        Relation::Thread(t) if !t.is_falling_back => t.in_reply_to.as_ref().map(|r| &r.event_id),
+        Relation::Replacement(_) | _ => None,
+    }
+}
 
-    // Need the original sender to format the header. Try the cache first,
-    // then fall back to a homeserver fetch — with a deadline, since this can
-    // hit the network. Any failure → graceful "someone" so we still ship a
-    // header.
-    let display = match bound::bounded(
-        "relay.load_reply_target",
-        LOOKUP_TIMEOUT,
-        // matrix-sdk 0.19's fetch future is ~17 KiB; box it so it stays off the
-        // callers' stacks (clippy::large_futures).
-        Box::pin(source_room.load_or_fetch_event(&in_reply_to_event_id, None)),
-    )
-    .await
-    {
-        Ok(timeline_event) => match timeline_event.raw().deserialize() {
-            Ok(ev) => {
-                let sender: AnySyncTimelineEvent = ev;
-                resolve_display_name(source_room, &sender.sender().to_owned()).await
-            }
-            Err(_) => "someone".to_owned(),
-        },
-        Err(_) => "someone".to_owned(),
-    };
-
-    Some(ReplyContext {
-        source_event_id: in_reply_to_event_id,
-        original_sender_display: display,
-    })
+fn native_reply<C>(id: OwnedEventId) -> Relation<C> {
+    Relation::Reply(Reply::new(InReplyTo::new(id)))
 }
 
 async fn resolve_display_name(room: &Room, sender: &matrix_sdk::ruma::OwnedUserId) -> String {
