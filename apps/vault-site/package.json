@@ -4,7 +4,8 @@
 	"private": true,
 	"description": "Renders the vault's notes as a private Quartz site; built and run through Nix (nix/janet-packages.nix).",
 	"bin": {
-		"vault-site-sanitize": "src/sanitize.ts"
+		"vault-site-sanitize": "src/sanitize.ts",
+		"vault-site-topics": "src/topics.ts"
 	},
 	"type": "module",
 	"scripts": {
@@ -16,7 +17,8 @@
 		"@types/node": "catalog:types",
 		"hast-util-from-html": "^2.0.3",
 		"hast-util-to-html": "^9.0.5",
-		"typescript": "catalog:dev"
+		"typescript": "catalog:dev",
+		"yaml": "^2.9.0"
 	},
 	"engines": {
 		"node": ">=22.18"
