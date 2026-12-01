@@ -5,6 +5,11 @@ import path from "node:path";
 import { bucket, words, type Page, type Graph } from "./words.ts";
 
 const out = process.argv[2];
+const neato = process.env["NEATO"];
+
+if (!neato) {
+	throw new Error("NEATO must name the Graphviz layout executable");
+}
 
 if (!out) {
 	throw new Error("usage: build.ts OUTPUT_STATIC_DIR");
@@ -78,7 +83,7 @@ for (const [i, shard] of terms.entries()) {
 write("pages", pages);
 
 // Only integer IDs enter Graphviz. Titles and URLs stay data, never DOT or executable markup.
-const plain = execFileSync("sfdp", ["-Gstart=42", "-Goverlap=prism", "-Nshape=point", "-Tplain"], {
+const plain = execFileSync(neato, ["-Gstart=42", "-Goverlap=prism", "-Nshape=point", "-Tplain"], {
 	input: `graph {${edges.map((edge) => edge.join(" -- ")).join(";\n")}}`,
 	encoding: "utf8",
 	maxBuffer: 64 * 1024 * 1024,

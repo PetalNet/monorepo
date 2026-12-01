@@ -300,8 +300,9 @@ rec {
   # vault-site-build NOTES OUT renders the vault's notes as the private vault site (monorepo #1026).
   vault-site-build = pkgs.writeShellApplication {
     name = "vault-site-build";
-    runtimeInputs = [ pkgs.nodejs_22 pkgs.coreutils pkgs.rsync pkgs.patch pkgs.graphviz ];
+    runtimeInputs = [ pkgs.nodejs_22 pkgs.coreutils pkgs.rsync pkgs.patch ];
     runtimeEnv = {
+      NEATO = "${pkgs.graphviz}/bin/neato";
       QUARTZ = quartz;
       WORKSPACE = ../apps/vault-site/workspace;
       TOPICS = ../apps/vault-site/src/topics.ts;

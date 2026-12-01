@@ -102,6 +102,13 @@ function openPanel(title: string) {
 
 	dialog.append(bar);
 
+	dialog.addEventListener("keydown", (event) => {
+		if (event.key === "Escape") {
+			event.preventDefault();
+			dialog.close();
+		}
+	});
+
 	dialog.addEventListener(
 		"close",
 		() => {
