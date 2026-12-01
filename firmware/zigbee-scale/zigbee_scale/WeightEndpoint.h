@@ -34,6 +34,11 @@ public:
     setPowerSource(ZB_POWER_SOURCE_BATTERY);
   }
   void seed(float value) {
+    if (Zigbee.started()) {
+      setClusterAttribute(ESP_ZB_ZCL_CLUSTER_ID_ANALOG_INPUT, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+                          ESP_ZB_ZCL_ATTR_ANALOG_INPUT_PRESENT_VALUE_ID, &value);
+      return;
+    }
     auto *ai = esp_zb_cluster_list_get_cluster(_cluster_list, ESP_ZB_ZCL_CLUSTER_ID_ANALOG_INPUT,
                                               ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
     ESP_ERROR_CHECK(esp_zb_cluster_update_attr(ai, ESP_ZB_ZCL_ATTR_ANALOG_INPUT_PRESENT_VALUE_ID, &value));
@@ -42,6 +47,13 @@ public:
   void seedBattery(float volts) {
     uint8_t level = battery::zclPercentage(battery::percent(volts));
     uint8_t decivolts = level == battery::UNKNOWN ? 0xff : uint8_t(lroundf(volts * 10));
+    if (Zigbee.started()) {
+      setClusterAttribute(ESP_ZB_ZCL_CLUSTER_ID_POWER_CONFIG, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+                          ESP_ZB_ZCL_ATTR_POWER_CONFIG_BATTERY_PERCENTAGE_REMAINING_ID, &level);
+      setClusterAttribute(ESP_ZB_ZCL_CLUSTER_ID_POWER_CONFIG, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+                          ESP_ZB_ZCL_ATTR_POWER_CONFIG_BATTERY_VOLTAGE_ID, &decivolts);
+      return;
+    }
     auto *power = esp_zb_cluster_list_get_cluster(_cluster_list, ESP_ZB_ZCL_CLUSTER_ID_POWER_CONFIG,
                                                  ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
     ESP_ERROR_CHECK(esp_zb_cluster_update_attr(power,
