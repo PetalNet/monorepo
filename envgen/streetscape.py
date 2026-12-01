@@ -22,6 +22,7 @@ from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Polygon, box
 
+from . import architecture
 from .athletic import ATLAS_SPACING_M, classify_fields, colour_atlas, marking_polygon
 from .site import SiteError, Tile
 
@@ -562,10 +563,17 @@ def load_inventory(path: Path, tile: Tile) -> Inventory:
     return Inventory(features, source, priors, images, fields)
 
 
-def build_inventory(path: Path, tile: Tile, out: Path, *, inventory: Inventory | None = None) -> dict:
+def build_inventory(
+    path: Path, tile: Tile, out: Path, buildings=(), *, inventory: Inventory | None = None
+) -> dict:
     """Write validated geometry and image artifacts, and return the stage description."""
     inventory = inventory if inventory is not None else load_inventory(path, tile)
     features, source, priors = inventory.features, inventory.source, list(inventory.priors)
+    features, claimed = architecture.claim_bleachers(features, buildings)
+    if claimed:
+        priors.append(
+            f"Reviewed building seating owns bleachers with matching row counts and at least {architecture.GRANDSTAND_CLAIM_SHARE:g} plan overlap"
+        )
     meshes = []
     exclusions = []
     field_records = {f["surface_id"]: f for f in inventory.fields}
@@ -677,6 +685,7 @@ def build_inventory(path: Path, tile: Tile, out: Path, *, inventory: Inventory |
         "meshes": meshes,
         "evidence": [{"id": f["id"], "evidence": f["evidence"], "confidence": f["confidence"]} for f in features],
         "fields": inventory.fields,
+        "claimed_bleachers": claimed,
     }
     out.mkdir(parents=True, exist_ok=True)
     if (out / "streetscape.json").resolve() == Path(path).resolve():
@@ -712,4 +721,5 @@ def build_inventory(path: Path, tile: Tile, out: Path, *, inventory: Inventory |
         "fields": inventory.fields,
         "settings": SETTINGS,
         "priors": priors,
+        "claimed_bleachers": claimed,
     }

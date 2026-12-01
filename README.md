@@ -72,6 +72,17 @@ uv run --locked envgen build site.json --out build/ --cache cache/
   with optional `height_m`, `num_floors`, `id` and `dataset` properties. It needs `sources.lidar` or
   `sources.canopy_height`, because the cover stage is what hides the roofs from the ground. The site's tools make it from Overture Maps'
   buildings, which merge OpenStreetMap with Microsoft's machine-learned footprints (see Buildings).
+- `sources.building_imagery` optionally supplies a separate roof-reference raster with pixels at most 0.35 m.
+  It uses a local `path`, `license`, and `date`. RGB defaults to the first three bands. Set `bands` to remap RGB or
+  name a NIR band; an alpha band controls coverage and is never treated as infrared.
+  Its CRS is transformed to the site CRS. It does not replace the imagery used for the context surround.
+- `sources.building_reference` optionally supplies reviewed observations in a local JSON file, with `license` and
+  `date`. Its `buildings` object maps stable building IDs to observations with a required `source`. Supported fields
+  include `outline_m` in metres east and north of the tile centre, `outline_uncertainty_m`, `stand_rows`, `stand_aisles`
+  as fractions of stand length, `roof_material`, `roof_forms`, and facade `material` and linear `albedo`.
+  Roof forms require finite `east_m`, `north_m`, `width_m`, `depth_m`, `height_m`, `from`, and `height_from`.
+  For multipart and untagged footprints, use the generated polygon ID in `buildings.json`, not the list position.
+  Street photographs remain reference material; their pixels are not packaged as textures.
 - `sources.reflectance` is optional: a raster file of measured surface reflectance, 0 to 1, near the target date
   (an atmospherically corrected satellite scene, for example), with `bands` naming red, green and blue. It sets each
   class's albedo (see Albedo and light).
@@ -513,16 +524,52 @@ With a `sources.buildings` file the build writes `buildings.json`: one record pe
 its edge; parts under 4 m2 are left out), with its rings in metres east and north of the tile centre (outer ring first, then courtyards), a triangulation of the roof,
 a height, a roof albedo, and where each came from.
 
-- **Footprints** are the map's polygons, simplified to 0.3 m. Nothing is placed that no map shows.
-- **Height**, in order of trust: the median lidar height above ground over the footprint pulled in by 1 m (when at
+- **Footprints** start as the map's polygons, simplified to 0.3 m. Optional building imagery can move rectangular
+  edges by at most 1.5 m when all four edges have coherent photo support. Other outlines retain their source geometry.
+  Reviewed outline observations can replace a footprint within 15 m of its source. Every change retains its provenance.
+- **Roof survey** fits planes to non-ground lidar returns inside each footprint. Ground and roof elevations come
+  from the same point cloud, so their relative height does not assume that a separately supplied DEM has the same datum.
+  One fifth of metre cells are held out. A fit requires at least 80% of sampled footprint area within 2 m of a supported
+  return, at least 85% of validation returns within 0.35 m, and a validation 90th percentile error at most 0.6 m.
+  Unsupported fits retain their prior geometry and a rejection reason. Accepted planes generate flat, pitched, or
+  stepped roof surfaces, wall tops, and collision. Roof-type names are inferred from plane slopes and levels.
+  Shared boundary vertices join fitted levels within 0.44 m (twice the plane-fit tolerance); larger steps remain.
+  Multi-level domains need a 3 by 3 m interior patch. Narrow fragments take the nearest surviving domain;
+  roofs without a coherent patch retain their priors. This regularization and its 1 m grid are recorded per fit.
+  Validation samples the resulting triangles, including these joins, rather than the separate plane equations.
+  Roof-to-ground eave and ridge heights, held-out errors, supported area, and split-to-split roof-type agreement are
+  written per building to `building_accuracy.json`. Type agreement is a consistency check, not independent survey truth.
+- **Fallback height**, in order of trust: the median lidar height above ground over the footprint pulled in by 1 m (when at
   least 3 cells say 1.5 m or more); the footprint's own `height_m` tag; its `num_floors` tag times 3 m; the median of
   the heights the lidar measured on the tile's other buildings. A building newer than the lidar survey is read as
   flat ground by it, so the tags speak. Every record says which it used (`height_from`), and `build.json` counts them.
-  On the real tile 200 of 207 buildings took the lidar's height, 5 a tag, 2 the tile's median.
 - **Roof colour** is the median photo colour over the footprint, turned into albedo by the paved class's curve (the
   photo is calibrated per class against the reflectance raster; a roof reads like the unvegetated class, a prior).
-- **Priors, with no source:** roofs are flat (no source gives roof shape); every wall has one albedo of 0.25 (no
-  facade colour); roughness 0.85; 3 m a floor; the 0.3 m simplification, the 4 m2 minimum area, the 1.5 m lidar
+  Building imagery replaces this sample when at least 60% of the roof interior has usable pixels. RGB alone does not establish roofing material.
+- **Roof forms** on large light roofs come from compact contrasting regions in the photo. Their locations and
+  plan dimensions are image inferences; bounds can include cast shadows and the object type is unconfirmed.
+  Edge-connected shadows and long thin seams are excluded. Sparse clusters are covered by solid photo rectangles at least two cells across; one-cell connections do not fill the space between units. Service-box height is a 0.9 m prior. Fixture bodies are inset up to 1.25 m per side from those uncertain bounds, capped at 40% of each dimension while retaining a 0.4 m minimum body width; their curbs stay inside the bounds to leave visible gaps between neighbouring volumes. Building components retain normal mesh shadows and omit the screen-space contact pass, which self-occludes thin seating rows. These forms do
+  not change the measured building height or median roof albedo. Measured roofs omit this generic equipment kit.
+  Explicit photo observations can place unit bodies and skylight candidates with separate plan and height provenance.
+  Their bodies retain the observed plan dimensions, and follow the local measured roof level. A photo does not measure
+  their height. Coherent raised lidar returns on at least three flat-roof edges can supply an inferred parapet height.
+- **Architectural detail:** each record's `architecture` describes its facade and roof kit. Source tags choose
+  residential, institutional, commercial, utility or grandstand use. Untagged footprints use area, width and
+  measured height as a prior. Suitable rectangular residential roofs get a ridge; irregular footprints and
+  courtyards keep their triangulated flat roof. Gabled priors extend equally above and below the lidar median.
+  An accepted roof survey replaces those profiles. Facades remain priors unless a reviewed facade observation exists.
+  Openings must fit below the lowest wall top across their full width; short walls use smaller prior windows.
+  Horizontal trim, parapets and coping require a supported level wall span.
+- **Priors, with no source:** facade colour, brick or siding, window bays, doors, trim, parapets and HVAC are
+  plausible modular details, not surveyed elevations. Roof pitch is 0.38 rise/run, capped at 2.4 m rise. Roof
+  roughness is 0.85. Grandstand rows use the tagged footprint and measured height; paired stands face each other.
+  Bench fittings (including 6 cm support posts) and the larger stand's press box are priors. Reviewed seating outlines,
+  row counts and aisle locations can replace the stand plan. A fitted seating slope replaces its rise, and observed
+  stands omit the generic press box. Each record carries provenance, and
+  `buildings.priors` lists these limitations. A grandstand replaces a streetscape bleacher only when it renders
+  the same reviewed row count and at least 25% of the seating plan overlaps. `claimed_bleachers` retains the
+  bleacher measurements, evidence, owner ID and overlap. Other bleachers remain in the streetscape inventory.
+  The 3 m floor, 0.3 m simplification, 4 m2 minimum area, 1.5 m lidar
   threshold, the 3-cell minimum and the 1 m edge are set by hand. All are in `build.json` under `buildings.settings` and `buildings.priors`.
 - **Roofs are not trees.** A canopy map counts a roof as canopy, and a tree is placed at its crown's top, so a crown
   whose top lies in a footprint (edge cells included) would stand in a building. It is dropped (142 on the real tile,
@@ -532,8 +579,11 @@ a height, a roof albedo, and where each came from.
   hid 2108 more cells that were still read as ground), and the ground class under a footprint is that of the nearest
   ground not under one. Nothing double-draws ground and roof.
 
-Limits: the lidar is from 2017. A demolished building is still in the lidar's height where the footprint source is
-older, and a new one has only its tags. Eaves, chimneys, gables and storeys' colour are not modelled.
+Limits: dated lidar and newer imagery can describe different buildings. Missing roof support is recorded as a change
+review candidate, because sparse sampling and occlusion can produce the same result. Those flags are not confirmed
+construction dates. Absolute alignment between the lidar and the site's terrain datum remains unverified. Unreal's
+build receipt records any additional terrain-clearance lift for every building. Facades without resolved street-photo
+observations, unresolved roofs, fittings, chimneys, and interiors remain priors or unmodelled details.
 
 ## Unreal side
 
@@ -569,13 +619,17 @@ grass from paving without storing site annotations in this repository.
   fails if one is missing or its top is more than 5 cm under its measured height. The tree actor carries the tag
   `EnvGenStanding`; the tours look past anything with it when they ask where the ground is, so a camera's height
   is above the ground and not above a crown.
-- **Buildings in the level.** Each footprint is a block: walls from 30 cm under the ground at every corner up to
-  one roof height over the ground at the footprint's anchor point (never under the ground at a corner), a flat roof, and
-  the roof triangles from the pipeline. The blocks are merged into one mesh per 126 m square, so a square is one draw
-  and one collision body (the mesh's own triangles are its collision). The colour is carried in two UV channels, so
-  there is one material and no texture: roofs take their measured albedo and walls 0.25. The receipt counts the
-  buildings placed and traces down onto 25 of them; the build fails if one is missing or its roof is more than 5 cm
-  off. The actors carry `EnvGenStanding` and the building stencil, and the ground check looks past them.
+- **Buildings in the level.** Walls extend from 30 cm under the ground to the roof profile. The architecture
+  module adds framed glazing, entrances, roof trim, parapets, rooftop equipment and stepped grandstand seating.
+  Roof colours retain the photo's measured albedo. One opaque material uses metric UVs for brick courses, siding,
+  shingles and membrane seams, with separate roughness for glass and metal. Geometry is joined per 126 m square,
+  built as Nanite. Hidden collision meshes contain walls and roof profiles, including stadium treads and risers;
+  cosmetic frames, trim and equipment do not enlarge the collision mesh or obstruct roof checks. Metric UVs use
+  full precision, and colour channels are separate from the generated lightmap channel. Detail contrast fades
+  with pixel size to preserve distant roof albedo. The receipt counts valid Nanite meshes and traces every
+  building; a missing building, invalid Nanite data or roof error over 5 cm fails the build.
+  Older inventories without `architecture` retain their plain walls and flat roofs. Actors carry
+  `EnvGenStanding` and the building stencil, so ground checks look past them.
 - **EnvGen** has the walking pawn, the game mode and the tour actor.
 
 `unreal/Host` is a minimal project that hosts the plugin.
@@ -642,3 +696,16 @@ Before moving to a new engine version, these show whether it can host the work:
 
 Roof shapes, a mesh for each species, tree wind, weather and a moving sun, the manual edit layer that regeneration leaves alone, and
 the simulator exports.
+
+Reviewed `building_reference` observations may include up to eight `roof_breaklines_m`
+segments, each containing two `[east_m, north_m]` endpoints relative to the tile centre.
+The source is required; `roof_boundary_uncertainty_m` records digitization uncertainty.
+Segments extend across the footprint to partition roof masses without changing the
+footprint or ground mask. Heights still come from LiDAR planes. For these partitions,
+3 m training neighbourhoods identify upward planar patches; the validation mask uses
+training returns and withheld XY positions only, never withheld elevations. Reports
+retain raw and selected return counts and both raw and selected validation errors.
+At most 2% of the footprint may inherit an adjacent plane where a narrow partition
+has insufficient returns; this inferred area is reported. Existing area coverage and
+withheld mesh agreement thresholds still apply. Photograph boundaries and LiDAR
+heights can have different acquisition dates and registration errors.
