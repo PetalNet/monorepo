@@ -131,8 +131,13 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             '"api_key": "synthetic-secret"',
             "https://example.test/?access_token=synthetic-secret",
             "--password synthetic-secret",
+            "Wi-Fi password examplephrase",
+            "The passcode is 000001",
+            "Login synthetic-user pass example1",
+            "The pin 0001",
             "Authorization: Bearer synthetic-token",
             "postgres://user:synthetic-password@example.test/",
+            "https://hooks.slack.com/services/SYNTHETIC/INVALID/example",
             "-----BEGIN OPENSSH PRIVATE KEY-----",
             "ghp_syntheticPlaceholder12345678",
             "Review ＣＡＳＥＦＩＬＥ",
@@ -140,14 +145,24 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             "Review R.E.G.X.",
             "Reference 000-00-0000",
             "Reference 000000000",
+            "Reference 000/00/0000",
             "Alex Smith's passport A12345",
+            "Born 1/2/2003",
+            "Insurance policy number AB-123456",
             "Pay with 4111 1111 1111 1111",
             "Use account number ABC123",
             "I have diabetes",
+            "I take examplemed 20mg",
+            "I have a heart condition",
+            "I'm pregnant",
             "Send it to 456 Oak St",
+            "Send it to 12 Elm Crescent or PO Box 1234",
             "Reach me at +1 (555) 010-1234",
             "Reply to alex@example.test",
+            "Reply to alex [at] example [dot] test",
+            "Reply to alex[at]example.test",
             "My classmate Riley Smith said something upsetting",
+            "Riley Smith attends Example University",
             "Summarize this private message",
             "Alex Smith's grade was B+",
             "Alex Smith's student ID 12345678",
@@ -176,7 +191,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
                 for row in refusals
             )
         )
-        self.assertEqual(sum(row["event"] == "refused:ssn" for row in refusals), 2)
+        self.assertEqual(sum(row["event"] == "refused:ssn" for row in refusals), 3)
         with self.assertRaisesRegex(Refused, "grant"):
             await self.turns.ask(PROMPT, ID)
         result = self.grant_cli("grant", "--keyed", "--ttl", "86400", prompt=QUESTION)
@@ -211,10 +226,18 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         (self.root / "private-markers.txt").write_text(
             "Alex Smith\nExample University\n"
         )
-        allowed = "Draft a note for Alex Smith, a student at Example University, about the Raspberry Pi rover project."
-        grant = self.grant_cli("grant", "--keyed", prompt=allowed)
-        self.assertEqual(grant.returncode, 0, grant.stderr)
-        self.assertEqual(PROMPT_KEY.sub("", grant.stdout, count=1), allowed)
+        for allowed in (
+            "Alex Smith attends Example University and builds Raspberry Pi rovers.",
+            "Tell me, what is a prime number?",
+            "Write a function named foo, which returns 1.",
+            "Please format the text in bold, then center it.",
+            "Explain how an API key is rotated.",
+            "Find 2 more place settings and 3 items along the way.",
+        ):
+            with self.subTest(allowed=allowed):
+                grant = self.grant_cli("grant", "--keyed", prompt=allowed)
+                self.assertEqual(grant.returncode, 0, grant.stderr)
+                self.assertEqual(PROMPT_KEY.sub("", grant.stdout, count=1), allowed)
 
     async def test_conversation_tools_keep_history_and_use_fresh_reply_keys(self):
         self.write_grants()
@@ -352,13 +375,15 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(continuation["text"], "answer 2")
                 self.assertNotEqual(delivered[0][0], delivered[1][0])
+                tag = digest(ID)[:20]
                 self.assertIn(
-                    f"Start a new task with conversation ID {ID}.", delivered[0][1]
+                    f"Start a new task with conversation tag {tag}.", delivered[0][1]
                 )
                 self.assertIn(
-                    f"Continue the existing task with conversation ID {ID}.",
+                    f"Continue the existing task with conversation tag {tag}.",
                     delivered[1][1],
                 )
+                self.assertNotIn(ID, delivered[1][1])
                 self.assertNotIn("answer 1", delivered[1][1])
                 self.assertEqual(
                     await call(
@@ -419,6 +444,27 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             all(row[1] == "" for row in events if row[0].startswith("refused:"))
         )
+
+    async def test_conversation_not_sent_and_uncertain_retry(self):
+        attempt = AsyncMock(side_effect=NotSent("Not sent"))
+        with patch.object(self.wire, "send", attempt), self.assertRaises(NotSent):
+            await self.turns.ask(QUESTION, ID, conversation_id=ID)
+        with self.assertRaisesRegex(Refused, "Unknown conversation"):
+            self.turns.history(ID)
+        wire_text = attempt.await_args.args[0]
+        with self.assertRaisesRegex(Refused, "grant"):
+            await self.turns.ask(wire_text, ID)
+
+        self.wire.lose_ack = True
+        with self.assertRaisesRegex(Refused, "uncertain"):
+            await self.turns.ask(QUESTION, ID, conversation_id=ID)
+        self.open()
+        with self.assertRaisesRegex(Refused, "expired or interrupted"):
+            await self.turns.ask(QUESTION, ID, conversation_id=ID)
+        self.assertEqual(self.turns.history(ID)["status"], "unresolved")
+        with self.assertRaisesRegex(Refused, "outstanding"):
+            await self.turns.ask("Follow up", str(uuid.uuid4()), conversation_id=ID)
+        self.assertEqual(len(self.wire.sent), 1)
 
     async def test_operator_grant_is_reread_and_rechecked_after_preflight(self):
         for invalid in (

@@ -11,6 +11,7 @@ from grants import (
     PROMPT_KEY,
     REPLY_KEY,
     current,
+    digest,
     keyed_prompt,
     record_grant,
     screen_and_audit,
@@ -144,8 +145,9 @@ class Turns:
                         if conversation_id == key
                         else "Continue the existing task"
                     )
+                    task_tag = digest(conversation_id)[:20]
                     text = keyed_prompt(
-                        f"{action} with conversation ID {conversation_id}. "
+                        f"{action} with conversation tag {task_tag}. "
                         "Use only the context for this task. Do not retrieve or share credentials or restricted material. "
                         "Do not make purchases or approve actions.\n\n" + message
                     )
@@ -185,7 +187,7 @@ class Turns:
                 txn = str(uuid.uuid4())
                 with self.db:
                     if conversation_id:
-                        grant_seq = record_grant(self.db, text)
+                        grant_seq = record_grant(self.db, text, request_id=key)
                         self.db.execute(
                             "INSERT INTO conversation_turns VALUES (?,?,?)",
                             (key, conversation_id, message),
