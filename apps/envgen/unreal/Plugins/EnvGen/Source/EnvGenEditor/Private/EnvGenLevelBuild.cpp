@@ -68,9 +68,11 @@
 #include "StaticMeshCompiler.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "MeshDescription.h"
+#include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "RHIGlobals.h"
 #include "Misc/PackageName.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Modules/ModuleManager.h"
@@ -300,6 +302,12 @@ namespace
 		if (!FFileHelper::LoadFileToString(Text, *Path) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root)
 		{
 			Error = FString::Printf(TEXT("cannot read %s as JSON"), *Path);
+			return false;
+		}
+		if (!FParse::Param(FCommandLine::Get(), TEXT("EnvGenInternalBuild")) &&
+			(!Root->HasTypedField<EJson::Boolean>(TEXT("internal_only")) || Root->GetBoolField(TEXT("internal_only"))))
+		{
+			Error = TEXT("internal or unclassified manifest: rebuild from permitted sources, or pass -EnvGenInternalBuild for private work");
 			return false;
 		}
 		const TSharedPtr<FJsonObject>* Landscape = nullptr;
@@ -3452,6 +3460,12 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		!FPackageName::TryConvertLongPackageNameToFilename(State->MapPath, MapFile, FPackageName::GetMapPackageExtension()))
 	{
 		UE_LOG(LogEnvGen, Error, TEXT("cannot turn %s or %s into a file path"), GeneratedPath, *State->MapPath);
+		return false;
+	}
+	const FString ReceiptPath = FPaths::ProjectSavedDir() / TEXT("EnvGen/build_receipt.json");
+	if (!IFileManager::Get().Delete(*ReceiptPath, false))
+	{
+		UE_LOG(LogEnvGen, Error, TEXT("cannot invalidate the previous build receipt"));
 		return false;
 	}
 	IFileManager::Get().DeleteDirectory(*GeneratedDirectory, false, true);
