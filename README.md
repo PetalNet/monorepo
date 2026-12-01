@@ -594,7 +594,10 @@ grass from paving without storing site annotations in this repository. Where no 
 `envgen roads` writes one from OpenStreetMap: widths come from `width` tags, else lanes, service type or class
 defaults, and every width not from a tag is labelled inferred. Parking aisles are left out and service roads are cut
 out of `amenity=parking` areas, so lots keep their imagery. Asphalt and concrete take a per-vertex tint from the
-photo, relative to the material's median, so patching and wear show while the finish albedo stays the average.
+photo, relative to the material's median, so patching and wear show while the finish albedo stays the average. Parked
+vehicles are taken out of the photo over paving before the macro colour, the detail ratio and that tint read it
+(`imagery_clean.tif`): blobs well off the local pavement tone, car-sized and wider than paint, filled from the clean
+pavement around them.
 
 `unreal/Plugins/EnvGen` is one plugin with two modules.
 
