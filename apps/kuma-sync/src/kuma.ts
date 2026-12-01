@@ -11,6 +11,11 @@ export interface DockerHost {
 	dockerType: string;
 }
 
+export interface Notification {
+	id: number;
+	name: string;
+}
+
 interface Ack {
 	ok: boolean;
 	msg?: string;
@@ -18,11 +23,12 @@ interface Ack {
 	id?: number;
 }
 
-const NEEDED = ["autoLogin", "monitorList", "dockerHostList"];
+const NEEDED = ["autoLogin", "monitorList", "dockerHostList", "notificationList"];
 
 export class Kuma {
 	monitors: Record<string, KumaMonitor & Record<string, unknown>> = {};
 	dockerHosts: DockerHost[] = [];
+	notifications: Notification[] = [];
 	readonly #ws: WebSocket;
 	#next = 0;
 	readonly #acks = new Map<
@@ -95,6 +101,10 @@ export class Kuma {
 
 					if (event === "monitorList") {
 						kuma.monitors = payload as Kuma["monitors"];
+					}
+
+					if (event === "notificationList") {
+						kuma.notifications = payload as Notification[];
 					}
 
 					if (event === "dockerHostList") {

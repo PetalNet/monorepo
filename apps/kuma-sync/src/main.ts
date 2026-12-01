@@ -43,6 +43,7 @@ const force = args.includes("--force");
 const host =
 	(args.includes("--host") ? args[args.indexOf("--host") + 1] : undefined) ?? "docker@10.10.10.14";
 const local = host === "local";
+const FEED = "Lab feed";
 
 // Runs a shell command on the docker host: over ssh, or in a local shell with `--host local`.
 function run(command: string, input?: string) {
@@ -169,6 +170,14 @@ try {
 			: ["no heartbeat jobs.json on the docker host; heartbeat monitors left as they are"]),
 	);
 
+	const feed = kuma.notifications.find((n) => n.name === FEED)?.id;
+
+	report.push(
+		feed === undefined
+			? `no "${FEED}" notification yet: --apply creates it and attaches it to every monitor`
+			: `"${FEED}" notification #${String(feed)} goes on new monitors`,
+	);
+
 	console.log(report.join("\n"));
 
 	const managed = monitors.filter((m) => managedHost(m)).length;
@@ -202,13 +211,16 @@ try {
 		}
 
 		const k = kuma;
+		const feedID = feed ?? (await addFeed(k));
+		const alerts = { notificationIDList: { [String(feedID)]: true } };
 		const token = () => randomBytes(24).toString("base64url");
-		const creates = p.create.map((d) => created(d, dockerHost, token()));
+		const creates = p.create.map((d) => ({ ...created(d, dockerHost, token()), ...alerts }));
 		const edits = p.update.map((u) => ({
 			...edited(k.monitors[u.id] ?? {}, u.desired, dockerHost, token()),
 			id: u.id,
 		}));
-		const beatCreates = h?.create.map((j) => createdHeartbeat(j, token())) ?? [];
+		const beatCreates =
+			h?.create.map((j) => ({ ...createdHeartbeat(j, token()), ...alerts })) ?? [];
 		const beatEdits =
 			h?.update.map((u) => ({
 				...editedHeartbeat(k.monitors[u.id] ?? {}, u.job, token()),
@@ -264,6 +276,47 @@ try {
 } finally {
 	kuma?.close();
 	tunnel?.kill();
+}
+
+// The one bot feed (PetalNet/petalnet-infra#145 step 7): a webhook to shawn-relay on the docker host, which posts
+// each down and up through shawn-send with a link to the monitor; its token is the feed token, which opens only the
+// relay's /grafana and /kuma. Created once, attached to every monitor that
+// exists then (Kuma's applyExisting, hand-made ones included) and to every monitor kuma-sync creates after. The
+// relay's token is read on the docker host and kept out of what this run prints.
+async function addFeed(k: Kuma) {
+	const read = run("cat ~/.claude/shared/shawn-feed-token");
+	const relayToken = read.stdout.trim();
+
+	if (read.status !== 0 || relayToken === "") {
+		throw new Error("reading shawn-relay's feed token on the docker host failed");
+	}
+
+	const added = await k
+		.call(
+			"addNotification",
+			{
+				name: FEED,
+				type: "webhook",
+				isDefault: false,
+				applyExisting: true,
+				active: true,
+				webhookURL: `http://${config.self}:9911/kuma`,
+				webhookContentType: "json",
+				webhookAdditionalHeaders: JSON.stringify({ Authorization: `Bearer ${relayToken}` }),
+			},
+			null,
+		)
+		.catch((error: unknown) => {
+			throw new Error(String(error).replaceAll(relayToken, "***"));
+		});
+
+	if (added.id === undefined) {
+		throw new Error(`Kuma created "${FEED}" without returning its id`);
+	}
+
+	console.log(`created "${FEED}" notification #${String(added.id)} on every monitor`);
+
+	return added.id;
 }
 
 // kuma-probe's list and the heartbeat wrapper's tokens hold push tokens, so each is written 0600 on the docker
