@@ -5,17 +5,19 @@ import path from "node:path";
 import { bucket, words, type Page, type Graph } from "./words.ts";
 
 const out = process.argv[2];
+const content = process.argv[3];
 const neato = process.env["NEATO"];
 
 if (!neato) {
 	throw new Error("NEATO must name the Graphviz layout executable");
 }
 
-if (!out) {
-	throw new Error("usage: build.ts OUTPUT_STATIC_DIR");
+if (!out || !content) {
+	throw new Error("usage: build.ts OUTPUT_STATIC_DIR CONTENT_DIR");
 }
 
 interface Note {
+	filePath: string;
 	title: string;
 	content: string;
 	tags: string[];
@@ -99,4 +101,13 @@ for (const line of plain.split("\n")) {
 	}
 }
 
-write("graph", { points, edges });
+// Quartz also assigns filePath to synthetic folder pages. Only count real authored inputs.
+const unlinked = entries.flatMap(([, page], id) =>
+	neighbors[id]?.size === 0 &&
+	/^(?:memory\/|(?:agent|personal|shared)\/(?:claims|topics)\/).+\.md$/.test(page.filePath) &&
+	fs.existsSync(path.join(content, page.filePath))
+		? [id]
+		: [],
+);
+
+write("graph", { points, edges, unlinked });

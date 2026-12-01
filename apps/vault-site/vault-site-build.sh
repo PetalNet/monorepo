@@ -48,4 +48,4 @@ node quartz/bootstrap-cli.mjs build \
 cp "$SANITIZE" "$work/quartz/sanitize.ts"
 node "$work/quartz/sanitize.ts" "$out"
 node_modules/.bin/esbuild "$WORKSPACE/workspace.ts" --bundle --format=esm --minify --outfile="$out/static/workspace.mjs"
-node "$WORKSPACE/build.ts" "$out/static"
+node "$WORKSPACE/build.ts" "$out/static" "$work/content"
