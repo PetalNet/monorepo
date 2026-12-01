@@ -8,6 +8,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
+import {
+	createdHeartbeat,
+	editedHeartbeat,
+	heartbeatJob,
+	heartbeatTokens,
+	parseJobs,
+	planHeartbeats,
+} from "./heartbeats.ts";
 import { Kuma } from "./kuma.ts";
 import {
 	afterApply,
@@ -33,12 +41,14 @@ const force = args.includes("--force");
 const host =
 	(args.includes("--host") ? args[args.indexOf("--host") + 1] : undefined) ?? "docker@10.10.10.14";
 
-// Prints the five JSON lines parseSnapshot reads. Any failed read fails the whole run (set -e), so an Authentik
+// Prints the heartbeat job list (or null without one), then the five JSON lines parseSnapshot reads. Any failed read fails the whole run (set -e), so an Authentik
 // outage can't look like "no apps". The token stays in shell variables and reaches curl on a file descriptor,
 // never in an argument list.
 const remote = String.raw`set -euo pipefail
 T=$(~/.local/bin/vault get authentik-token)
 auth() { printf 'header = "Authorization: Bearer %s"\n' "$T"; }
+jobs=~/.config/kuma-heartbeat/jobs.json
+if [ -e "$jobs" ]; then jq -c . "$jobs"; else echo null; fi
 apps='[]'; page=1
 while [ "$page" != 0 ]; do
   body=$(curl -sf -K <(auth) "http://127.0.0.1:9010/api/v3/core/applications/?page_size=100&page=$page&superuser_full_list=true")
@@ -71,7 +81,9 @@ if (out.status !== 0) {
 	throw new Error(`reading the docker host failed (ssh exit ${String(out.status)})`);
 }
 
-const snapshot = parseSnapshot(out.stdout);
+const split = out.stdout.indexOf("\n");
+const jobs = parseJobs(out.stdout.slice(0, split));
+const snapshot = parseSnapshot(out.stdout.slice(split + 1));
 
 if (snapshot.apps.length === 0) {
 	throw new Error("Authentik returned no applications; refusing to plan");
@@ -136,6 +148,23 @@ try {
 		...p.overlaps.map((o) => `  = #${String(o.id)} ${o.name} <${o.host}>`),
 	];
 
+	const h = jobs ? { jobs: jobs.length, ...planHeartbeats(jobs, monitors) } : null;
+
+	report.push(
+		...(h
+			? [
+					`${String(h.jobs)} heartbeat jobs: ${String(h.create.length)} new, ${String(h.update.length)} changed, ${String(h.resume.length)} to resume, ${String(h.pause.length)} to pause`,
+					...h.create.map((j) => `  + ${j.name} <${j.job}> every ${String(j.interval)}s`),
+					...h.update.map(
+						(u) =>
+							`  ~ #${String(u.id)} ${u.job.name} <${u.job.job}> every ${String(u.job.interval)}s`,
+					),
+					...h.resume.map((id) => `  > #${String(id)} resumed`),
+					...h.pause.map((x) => `  - #${String(x.id)} <${x.job}> (no longer in jobs.json)`),
+				]
+			: ["no heartbeat jobs.json on the docker host; heartbeat monitors left as they are"]),
+	);
+
 	console.log(report.join("\n"));
 
 	const managed = monitors.filter((m) => managedHost(m)).length;
@@ -146,9 +175,17 @@ try {
 		);
 	}
 
+	const beats = monitors.filter((m) => heartbeatJob(m)).length;
+
+	if (h && h.pause.length > 0 && h.pause.length * 2 >= beats && !force) {
+		throw new Error(
+			`would pause ${String(h.pause.length)} of ${String(beats)} heartbeat monitors; pass --force if that is right`,
+		);
+	}
+
 	if (apply) {
 		let dockerHost =
-			kuma.dockerHosts.find((h) => h.dockerDaemon === "/var/run/docker.sock")?.id ?? null;
+			kuma.dockerHosts.find((dh) => dh.dockerDaemon === "/var/run/docker.sock")?.id ?? null;
 
 		if (dockerHost === null && p.desired.some((d) => d.target.type === "docker")) {
 			const added = await kuma.call(
@@ -167,8 +204,14 @@ try {
 			...edited(k.monitors[u.id] ?? {}, u.desired, dockerHost, token()),
 			id: u.id,
 		}));
+		const beatCreates = h?.create.map((j) => createdHeartbeat(j, token())) ?? [];
+		const beatEdits =
+			h?.update.map((u) => ({
+				...editedHeartbeat(k.monitors[u.id] ?? {}, u.job, token()),
+				id: u.id,
+			})) ?? [];
 		// Kuma's error text can quote the saved row; keep push tokens out of what this run prints.
-		const tokens = [...creates, ...edits].flatMap((m) =>
+		const tokens = [...creates, ...edits, ...beatCreates, ...beatEdits].flatMap((m) =>
 			"pushToken" in m && typeof m.pushToken === "string" ? [m.pushToken] : [],
 		);
 		const redacted = (call: Promise<unknown>) =>
@@ -183,21 +226,32 @@ try {
 			...edits.map((monitor) => () => redacted(k.call("editMonitor", monitor))),
 			...p.resume.map((id) => () => k.call("resumeMonitor", id)),
 			...p.pause.map((x) => () => k.call("pauseMonitor", x.id)),
+			...beatCreates.map((monitor) => () => redacted(k.call("add", monitor))),
+			...beatEdits.map((monitor) => () => redacted(k.call("editMonitor", monitor))),
+			...(h?.resume ?? []).map((id) => () => k.call("resumeMonitor", id)),
+			...(h?.pause ?? []).map((x) => () => k.call("pauseMonitor", x.id)),
 		];
 
 		await steps.reduce<Promise<unknown>>((done, step) => done.then(step), Promise.resolve());
 
-		writeProbeTargets(
-			probeTargets(
-				afterApply(
-					monitors,
-					creates,
-					edits,
-					p.resume,
-					p.pause.map((x) => x.id),
-				),
-			),
+		const after = afterApply(
+			monitors,
+			[...creates, ...beatCreates],
+			[...edits, ...beatEdits],
+			[...p.resume, ...(h?.resume ?? [])],
+			[...p.pause, ...(h?.pause ?? [])].map((x) => x.id),
 		);
+		const targets = probeTargets(after);
+
+		writeSecret("~/.config/kuma-probe", "targets.json", targets);
+		console.log(`kuma-probe targets: ${String(targets.length)}`);
+
+		if (h) {
+			const beatTokens = heartbeatTokens(after);
+
+			writeSecret("~/.config/kuma-heartbeat", "tokens.json", beatTokens);
+			console.log(`heartbeat tokens: ${String(Object.keys(beatTokens).length)}`);
+		}
 
 		console.log("applied");
 	} else {
@@ -208,10 +262,9 @@ try {
 	tunnel.kill();
 }
 
-// kuma-probe on the docker host reads this list every minute. It holds push tokens, so it is written 0600 and
-// travels on stdin, never in an argument.
-function writeProbeTargets(targets: ReturnType<typeof probeTargets>) {
-	const dir = "~/.config/kuma-probe";
+// kuma-probe's list and the heartbeat wrapper's tokens hold push tokens, so each is written 0600 on the docker
+// host and travels on stdin, never in an argument.
+function writeSecret(dir: string, file: string, data: unknown) {
 	const written = spawnSync(
 		"ssh",
 		[
@@ -221,14 +274,12 @@ function writeProbeTargets(targets: ReturnType<typeof probeTargets>) {
 			"ConnectTimeout=10",
 			"--",
 			host,
-			`umask 077 && mkdir -p ${dir} && cat > ${dir}/targets.json.new && mv -f ${dir}/targets.json.new ${dir}/targets.json`,
+			`umask 077 && mkdir -p ${dir} && cat > ${dir}/${file}.new && mv -f ${dir}/${file}.new ${dir}/${file}`,
 		],
-		{ input: `${JSON.stringify(targets, null, 1)}\n`, encoding: "utf8" },
+		{ input: `${JSON.stringify(data, null, 1)}\n`, encoding: "utf8" },
 	);
 
 	if (written.status !== 0) {
-		throw new Error(`writing kuma-probe's targets failed (ssh exit ${String(written.status)})`);
+		throw new Error(`writing ${dir}/${file} failed (ssh exit ${String(written.status)})`);
 	}
-
-	console.log(`kuma-probe targets: ${String(targets.length)}`);
 }
