@@ -20,4 +20,6 @@ exclude_path = [
 	"apps/label-studio/src/app.html",
 	# Design reference page: root-relative /fonts/ links resolve against the deployed site.
 	"apps/design-system/site/index.html",
+	# Vault site landing page: its folder links resolve against the notes the build links in beside it.
+	"apps/vault-site/index.md",
 ]

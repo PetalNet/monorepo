@@ -1,0 +1,18 @@
+# vault-site
+
+Renders the vault's notes repo (its tier directories plus the janet-memory checkout at `memory/`) as a private
+[Quartz](https://quartz.jzhao.xyz) site (#1035). The site is served only behind SSO; the built pages are never committed.
+
+```sh
+nix build .#vault-site-build
+VAULT_SITE_BASE_URL=host.example vault-site-build NOTES OUT
+```
+
+- `quartz.config.yaml` extends Quartz's defaults. Pages make no third-party requests (no Google Fonts, CDN math or
+  analytics), git dates are off (frontmatter carries them), and alias redirects are off (source titles are too long for
+  file names).
+- `index.md` is the landing page; the build links the notes' top-level directories next to it, so nothing is written
+  into the notes.
+- `src/sanitize.ts` removes scripts, frames, embeds and event handlers from the rendered note bodies, because captured
+  sources keep other sites' raw HTML.
+- Quartz and its plugins are the pinned `quartz` package (`nix/janet-packages.nix`); builds fetch nothing.

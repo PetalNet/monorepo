@@ -274,6 +274,42 @@ rec {
     commands.tasks-agents-snapshot = "apps/tasks/scripts/publish-agents-snapshot.mjs";
   };
 
+  # Quartz (https://quartz.jzhao.xyz) with its npm dependencies, for vault-site. Plugins come from its package.json,
+  # so builds never fetch at run time.
+  quartz = pkgs.buildNpmPackage {
+    pname = "quartz";
+    version = "5.4.1";
+    src = pkgs.fetchFromGitHub {
+      owner = "jackyzha0";
+      repo = "quartz";
+      rev = "v5.4.1";
+      hash = "sha256-7Zs5paEYvqsXLyZNjoYSIgVwLXqnCa4IMoWDwjtjBNU=";
+    };
+    npmDepsHash = "sha256-z+ILxEH30xlJRgg9VU69J5HLFdO2KSRU5OUb09lyGFw=";
+    nodejs = pkgs.nodejs_22;
+    npmFlags = [ "--ignore-scripts" ];
+    dontNpmBuild = true;
+    installPhase = ''
+      runHook preInstall
+      rm -rf docs content .github
+      cp -R . "$out"
+      runHook postInstall
+    '';
+  };
+
+  # vault-site-build NOTES OUT renders the vault's notes as the private vault site (monorepo #1026).
+  vault-site-build = pkgs.writeShellApplication {
+    name = "vault-site-build";
+    runtimeInputs = [ pkgs.nodejs_22 pkgs.coreutils ];
+    runtimeEnv = {
+      QUARTZ = quartz;
+      CONFIG = ../apps/vault-site/quartz.config.yaml;
+      INDEX = ../apps/vault-site/index.md;
+      SANITIZE = ../apps/vault-site/src/sanitize.ts;
+    };
+    text = builtins.readFile ../apps/vault-site/vault-site-build.sh;
+  };
+
   vuln-watch = pkgs.runCommand "vuln-watch" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
     mkdir -p "$out/lib"
     cp ${watcher}/{watcher,inventory,droplet,feeds,shawn_poster,ssh_poster}.py "$out/lib/"
