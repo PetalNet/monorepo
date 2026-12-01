@@ -43,10 +43,13 @@ export async function readLocalLlm(config: SourceConfig, deps: SourceDeps): Prom
 			}
 		}
 
-		const [slots, props] = await Promise.all([
-			json("/slots", headers).catch(() => undefined),
-			json("/props", headers).catch(() => undefined),
-		]);
+		const props = await json("/props", headers).catch(() => undefined);
+		const sleeping = isRecord(props) && props["is_sleeping"] === true;
+		// llama.cpp serves /props from cache while asleep; /slots would reload the model.
+		const slots =
+			isRecord(props) && !sleeping
+				? await json("/slots", headers).catch(() => undefined)
+				: undefined;
 		const busy = Array.isArray(slots)
 			? slots.filter((slot) => isRecord(slot) && slot["is_processing"] === true).length
 			: undefined;
@@ -56,8 +59,9 @@ export async function readLocalLlm(config: SourceConfig, deps: SourceDeps): Prom
 			?.split(/[\\/]/u)
 			.at(-1)
 			?.replace(/\.gguf$/u, "");
-		const load =
-			busy === undefined || total === undefined
+		const load = sleeping
+			? "idle (model unloaded)"
+			: busy === undefined || total === undefined
 				? "load unknown"
 				: `${String(busy)}/${String(total)} slots busy`;
 

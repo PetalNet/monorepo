@@ -528,6 +528,12 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 		});
 
 		expect(asked.every((url) => !url.includes("/v1/"))).toBe(true);
+		asked.length = 0;
+		routes["/props"] = { model_path: "C:\\llm\\models\\Qwen-A3B.gguf", is_sleeping: true };
+		expect((await readLocalLlm(config, deps)).summary).toBe(
+			"up · Qwen-A3B · idle (model unloaded)",
+		);
+		expect(asked.map((url) => new URL(url).pathname)).toEqual(["/health", "/props"]);
 		expect(await readLocalLlm({ ...config, localLlmKeyFile: "/empty" }, deps)).toMatchObject({
 			status: "error",
 			summary: "up · API key file unreadable or empty",
