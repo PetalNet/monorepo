@@ -1,0 +1,100 @@
+"""The grass the engine grows on the grass class: what is sourced, what is a prior, and the rules that tie them.
+
+Nothing here is drawn by this module. It writes the numbers into the manifest (`turf`) and the level build reads them,
+so no blade size, count or distance lives in the engine code. Each variety says where its numbers come from.
+
+Three varieties share one rule: a variety is so much leaf over each square metre of ground (its leaf area index), so
+a wider blade is fewer blades. The nearest is the sward itself, blade by blade. The next carries the same texture out
+to where a blade is far under a pixel, with blades as wide as a pixel is where the nearest ends. A third,
+taller and sparse, stands in for what the mower left.
+"""
+
+from __future__ import annotations
+
+import math
+
+# Cool-season lawn turf is mown at 3 to 4 inches in summer: a land-grant university extension guide (publications MG10
+# and G6705). The blades are that tall.
+MOWING_HEIGHT_CM = (3 * 2.54, 4 * 2.54)
+# A prior: turf is mown when it has grown a half again over its cutting height (the one-third rule of mowing), so the
+# tall variety stands at 1.5 times the mowing range.
+TALL_OVER_MOWED = 1.5
+# Priors: the lens and frame a still is taken with. They set how wide a blade has to be to show at a distance.
+LENS_FOV_DEG = 90.0
+FRAME_PX = 1920
+# A prior: a blade of the near variety is this wide at its root, in centimetres. Real blades are a third of it; drawn
+# at a third, a blade is under a pixel beyond two metres and the sward is noise.
+NEAR_BLADE_WIDTH_CM = (0.8, 1.4)
+# Priors, looks with no source: the leaf area index each variety is drawn at, how many blades stand in one tuft and
+# how wide the tuft is, how far out each is drawn, that none casts a shadow (a tuft's own shadow blackens it against
+# a sward that has none), and how much a tuft's size varies. The index of real mown turf is several times the near one: what is
+# drawn is the top of the sward, and the ground's own colour under it is the rest.
+NEAR = {"leaf_area_index": 1.0, "blades": 24, "radius_cm": 9.0, "start_cull_cm": 800, "end_cull_cm": 1500}
+CLUMP = {"leaf_area_index": 0.2, "blades": 24, "radius_cm": 22.5, "start_cull_cm": 2500, "end_cull_cm": 6500}
+TALL = {"leaf_area_index": 0.02, "blades": 8, "radius_cm": 6.0, "start_cull_cm": 2500, "end_cull_cm": 5000}
+CASTS_SHADOW = {"near": False, "clump": False, "tall": False}
+SIZE_SPREAD = (0.85, 1.15)
+# A blade's brightness from root to tip. A prior.
+ROOT_SHADE, TIP_SHADE = 0.85, 1.15
+
+PRIORS = [
+    f"prior: leaf area index drawn: {NEAR['leaf_area_index']:g} (near), {CLUMP['leaf_area_index']:g} (clump), {TALL['leaf_area_index']:g} (tall)",
+    "prior: blade count, tuft radius, size spread and draw distance of each variety",
+    f"prior: a near blade is {NEAR_BLADE_WIDTH_CM[0]:g} to {NEAR_BLADE_WIDTH_CM[1]:g} cm wide at the root",
+    f"prior: stills have a {LENS_FOV_DEG:g} degree lens and {FRAME_PX} pixels across; a far blade is a pixel wide where the near variety ends",
+    f"prior: tall tufts stand {TALL_OVER_MOWED:g} times the mowing range (the one-third rule of mowing)",
+    f"prior: a blade is {ROOT_SHADE:g} of its colour at the root and {TIP_SHADE:g} at the tip",
+    "prior: no variety casts a shadow",
+    "prior: the clump variety grows in over the distance the near variety shrinks away",
+]
+
+
+def pixel_cm(distance_cm: float) -> float:
+    """How wide one pixel of a still is at a distance."""
+    return distance_cm * 2 * math.tan(math.radians(LENS_FOV_DEG) / 2) / FRAME_PX
+
+
+def _variety(name: str, spec: dict, height_cm: tuple[float, float], source: str) -> dict:
+    # The clump stands in for the near variety beyond its reach: its blades are at least a pixel wide where that ends.
+    wide = pixel_cm(NEAR["end_cull_cm"]) if name == "clump" else 0.0
+    width = (
+        max(NEAR_BLADE_WIDTH_CM[0], wide),
+        max(NEAR_BLADE_WIDTH_CM[1], wide * NEAR_BLADE_WIDTH_CM[1] / NEAR_BLADE_WIDTH_CM[0]),
+    )
+    # A blade tapers from its root width to a point: half its width times its height, both at the middle of their range.
+    blade_cm2 = sum(width) / 2 * sum(height_cm) / 2 / 2
+    blades_per_m2 = spec["leaf_area_index"] * 10000 / blade_cm2
+    return {
+        "name": name,
+        "blades": spec["blades"],
+        "radius_cm": spec["radius_cm"],
+        "height_cm": list(height_cm),
+        "height_source": source,
+        "blade_width_cm": [round(value, 2) for value in width],
+        "leaf_area_index": spec["leaf_area_index"],
+        "density_per_100m2": round(blades_per_m2 / spec["blades"] * 100, 1),
+        "scale": list(SIZE_SPREAD),
+        "start_cull_cm": spec["start_cull_cm"],
+        "end_cull_cm": spec["end_cull_cm"],
+        # The engine shrinks a tuft away between its start and end distance; it has no nearest distance. The clump's
+        # wide blades stand in for the near variety, so they grow in where that one shrinks away.
+        "appear_cm": [NEAR["start_cull_cm"], NEAR["end_cull_cm"]] if name == "clump" else [0, 0],
+        "casts_shadow": CASTS_SHADOW[name],
+    }
+
+
+def describe() -> dict:
+    """The grass for the manifest."""
+    mowed = MOWING_HEIGHT_CM
+    tall = (mowed[0] * TALL_OVER_MOWED, mowed[1] * TALL_OVER_MOWED)
+    mowing_source = "a land-grant extension guide's summer mowing height for cool-season turf, 3 to 4 in (MG10, G6705)"
+    return {
+        "varieties": [
+            _variety("near", NEAR, mowed, mowing_source),
+            _variety("clump", CLUMP, mowed, mowing_source),
+            _variety("tall", TALL, tall, "prior: mowing range times " + f"{TALL_OVER_MOWED:g}"),
+        ],
+        "root_shade": ROOT_SHADE,
+        "tip_shade": TIP_SHADE,
+        "priors": PRIORS,
+    }
