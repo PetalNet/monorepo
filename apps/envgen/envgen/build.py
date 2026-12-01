@@ -1170,7 +1170,7 @@ def build_growth(
     if ortho and "raster" in ortho:
         fallback = np.asarray(Image.open(out / fallback_weights)).swapaxes(0, 1)[::-1, :, 0].astype(np.float32) / 255
         native = orthophoto.sample(out / ortho["raster"], site.tile, site.crs, pixels,
-                                  out / ortho["colour_raster"])
+                                  out / ortho["colour_raster"], cell_centred=True)
         coverage = np.clip(native[:3].sum(axis=0), 0, 1)
         grass = native[0] + _sample_cells(fallback, pixels) * (1 - coverage)
     encoded = np.asarray(Image.open(out / detail["file"])).swapaxes(0, 1)[::-1]
@@ -1800,6 +1800,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 site.seed,
                 turf.GROWTH_SETTINGS,
                 NEAR_CONDITION_FORMAT,
+                "cell-centred-survey-masks",
                 {name: detail[name] for name in ("pixels", "zero", "log2_range")},
                 stages["elevation"]["z_scale"],
                 scipy.__version__,

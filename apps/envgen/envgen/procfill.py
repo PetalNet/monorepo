@@ -19,7 +19,7 @@ from skimage.morphology import skeletonize
 from . import frame, orthophoto, trees, turf
 
 VERSION = 2
-CACHE_VERSION = 8
+CACHE_VERSION = 9
 SETTINGS = {
     "survey_cell_m": 0.25,
     "survey_max_pixels": 2_000_000,
@@ -804,7 +804,8 @@ def build(site, imagery, out, layers, elevation, covering, detail, base_growth, 
     surface_painted = bool(painted_names & {"zones", "bare", "wear"})
     influence = coverage.astype(np.float32)
     if ortho and "raster" in ortho:
-        native = orthophoto.sample(out / ortho["raster"], tile, site.crs, pixels, out / ortho["colour_raster"])
+        native = orthophoto.sample(out / ortho["raster"], tile, site.crs, pixels, out / ortho["colour_raster"],
+                                  cell_centred=True)
         influence *= np.clip(native[:3].sum(axis=0), 0, 1)
     for name in ("zones", "windrow", "weeds"):
         if name in changed_cells:

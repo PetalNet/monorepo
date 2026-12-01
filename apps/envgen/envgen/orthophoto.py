@@ -58,14 +58,16 @@ def masks(rgb: np.ndarray, alpha: np.ndarray, height: np.ndarray, ground: np.nda
     return (shares * alpha[None]).astype(np.float32)
 
 
-def sample(path: Path, tile, crs: str, size: int, blend_path: Path | None = None) -> np.ndarray:
-    """Average premultiplied mask bands onto Landscape vertices, keeping zero beyond the footprint."""
+def sample(path: Path, tile, crs: str, size: int, blend_path: Path | None = None, *, cell_centred=False) -> np.ndarray:
+    """Average premultiplied shares onto growth texels or Landscape vertices."""
     target = np.zeros((4, size, size), dtype=np.float32)
-    spacing = tile.size_m / (size - 1)
+    spacing = tile.size_m / (size if cell_centred else size - 1)
+    offset = 0 if cell_centred else spacing / 2
+    transform = from_origin(tile.west - offset, tile.north + offset, spacing, spacing)
     with rasterio.open(path) as source:
         for band in range(4):
             reproject(rasterio.band(source, band + 1), target[band],
-                      dst_transform=from_origin(tile.west-spacing/2, tile.north+spacing/2, spacing, spacing),
+                      dst_transform=transform,
                       dst_crs=crs, dst_nodata=0, resampling=Resampling.average)
     target /= 255
     if blend_path:
@@ -73,7 +75,7 @@ def sample(path: Path, tile, crs: str, size: int, blend_path: Path | None = None
         with rasterio.open(blend_path) as source:
             reproject(source.read(4).astype(np.float32) / 255, influence,
                       src_transform=source.transform, src_crs=source.crs,
-                      dst_transform=from_origin(tile.west-spacing/2, tile.north+spacing/2, spacing, spacing),
+                      dst_transform=transform,
                       dst_crs=crs, dst_nodata=0, resampling=Resampling.average)
         coverage = target[:3].sum(axis=0)
         target[:3] *= np.minimum(1, influence / np.maximum(coverage, 1e-6))[None]
