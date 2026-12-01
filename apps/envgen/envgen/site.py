@@ -44,6 +44,8 @@ class Source:
     license_url: str | None = None
     license_conflict: str | None = None
     internal_only: bool = False
+    height_unit: str | None = None
+    vertical_datum: str | None = None
 
     def band(self, name: str) -> int | None:
         return dict(self.bands or ()).get(name)
@@ -126,6 +128,8 @@ class Source:
             raw.get("license_url"),
             raw.get("license_conflict"),
             bool(raw.get("internal_only", False)),
+            raw.get("height_unit"),
+            raw.get("vertical_datum"),
         )
 
 

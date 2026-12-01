@@ -1,12 +1,12 @@
-"""Command line: envgen build site.json --out DIR."""
+"""Build an environment or preflight its local survey inputs."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
-from .build import build
 from .site import SiteError
 
 
@@ -18,9 +18,27 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("--out", type=Path, required=True, help="directory for build artifacts")
     build_parser.add_argument("--cache", type=Path, help="directory for fetched sources (default: OUT/cache)")
     build_parser.add_argument("--internal-build", action="store_true", help="allow restricted sources; never package this level for distribution")
+    intake_parser = commands.add_parser(
+        "survey-intake", help="check local survey inputs before building",
+        description="Check survey raster headers and shared bounds without running the build. "
+        "In sources.survey, declare date (YYYY-MM-DD), license, attribution, height_unit ('m') and vertical_datum.",
+    )
+    intake_parser.add_argument("site", type=Path, help="path to site.json")
+    intake_parser.add_argument(
+        "--check-points", type=Path,
+        help="JSON object with source, method, used_for_fit (false), crs, vertical_datum, height_unit ('m') "
+        "and points (at least two objects with id, easting, northing and elevation_m)",
+    )
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "survey-intake":
+            from .survey_intake import validate_survey
+
+            print(json.dumps(validate_survey(args.site, args.check_points), indent=2, allow_nan=False))
+            return 0
+        from .build import build
+
         manifest = build(args.site, args.out, args.cache, internal_build=args.internal_build)
     except (SiteError, FileNotFoundError, RuntimeError) as error:
         print(f"envgen: {error}", file=sys.stderr)
