@@ -256,7 +256,7 @@ async function globalGraph() {
 	panel.append(status);
 
 	try {
-		const [pages, { points, edges }] = await Promise.all([
+		const [pages, { points, edges, unlinked }] = await Promise.all([
 			load<Page[]>("pages"),
 			load<Graph>("graph"),
 		]);
@@ -266,7 +266,7 @@ async function globalGraph() {
 		}
 
 		const byId = new Map(points.map(([id, x, y]) => [id, [x, y] as const]));
-		const alone = pages.filter((_, i) => !byId.has(i));
+		const alone = unlinked.flatMap((id) => (pages[id] ? [pages[id]] : []));
 
 		status.textContent = `${String(pages.length)} notes · ${String(edges.length)} connections`;
 		const tools = el("div");
@@ -335,7 +335,7 @@ async function globalGraph() {
 
 		const details = el("details");
 
-		details.append(el("summary", `Unlinked notes (${String(alone.length)})`));
+		details.append(el("summary", `Unlinked authored notes (${String(alone.length)})`));
 
 		details.addEventListener("toggle", () => {
 			if (!details.open || details.children.length > 1) {
