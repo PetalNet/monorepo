@@ -3,9 +3,11 @@ import { Effect, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { PlatformError } from "effect/PlatformError";
 
+import type { parseGrants } from "./auth.ts";
 import { Vault } from "./engine.ts";
 import { CaptureFailed, SecretFound, TierUnreadable, WriteRejected } from "./errors.ts";
 import { renderRun } from "./notes.ts";
+import { VaultPrincipal, readableTiers, requireReadableRefs } from "./principal.ts";
 import {
 	ClaimCard,
 	PassageHit,
@@ -32,6 +34,8 @@ import { Claim, Run, Source, Text, Tier } from "./schema.ts";
  * swallowed: failing would invite a retry that stores the write twice.
  */
 export const refresh = reindex.pipe(
+	// The single read replica covers every tier. Its contents are never returned by this operation.
+	Effect.provideService(VaultPrincipal, undefined),
 	Effect.asVoid,
 	Effect.catchCause((cause) =>
 		Effect.logWarning("Saved, but the index could not be refreshed", cause),
@@ -39,9 +43,15 @@ export const refresh = reindex.pipe(
 );
 
 const errors = {
-	WriteRejected: operationError(WriteRejected, { status: 422, message: (error) => error.message }),
+	WriteRejected: operationError(WriteRejected, {
+		status: 422,
+		message: "Record unavailable or write refused",
+	}),
 	SecretFound: operationError(SecretFound, { status: 422, message: (error) => error.message }),
-	CaptureFailed: operationError(CaptureFailed, { status: 502, message: (error) => error.message }),
+	CaptureFailed: operationError(CaptureFailed, {
+		status: 502,
+		message: "Record unavailable or write refused",
+	}),
 	TierUnreadable: operationError(TierUnreadable, { status: 500 }),
 	PlatformError: operationError(PlatformError, { status: 500 }),
 };
@@ -53,7 +63,9 @@ const RecallInput = Schema.Struct({
 	query: Text,
 	k: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
 	tiers: Schema.optionalKey(
-		Schema.Array(Tier).annotate({ description: "Limit results to these tiers. Default: all." }),
+		Schema.Array(Tier).annotate({
+			description: "Limit results to these tiers. Default: all readable tiers.",
+		}),
 	),
 	passages: Schema.optionalKey(
 		Schema.Boolean.annotate({
@@ -164,17 +176,30 @@ export const operations = [
 		}),
 		output: Schema.Struct({ flagged: Schema.Array(Schema.String) }),
 		handler: ({ id, reason, replacedBy }) =>
-			Effect.flatMap(Vault, (vault) =>
-				vault.retireSource(
+			Effect.gen(function* () {
+				const vault = yield* Vault;
+				const view = yield* vault.view;
+				const allowed = yield* readableTiers;
+				for (const ref of replacedBy === undefined ? [id] : [id, replacedBy]) {
+					const home = view.locate(ref);
+					if (home?.kind !== "sources" || !allowed.includes(home.tier)) {
+						return yield* new WriteRejected({ message: "Record unavailable" });
+					}
+				}
+				const flagged = yield* vault.retireSource(
 					id,
 					replacedBy === undefined
 						? { status: "retracted", reason }
 						: { status: "replaced", replacedBy, reason },
-				),
-			).pipe(
-				Effect.tap(() => refresh),
-				Effect.map((flagged) => ({ flagged })),
-			),
+				);
+				yield* refresh;
+				return {
+					flagged: flagged.filter((claim) => {
+						const home = view.locate(claim);
+						return home?.kind === "claims" && allowed.includes(home.tier);
+					}),
+				};
+			}),
 		errors,
 	}),
 	operation({
@@ -187,12 +212,22 @@ export const operations = [
 				const vault = yield* Vault;
 				const home = (yield* vault.view).locate(id);
 
-				if (home?.kind !== "claims") {
+				if (home?.kind !== "claims" || !(yield* readableTiers).includes(home.tier)) {
 					return yield* new WriteRejected({ message: `${id} is not in the vault` });
 				}
 
 				const claim = yield* vault.transact(home.tier, `retract claim ${id}`, (tx) =>
-					tx.retractClaim(id, reason),
+					tx
+						.retractClaim(id, reason)
+						.pipe(
+							Effect.tap((record) =>
+								requireReadableRefs(tx, [
+									...record.links.map((link) => link.target),
+									...(record.stale?.sources ?? []),
+									...(record.supersededBy ? [record.supersededBy] : []),
+								]),
+							),
+						),
 				);
 
 				yield* refresh;
@@ -203,20 +238,43 @@ export const operations = [
 	}),
 ];
 
-/** The operations over MCP (Streamable HTTP at `/mcp`), on whatever HTTP server hosts the layer. */
-export const vaultApi = createEffectApi({
-	title: "Vault",
-	version: "0.0.0",
-	basePath: "/api",
-	operations: [],
-	mcpOperations: operations,
-});
+/** Each stateless MCP request installs its verified identity before effect-api captures its context. */
+export const vaultApi = (authenticate: ReturnType<typeof parseGrants>) =>
+	createEffectApi({
+		title: "Vault",
+		version: "0.0.0",
+		basePath: "/api",
+		operations: [],
+		mcpOperations: operations.map((op) => ({
+			...op,
+			handle: (input) =>
+				Effect.flatMap(VaultPrincipal, (principal) =>
+					principal
+						? op.handle(input)
+						: Effect.fail(new WriteRejected({ message: "Authentication required" })),
+				),
+		})),
+		mcpMiddleware: (app) =>
+			Effect.gen(function* () {
+				const request = yield* HttpServerRequest.HttpServerRequest;
+				const principal = authenticate(request.headers["authorization"]);
+				if (!principal) {
+					return HttpServerResponse.empty({
+						status: 401,
+						headers: { "www-authenticate": "Bearer" },
+					});
+				}
+				if (
+					request.headers["mcp-session-id"] !== undefined ||
+					request.headers["last-event-id"] !== undefined
+				) {
+					return HttpServerResponse.empty({ status: 400 });
+				}
+				return yield* Effect.provideService(app, VaultPrincipal, principal);
+			}).pipe(loopbackOnly),
+	});
 
-/**
- * `vault serve` has no credentials: its boundary is the loopback port. A browser page can still
- * reach that port by DNS rebinding, and it always sends a Host the rebound name controls and, on a
- * cross-origin request, an Origin. So only a loopback Host is served and any Origin is refused.
- */
+/** Keep browser origins and non-loopback Host headers off the local service, even with a token. */
 export const loopbackOnly = <E, R>(
 	app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
 ): Effect.Effect<

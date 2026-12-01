@@ -9,6 +9,7 @@ import type { PlatformError } from "effect/PlatformError";
 
 import { SecretFound, TierUnreadable, WriteRejected } from "./errors.ts";
 import { NoteError, kinds, notePath, parse, placeOf, render } from "./notes.ts";
+import { VaultPrincipal } from "./principal.ts";
 import { Claim, Run, Source, Topic, tiers } from "./schema.ts";
 import type { Link, Tier } from "./schema.ts";
 import { secretRules } from "./secrets.ts";
@@ -36,7 +37,7 @@ export type SourceRetirement =
 export type NewClaim = Pick<Claim, "text" | "topic" | "heading" | "links" | "sourceType"> &
 	Partial<Pick<Claim, "verdict" | "run">>;
 
-export type NewSource = Omit<Source, "agent" | "status" | "replacedBy" | "reason">;
+export type NewSource = Omit<Source, "agent" | "owner" | "status" | "replacedBy" | "reason">;
 
 export interface Located {
 	readonly tier: Tier;
@@ -219,6 +220,7 @@ const retiredSources = (view: VaultView, claim: Claim) =>
 /** What a source keeps when it is put again: its retirement and the headings of its passages. */
 const stored = (source: Source | undefined) => ({
 	status: source?.status ?? "active",
+	...(source?.notePath === undefined ? {} : { notePath: source.notePath }),
 	...(source?.replacedBy === undefined ? {} : { replacedBy: source.replacedBy }),
 	...(source?.reason === undefined ? {} : { reason: source.reason }),
 	...(source?.headings === undefined ? {} : { headings: source.headings }),
@@ -231,6 +233,7 @@ const fixed = ({
 	reason: _r,
 	stale: _f,
 	updated: _u,
+	owner: _owner,
 	...rest
 }: Claim) => JSON.stringify(Object.entries(rest).toSorted(([a], [b]) => a.localeCompare(b)));
 
@@ -238,6 +241,7 @@ function makeTx(
 	tier: Tier,
 	committed: Readonly<Record<Tier, TierState>>,
 	agent: string,
+	localAdmin: boolean,
 	now: string,
 	/** Collects `kind/id` of every record this write sets. */
 	dirty: Set<string>,
@@ -258,12 +262,19 @@ function makeTx(
 	 * later reads in this write and for the commit, which writes its note. Secrets are caught at
 	 * commit, where every note the write changes is scanned.
 	 */
-	const write = Effect.fnUntraced(function* <A extends { readonly id: string }>(
-		kind: keyof TierState,
-		schema: Schema.Decoder<A>,
-		record: unknown,
-	) {
-		const valid = yield* checked(schema, record);
+	const write = Effect.fnUntraced(function* <
+		A extends { readonly id: string; readonly owner?: string },
+	>(kind: keyof TierState, schema: Schema.Decoder<A>, record: unknown) {
+		const input = yield* checked(schema, record);
+		const prior = state[kind][input.id];
+		const owner = prior?.owner ?? (prior && "agent" in prior ? prior.agent : undefined);
+		if (
+			(prior && (owner === undefined ? !localAdmin : owner !== agent)) ||
+			(input.owner !== undefined && input.owner !== agent)
+		) {
+			return yield* reject("Only the record owner may change it");
+		}
+		const valid = { ...input, owner: agent };
 
 		(state[kind] as Record<string, unknown>)[valid.id] = valid;
 		dirty.add(`${kind}/${valid.id}`);
@@ -495,6 +506,9 @@ function makeTx(
 			const flagged: string[] = [];
 
 			for (const current of Object.values(state.claims)) {
+				if ((current.owner ?? current.agent) !== agent) {
+					continue;
+				}
 				const retired = retiredSources(view, current);
 				const known = current.stale?.sources ?? [];
 
@@ -648,7 +662,6 @@ interface Loaded {
 
 const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 	const repo = yield* Repo;
-	const author = `${config.agent}@${config.host ?? os.hostname()}`;
 	let cache: Loaded | undefined;
 
 	const statesAt = (commit: string) =>
@@ -692,6 +705,7 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 		dirty: ReadonlySet<string>,
 		message: string,
 		seconds: number,
+		agent: string,
 	) {
 		const notes = new Map<string, string>();
 		const records: unknown[] = [];
@@ -724,13 +738,24 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 			return yield* reject(problem);
 		}
 
-		yield* repo.commit({ stamp: base.head, notes, message, author, seconds });
+		yield* repo.commit({
+			stamp: base.head,
+			notes,
+			message,
+			author: `${agent}@${config.host ?? os.hostname()}`,
+			seconds,
+		});
 		cache = undefined;
 	});
 
 	const transact: VaultShape["transact"] = (tier, message, body) =>
 		Effect.scoped(
 			Effect.gen(function* () {
+				const principal = yield* VaultPrincipal;
+				if (principal && !principal.tiers.includes(tier)) {
+					return yield* reject("Tier is not accessible");
+				}
+				const agent = principal?.agent ?? config.agent;
 				yield* repo.lock;
 				yield* repo.pull;
 
@@ -740,14 +765,15 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 				const tx = makeTx(
 					tier,
 					base.states,
-					config.agent,
+					agent,
+					principal === undefined,
 					new Date(millis).toISOString(),
 					dirty,
 					(ref) => existsSync(path.join(repo.dir, `${ref}.md`)),
 				);
 				const result = yield* body(tx);
 
-				yield* commit(tier, base, tx.state, dirty, message, Math.floor(millis / 1000));
+				yield* commit(tier, base, tx.state, dirty, message, Math.floor(millis / 1000), agent);
 
 				return result;
 			}),
@@ -755,11 +781,13 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 
 	const reconcile = Effect.fnUntraced(function* (reason: string) {
 		const flagged: string[] = [];
+		const principal = yield* VaultPrincipal;
 
-		for (const tier of tiers) {
+		for (const tier of principal?.tiers ?? tiers) {
 			const view = makeView((yield* loadAll).states);
 			const pending = Object.values(view.tiers[tier].claims).some(
 				(claim) =>
+					(claim.owner ?? claim.agent) === (principal?.agent ?? config.agent) &&
 					claim.status === "active" &&
 					retiredSources(view, claim).some((id) => claim.stale?.sources.includes(id) !== true),
 			);

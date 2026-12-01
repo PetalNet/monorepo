@@ -6,9 +6,11 @@ import { describe, expect } from "@effect/vitest";
 import { Effect } from "effect";
 
 import { Vault } from "../src/engine.ts";
+import { WriteRejected } from "../src/errors.ts";
 import { migrate } from "../src/migrate.ts";
 import type { ManifestEntry } from "../src/migrate.ts";
 import { parseSource, renderSource } from "../src/notes.ts";
+import { VaultPrincipal } from "../src/principal.ts";
 import { recallPassages, reindex } from "../src/recall.ts";
 import {
 	OTHER,
@@ -54,6 +56,28 @@ const source = (id: string) =>
 	Effect.flatMap(Vault, (vault) => Effect.map(vault.view, (view) => view.source(id)));
 
 describe("migration", () => {
+	test("only the document owner may publish a replacement, and the note path survives the replacement", () =>
+		Effect.gen(function* () {
+			const at = yield* file(yield* tempDir, "notes.md", "First edition.");
+			const report = yield* migrate([document(at, { notePath: "research/Notes.md" })], []);
+			const id = report.migrated[0]?.id ?? "";
+			yield* writeText(at, "Second edition.");
+			const replace = migrate([document(at)], []);
+			expect(
+				yield* Effect.flip(
+					replace.pipe(Effect.provideService(VaultPrincipal, { agent: "peer", tiers: ["shared"] })),
+				),
+			).toBeInstanceOf(WriteRejected);
+			expect(Object.keys((yield* state("shared")).sources)).toEqual([id]);
+			expect(yield* source(id)).toMatchObject({ status: "active", notePath: "research/Notes.md" });
+			const replacement = yield* replace;
+			expect(yield* source(replacement.migrated[0]?.id ?? "")).toMatchObject({
+				owner: "janet",
+				notePath: "research/Notes.md",
+				passages: { s1: "Second edition." },
+			});
+		}));
+
 	test("resolves a shared document's citations only to shared captures, and withholds an origin that trips the scan", () =>
 		Effect.gen(function* () {
 			const dir = yield* tempDir;

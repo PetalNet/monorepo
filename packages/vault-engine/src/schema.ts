@@ -48,6 +48,7 @@ export type Link = typeof Link.Type;
 
 export const Claim = Schema.Struct({
 	id: ClaimId,
+	owner: Schema.optionalKey(Line),
 	text: Line,
 	topic: TopicId,
 	heading: Line,
@@ -90,6 +91,17 @@ const SourceKind = Schema.Literals([
 
 export const Source = Schema.Struct({
 	id: SourceId,
+	owner: Schema.optionalKey(Line),
+	notePath: Schema.optionalKey(
+		Line.check(
+			Schema.makeFilter(
+				(p) =>
+					p.endsWith(".md") &&
+					!/[\\:#?%\p{Cc}]/u.test(p) &&
+					p.split("/").every((part) => !["", ".", "..", ".git"].includes(part.toLowerCase())),
+			),
+		),
+	),
 	/**
 	 * `capture` is a vault-cite artifact, `direct` records who said or observed something; the rest
 	 * are lab documents copied in verbatim.
@@ -116,6 +128,7 @@ export type Source = typeof Source.Type;
 
 export const Topic = Schema.Struct({
 	id: TopicId,
+	owner: Schema.optionalKey(Line),
 	title: Line,
 	summary: Line,
 	hub: Schema.optionalKey(TopicId),
@@ -142,6 +155,7 @@ export type ResearchRecheck = typeof ResearchRecheck.Type;
 
 export const Run = Schema.Struct({
 	id: RunId,
+	owner: Schema.optionalKey(Line),
 	question: Line,
 	summary: Text,
 	date: Timestamp,

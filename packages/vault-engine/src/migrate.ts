@@ -23,6 +23,7 @@ export const ManifestEntry = Schema.Union([
 		tier: Tier,
 		/** Where the original lives; recorded on the source and used as its stable identity. */
 		origin: Text,
+		notePath: Source.fields.notePath,
 		/** The file to read. Differs from `origin` when the original was converted first. */
 		file: Text,
 		title: Text,
@@ -368,9 +369,11 @@ export const migrate = Effect.fnUntraced(function* (
 					.map((section) => [section.id, section.heading]),
 			);
 			const citations = [...new Set(cites)];
+			const notePath = entry.notePath ?? current?.notePath;
 
 			const unchanged =
 				current?.title === oneLine(entry.title) &&
+				current.notePath === notePath &&
 				current.sourceType === entry.sourceType &&
 				isDeepStrictEqual(documentSections(current.passages), passages) &&
 				isDeepStrictEqual(documentSections(current.headings ?? {}), headings) &&
@@ -393,6 +396,7 @@ export const migrate = Effect.fnUntraced(function* (
 					kind: entry.kind,
 					title: oneLine(entry.title),
 					origin,
+					...(notePath === undefined ? {} : { notePath }),
 					sourceType: entry.sourceType,
 					captured: entry.captured,
 					passages,

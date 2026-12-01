@@ -7,6 +7,7 @@ import type { PlatformError } from "effect/PlatformError";
 import { Vault } from "./engine.ts";
 import { TierUnreadable } from "./errors.ts";
 import { memorySources, readMemory } from "./memory.ts";
+import { VaultPrincipal, readableTiers } from "./principal.ts";
 import {
 	Claim,
 	FreshnessBasis,
@@ -311,15 +312,24 @@ export const reindex = Effect.gen(function* () {
 			for (const record of Object.values(state.claims)) {
 				const topic = state.topics[record.topic];
 				const title = topic?.title ?? record.topic;
-				const sources: SourceRef[] = record.links.flatMap((link) => {
+				const sources = record.links.flatMap((link) => {
 					const source = sourceOf(link.target, now);
 
 					const basis = source ? freshnessBasis(source, topic, checks) : undefined;
+					const sourceTier = (id: string) =>
+						id.startsWith("memory/") ? "agent" : view.locate(id)?.tier;
+					const dependencies = [
+						link.target,
+						...checks.filter((check) => check.topic === record.topic).map((check) => check.source),
+					].map(sourceTier);
 
 					return source && basis
 						? [
 								{
 									id: source.id,
+									...(dependencies.every((each) => each !== undefined)
+										? { readTiers: [...new Set(dependencies)] }
+										: {}),
 									title: source.title,
 									rel: link.rel,
 									...(link.passage === undefined ? {} : { passage: link.passage }),
@@ -334,13 +344,20 @@ export const reindex = Effect.gen(function* () {
 				const backing = sources.filter(
 					(source) => source.rel === "source" || source.rel === "supports",
 				);
-				const evidence: ClaimCard["freshness"] = record.stale
-					? "flagged"
-					: backing.length === 0
-						? "unsourced"
-						: backing.every((source) => source.freshness !== "fresh")
-							? "stale"
-							: "fresh";
+				// Retirement never edits another owner's claim; its indexed flag still follows the source.
+				const retired = sources.some(
+					(source) =>
+						!source.id.startsWith("memory/") &&
+						(source.freshness === "retracted" || source.freshness === "replaced"),
+				);
+				const evidence: ClaimCard["freshness"] =
+					record.stale || retired
+						? "flagged"
+						: backing.length === 0
+							? "unsourced"
+							: backing.every((source) => source.freshness !== "fresh")
+								? "stale"
+								: "fresh";
 
 				claim.run(
 					record.id,
@@ -392,7 +409,7 @@ export interface RecallOptions {
  */
 const search = <A extends { readonly rank: number }>(
 	query: string,
-	sql: string,
+	sql: (scoped: boolean) => string,
 	row: Schema.Decoder<A>,
 	options: RecallOptions,
 	names: readonly IndexName[] = ["claims"],
@@ -403,12 +420,24 @@ const search = <A extends { readonly rank: number }>(
 		const match = ftsQuery(query);
 		const k = options.k ?? 8;
 		const found: A[] = [];
+		const principal = yield* VaultPrincipal;
+		const restricted =
+			principal !== undefined && tiers.some((tier) => !principal.tiers.includes(tier));
+		const allowed = (yield* readableTiers).filter(
+			(tier) => options.tiers?.includes(tier) !== false,
+		);
 
-		if (match === "") {
+		if (match === "" || allowed.length === 0) {
 			return [];
 		}
 
 		for (const name of names) {
+			if (name === "memory" && !allowed.includes("agent")) {
+				continue;
+			}
+			if (name === "transcripts" && allowed.every((tier) => tier === "shared")) {
+				continue;
+			}
 			const file = pathOf(vault.root, name);
 
 			if (!(yield* fs.exists(file))) {
@@ -418,7 +447,11 @@ const search = <A extends { readonly rank: number }>(
 			const rows = yield* Effect.acquireUseRelease(
 				Effect.sync(() => new DatabaseSync(file, { readOnly: true })),
 				(db) =>
-					Effect.sync(() => db.prepare(sql).all(match, JSON.stringify(options.tiers ?? tiers), k)),
+					Effect.sync(() =>
+						db
+							.prepare(sql(restricted))
+							.all(match, JSON.stringify({ rows: allowed, grants: principal?.tiers }), k),
+					),
 				(db) =>
 					Effect.sync(() => {
 						db.close();
@@ -433,14 +466,38 @@ const search = <A extends { readonly rank: number }>(
 
 type Recall<A> = Effect.Effect<readonly A[], PlatformError, Vault | FileSystem.FileSystem>;
 
+/**
+ * BM25 exposes term frequencies across the whole index. Scoped results rank only this row's
+ * matches.
+ */
+const rankSql = (table: "claim_fts" | "passage_fts", scoped: boolean) => {
+	const text = table === "claim_fts" ? 1 : 2;
+	if (!scoped) {
+		return `bm25(${table}, ${text === 1 ? "0.0" : "0.0, 0.0"}, 1.0, 0.5)`;
+	}
+	const hits = (col: number, field: string) =>
+		`(length(highlight(${table}, ${String(col)}, '+', '')) - length(${table}.${field}))`;
+	return `-(2 * ${hits(text, "text")} + ${hits(text + 1, "context")})`;
+};
+
 export const recallClaims = (query: string, options: RecallOptions = {}): Recall<ClaimCard> =>
 	search(
 		query,
-		`SELECT claim.*, bm25(claim_fts, 0.0, 1.0, 0.5) AS rank FROM claim_fts
+		(scoped) => `SELECT claim.*, ${rankSql("claim_fts", scoped)} AS rank FROM claim_fts
 			 JOIN claim ON claim.id = claim_fts.id
 			 WHERE claim_fts MATCH ? ${options.includeInactive === true ? "" : "AND claim.status = 'active'"}
-			 AND claim.tier IN (SELECT value FROM json_each(?))
-			 ORDER BY rank LIMIT ?`,
+			 AND claim.tier IN (SELECT value FROM json_each(?2, '$.rows'))
+			 ${
+					scoped
+						? `AND NOT EXISTS (
+				SELECT 1 FROM json_each(claim.sources) AS source
+				WHERE coalesce(json_array_length(source.value, '$.readTiers'), 0) = 0
+				OR EXISTS (SELECT value FROM json_each(source.value, '$.readTiers')
+				           EXCEPT SELECT value FROM json_each(?2, '$.grants'))
+			 )`
+						: ""
+				}
+			 ORDER BY rank, claim.id LIMIT ?3`,
 		ClaimRow,
 		options,
 	).pipe(
@@ -456,10 +513,10 @@ export const recallClaims = (query: string, options: RecallOptions = {}): Recall
 export const recallPassages = (query: string, options: RecallOptions = {}): Recall<PassageHit> =>
 	search(
 		query,
-		`SELECT passage.*, bm25(passage_fts, 0.0, 0.0, 1.0, 0.5) AS rank FROM passage_fts
+		(scoped) => `SELECT passage.*, ${rankSql("passage_fts", scoped)} AS rank FROM passage_fts
 			 JOIN passage ON passage.source = passage_fts.source AND passage.passage = passage_fts.passage
-			 WHERE passage_fts MATCH ? AND passage.tier IN (SELECT value FROM json_each(?))
-			 ORDER BY rank LIMIT ?`,
+			 WHERE passage_fts MATCH ? AND passage.tier IN (SELECT value FROM json_each(?, '$.rows'))
+			 ORDER BY rank, passage.source, passage.passage LIMIT ?`,
 		PassageRow,
 		options,
 		["claims", "transcripts", "memory"],
@@ -491,6 +548,7 @@ export const renderPassage = (hit: PassageHit) =>
  */
 export const logRecall = Effect.fnUntraced(function* (query: string, ids: readonly string[]) {
 	const vault = yield* Vault;
+	const principal = yield* VaultPrincipal;
 	const fs = yield* FileSystem.FileSystem;
 	const ts = new Date(yield* Clock.currentTimeMillis).toISOString();
 	// A query is whatever an agent was asked; one that carries a credential is logged without its text.
@@ -501,7 +559,7 @@ export const logRecall = Effect.fnUntraced(function* (query: string, ids: readon
 
 	yield* fs.writeFileString(
 		path.join(dir, "recall.jsonl"),
-		`${JSON.stringify({ ts, agent: vault.agent, query: logged, ids })}\n`,
+		`${JSON.stringify({ ts, agent: principal?.agent ?? vault.agent, query: logged, ids })}\n`,
 		{ flag: "a" },
 	);
 });

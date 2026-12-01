@@ -7,6 +7,7 @@ import { TestClock } from "effect/testing";
 
 import { Vault } from "../src/engine.ts";
 import { SecretFound, WriteRejected } from "../src/errors.ts";
+import { VaultPrincipal } from "../src/principal.ts";
 import {
 	NOON,
 	OTHER,
@@ -30,6 +31,33 @@ import {
 const token = `ghp_${"a1B2".repeat(9)}`;
 
 describe("documents", () => {
+	test("a peer may cite an existing shared passage but cannot edit its source or replace its owner's claim", () =>
+		Effect.gen(function* () {
+			yield* seeded;
+			const original = yield* addClaim("shared", claimInput("A supported observation."));
+			const peer = { agent: "another-agent", tiers: ["shared"] as const };
+			const cite = yield* addClaim("shared", claimInput("Another interpretation.")).pipe(
+				Effect.provideService(VaultPrincipal, peer),
+			);
+			expect(cite.owner).toBe(peer.agent);
+			expect(cite.agent).toBe(peer.agent);
+			const append = write("shared", (tx) => tx.addPassage(SOURCE, "New wording."));
+			const replace = write("shared", (tx) =>
+				tx.replaceClaim(original.id, claimInput("Replacement.")),
+			);
+			const retire = write("shared", (tx) =>
+				tx.setSourceStatus(SOURCE, { status: "retracted", reason: "Test." }),
+			);
+			for (const change of [Effect.asVoid(append), Effect.asVoid(replace), Effect.asVoid(retire)]) {
+				expect(
+					yield* Effect.flip(change.pipe(Effect.provideService(VaultPrincipal, peer))),
+				).toBeInstanceOf(WriteRejected);
+			}
+			expect((yield* state("shared")).sources[SOURCE]?.status).toBe("active");
+			expect((yield* state("shared")).claims[original.id]?.status).toBe("active");
+			expect(yield* append).toMatch(/^p-/);
+		}));
+
 	test("stores each record as a note named by its ID, in its tier's folder of the repo", () =>
 		Effect.gen(function* () {
 			const vault = yield* Vault;

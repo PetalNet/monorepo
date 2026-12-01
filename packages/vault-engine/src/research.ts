@@ -5,8 +5,9 @@ import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { Vault } from "./engine.ts";
-import type { Tx } from "./engine.ts";
+import type { Tx, VaultView } from "./engine.ts";
 import { CaptureFailed, WriteRejected } from "./errors.ts";
+import { VaultPrincipal, readableTiers, requireReadableRefs, requireTier } from "./principal.ts";
 import { recallClaims, recallPassages } from "./recall.ts";
 import type { ClaimCard, PassageHit } from "./recall.ts";
 import {
@@ -125,11 +126,16 @@ export class Cite extends Context.Service<
 		);
 }
 
-/**
- * Records a URL, DOI or arXiv ID as a source. A source the vault already holds is reused without a
- * fetch; anything else is captured through vault-cite first.
- */
+const checkSource = (view: VaultView, source: Source) =>
+	requireReadableRefs(view, [
+		source.id,
+		...(source.replacedBy ? [source.replacedBy] : []),
+		...(source.cites ?? []).filter((id) => /^(src|doc)-/.test(id)),
+	]);
+
+/** Reuse a readable source or capture a public reference through vault-cite. */
 export const captureSource = Effect.fnUntraced(function* (tier: Tier, ref: string) {
+	yield* requireTier(tier);
 	const vault = yield* Vault;
 	const view = yield* vault.view;
 	const existing =
@@ -139,21 +145,29 @@ export const captureSource = Effect.fnUntraced(function* (tier: Tier, ref: strin
 			.find((source) => source.url === ref && source.status === "active");
 
 	if (existing) {
+		yield* checkSource(view, existing);
 		return existing;
+	}
+
+	// An ID is not a public reference. Never resolve an unreadable ID through vault-cite.
+	if ((yield* VaultPrincipal) && /^(src|doc)-/.test(ref)) {
+		return yield* new WriteRejected({ message: "Record unavailable" });
 	}
 
 	const saved = yield* (yield* Cite).capture(ref);
 
 	return yield* vault.transact(tier, `capture source ${saved.id}`, (tx) =>
-		tx.putSource({
-			id: saved.id,
-			kind: "capture",
-			title: oneLine(saved.title) || saved.url,
-			url: saved.url,
-			sourceType: "PRIMARY",
-			captured: new Date(saved.fetchedAt).toISOString(),
-			passages: {},
-		}),
+		tx
+			.putSource({
+				id: saved.id,
+				kind: "capture",
+				title: oneLine(saved.title) || saved.url,
+				url: saved.url,
+				sourceType: "PRIMARY",
+				captured: new Date(saved.fetchedAt).toISOString(),
+				passages: {},
+			})
+			.pipe(Effect.tap((source) => checkSource(tx, source))),
 	);
 });
 
@@ -308,6 +322,16 @@ const upsertTopics = Effect.fnUntraced(function* (tx: Tx, topics: readonly Topic
 		const title = oneLine(topic.title);
 		const id = ids.get(title) ?? "";
 		const existing = tx.state.topics[id];
+		// Adding a claim to an existing topic does not require editing that topic's record.
+		if (
+			existing &&
+			topic.summary === undefined &&
+			topic.hub === undefined &&
+			topic.shelfLifeDays === undefined &&
+			topic.classification === undefined
+		) {
+			continue;
+		}
 		const hubTitle = topic.hub === undefined ? undefined : oneLine(topic.hub);
 		const hub =
 			hubTitle === undefined ? existing?.hub : (ids.get(hubTitle) ?? topicId(tx, hubTitle, ids));
@@ -348,11 +372,16 @@ const upsertTopics = Effect.fnUntraced(function* (tx: Tx, topics: readonly Topic
  * `captureSource`); a claim cannot cite a URL the vault never saved.
  */
 export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: ResearchRunInput) {
+	yield* requireTier(tier);
 	const vault = yield* Vault;
 	const view = yield* vault.view;
-	const before = new Set(tiers.flatMap((each) => Object.keys(view.tiers[each].sources)));
+	const allowed = yield* readableTiers;
+	const visible = (yield* VaultPrincipal)
+		? allowed.filter((each) => each === tier || each === "shared")
+		: allowed;
+	const before = new Set(visible.flatMap((each) => Object.keys(view.tiers[each].sources)));
 	const cited = new Set(
-		tiers.flatMap((each) =>
+		visible.flatMap((each) =>
 			Object.values(view.tiers[each].claims).flatMap((claim) =>
 				claim.links.map((link) => link.target),
 			),
@@ -361,7 +390,8 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 	const quoted = input.passages ?? [];
 
 	for (const id of [...quoted.map((passage) => passage.source), ...(input.reused ?? [])]) {
-		if (!view.locate(id)) {
+		const home = view.locate(id);
+		if (!home || !visible.includes(home.tier)) {
 			return yield* new WriteRejected({
 				message: `${id} is not in the vault; capture the source before the run`,
 			});
@@ -382,6 +412,8 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 				if (
 					topic === undefined ||
 					source === undefined ||
+					sourceTier === undefined ||
+					!allowed.includes(sourceTier) ||
 					(sourceTier !== tier && sourceTier !== "shared")
 				) {
 					return yield* new WriteRejected({
@@ -465,6 +497,10 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 						? { rel: link.rel, target: passage.source, passage: passage.passage }
 						: { rel: link.rel, target: claimIds.get(link.to) ?? link.to };
 				});
+				yield* requireReadableRefs(
+					tx,
+					links.map((link) => link.target),
+				);
 				const body = {
 					text: claim.text,
 					topic,
@@ -547,12 +583,14 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 				id = `${id.replace(/-\d+$/, "")}-${String(n)}`;
 			}
 
+			const answer = input.answer.map((key) => claimIds.get(key) ?? key);
+			yield* requireReadableRefs(tx, [...answer, ...reused]);
 			return yield* tx.putRun({
 				id,
 				question: oneLine(input.question),
 				summary: input.summary,
 				topics: [...new Set(topicIds.values())],
-				answer: input.answer.map((key) => claimIds.get(key) ?? key),
+				answer,
 				created,
 				updated: [
 					...new Set([...superseded, ...[...touched].filter((source) => cited.has(source))]),
@@ -600,6 +638,7 @@ export type RememberInput = typeof RememberInput.Type;
  * who said or observed it, or an explicit GUESS.
  */
 export const remember = Effect.fnUntraced(function* (tier: Tier, input: RememberInput) {
+	yield* requireTier(tier);
 	const vault = yield* Vault;
 
 	if (input.quote !== undefined && input.source === undefined && input.direct === undefined) {

@@ -10,6 +10,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { HttpRouter } from "effect/http";
 
 import { loopbackOnly, operations, refresh, vaultApi } from "./api.ts";
+import { loadAuthentication } from "./auth.ts";
 import { CollectSpec, collect } from "./collect.ts";
 import { Vault } from "./engine.ts";
 import { CaptureFailed, ScannerUnavailable, SecretFound, WriteRejected } from "./errors.ts";
@@ -426,17 +427,23 @@ const commands = [
 	Command.make(
 		"serve",
 		{
-			host: Flag.String("host").pipe(Flag.withDefault("127.0.0.1")),
+			host: Flag.Literals("host", ["127.0.0.1", "::1", "localhost"] as const).pipe(
+				Flag.withDefault("127.0.0.1"),
+			),
 			port: Flag.Int("port").pipe(Flag.withDefault(7411)),
 		},
 		({ host, port }) =>
 			Effect.gen(function* () {
+				const authenticate = yield* loadAuthentication(
+					process.env["VAULT_AGENT_GRANTS"],
+					(yield* Vault).agent,
+				);
 				const services = yield* Effect.context<Vault | Cite>();
 
 				yield* Console.error(`vault: MCP at http://${host}:${String(port)}/mcp`);
 
 				return yield* Layer.launch(
-					HttpRouter.serve(Layer.merge(vaultApi, Layer.succeedContext(services)), {
+					HttpRouter.serve(Layer.merge(vaultApi(authenticate), Layer.succeedContext(services)), {
 						middleware: loopbackOnly,
 					}).pipe(Layer.provide(NodeHttpServer.layer(createServer, { host, port }))),
 				);
@@ -445,8 +452,8 @@ const commands = [
 ];
 
 /**
- * `VAULT_ROOT` is this host's vault, `VAULT_AGENT` names the writer, `VAULT_CITE` is the vault-cite
- * command (split on spaces).
+ * `VAULT_AGENT` names the local writer, including in trusted loopback mode. With grants configured,
+ * MCP identity comes only from the verified bearer, never from the local writer setting.
  */
 const VaultLive = Layer.unwrap(
 	Effect.gen(function* () {

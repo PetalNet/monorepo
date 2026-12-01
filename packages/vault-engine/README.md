@@ -115,7 +115,8 @@ runs the same operations, decoding its flags with each operation's input schema.
 Run `pnpm --filter @petalnet/vault-engine vault <command>`, or `node src/cli.ts`. Environment:
 
 - `VAULT_ROOT`: where the vault lives on this host (default `~/.local/share/vault`).
-- `VAULT_AGENT`: the writing agent's name.
+- `VAULT_AGENT`: writer identity for the local CLI and trusted single-writer loopback service. It does not authenticate a remote caller.
+- `VAULT_AGENT_GRANTS`: optional path to an administrator-controlled JSON array of `{ "agent": "reader", "sha256": "<lowercase SHA-256 of bearer token>", "tiers": ["shared"] }` records. With no grant file configured, `serve` uses its configured writer and existing read access for all loopback clients. With a file configured it requires a valid credential on every request; an invalid file or credential does not enable trusted mode. Omitted tiers in a grant default to shared only. Provision a distinct, cryptographically random URL-safe token (at least 32 characters) per workload through its credential manager. Send it in `Authorization: Bearer …` over a protected transport and restart the service to load changed grants.
 - `VAULT_CITE`: the vault-cite CLI as a command line, for example
   `node /checkout/packages/vault-cite/src/cli.ts`, or the same behind `ssh`.
 
@@ -125,11 +126,9 @@ One host holds the vault and runs every write. `scripts/vault.sh` is the CLI wit
 settings, and `vault.sh serve` is the MCP server agents on that host connect to. Other hosts use
 `scripts/client.sh`, which runs each command there over ssh and, after a command that writes,
 copies the claim and transcript indexes back when they changed, so local readers never need the
-network. `client.sh tunnel` forwards
-the MCP port and keeps the index copy fresh while it runs. `vault serve` has no credentials: it
-binds loopback, serves only a loopback `Host` and refuses any request carrying an `Origin` (so a web
-page cannot reach it by DNS rebinding), and every write over MCP is attributed to the server's
-`VAULT_AGENT`. Any local process on a host that runs it or its tunnel can write. `scripts/deploy.sh` installs a release
+network. These SSH and full-index replication paths assume trusted users. Record ownership guards against accidental edits through the engine; it is not a host security boundary. A process with direct write access to the store or control over the service can bypass it.
+
+Each new record has a stable `owner`. Only that principal can change it; citing a readable record does not grant edit rights. Reads are limited by granted tiers, independently of ownership. Older records without `owner` use their recorded writer; an older topic without a writer requires an administrator to assign ownership. Sources can carry a logical Markdown `note_path` independent of their stable evidence ID. Rebuild the recall index on upgrade so scoped readers have current provenance. `serve` still rejects browser origins and non-loopback hosts. `scripts/deploy.sh` installs a release
 from `main` into its own directory and switches `current` to it; `scripts/cite-one.sh` runs one
 vault-cite capture, capped and serialized.
 
