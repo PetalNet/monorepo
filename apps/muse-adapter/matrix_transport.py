@@ -41,8 +41,7 @@ class MatrixTransport:
         if room.room_id != self.route["room"]:
             return
         if isinstance(event, nio.RedactionEvent):
-            if event.redacts in turns.seen:
-                turns.active = None
+            turns.redact(event.redacts)
             return
         verified = False
         if event.decrypted and event.sender == self.route["peer"]:
@@ -80,7 +79,7 @@ class MatrixTransport:
         def checkpoint(response):
             joined = response.rooms.join.get(self.route["room"])
             if joined and joined.timeline.limited:
-                turns.active = None
+                turns.interrupt_all()
             with db:
                 db.execute(
                     "INSERT OR REPLACE INTO cursor VALUES (1,?)", (response.next_batch,)
@@ -118,6 +117,7 @@ class MatrixTransport:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+                turns.interrupt_all()
         finally:
             await self.client.close()
 
