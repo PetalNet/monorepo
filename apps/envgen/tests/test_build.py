@@ -65,8 +65,31 @@ def test_the_example_site_file_loads():
     assert example.tile.size_m == 1008 and example.tile.vertices == 2017
 
 
+@pytest.mark.parametrize("restriction", [{"internal_only": True}, {"license_conflict": "delivery terms disagree"}])
+def test_restricted_sources_require_internal_build(site, tmp_path, restriction):
+    raw = json.loads(site.read_text())
+    raw["sources"]["imagery"].update(restriction)
+    site.write_text(json.dumps(raw))
+    out = tmp_path / "out"
+    with pytest.raises(SiteError, match="restricted sources: imagery"):
+        build(site, out)
+    assert not out.exists()
+    assert build(site, out, internal_build=True)["internal_only"] is True
+
+
+@pytest.mark.parametrize("field,value", [("internal-only", True), ("internal_only", "false"), ("license_conflict", "")])
+def test_malformed_delivery_terms_fail_before_acquisition(site, tmp_path, field, value):
+    raw = json.loads(site.read_text())
+    raw["sources"]["elevation"][field] = value
+    site.write_text(json.dumps(raw))
+    out = tmp_path / "out"
+    assert main(["build", str(site), "--out", str(out)]) == 1
+    assert not out.exists()
+
+
 def test_heightmap_rows_run_east_and_columns_run_north(site, tmp_path):
     manifest = build(site, tmp_path / "out")
+    assert manifest["internal_only"] is False
     heights = decoded_heights(tmp_path / "out", manifest)
     tile = load_site(site).tile
 

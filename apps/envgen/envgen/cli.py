@@ -17,10 +17,11 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("site", type=Path, help="path to site.json")
     build_parser.add_argument("--out", type=Path, required=True, help="directory for build artifacts")
     build_parser.add_argument("--cache", type=Path, help="directory for fetched sources (default: OUT/cache)")
+    build_parser.add_argument("--internal-build", action="store_true", help="allow restricted sources; never package this level for distribution")
     args = parser.parse_args(argv)
 
     try:
-        manifest = build(args.site, args.out, args.cache)
+        manifest = build(args.site, args.out, args.cache, internal_build=args.internal_build)
     except (SiteError, FileNotFoundError, RuntimeError) as error:
         print(f"envgen: {error}", file=sys.stderr)
         return 1

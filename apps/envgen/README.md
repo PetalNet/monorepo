@@ -35,21 +35,27 @@ uv run --locked envgen build site.json --out build/ --cache cache/
 | Macro colour  | the imagery, the sunlit ground and the classes  | `macro_colour.png`, low-passed at 12 m within each class; albedo when the site has a reflectance raster |
 | Detail        | the imagery, the sunlit ground and the classes  | `detail_ratio.png`: the photo over its own 12 m low-pass, per class, at about 0.5 m, as a power of two  |
 | Grain         | a survey orthophoto, the grass class            | `grain.png`: a tileable texture with the orthophoto's grass grain                                       |
-| <<<<<<< HEAD  |
 | Survey detail | a survey orthophoto, the sunlit ground, classes | `survey_detail.png`: weighted luminance detail in RGB, detail weight in alpha                           |
-| =======       |
-| Survey detail | a survey orthophoto, the sunlit ground, classes | `survey_detail.png`: the detail ratio at the orthophoto's pixel size, one channel                       |
-
-> > > > > > > envgen/foundation
-> > > > > > > | Surround | both rasters at coarse spacing, if asked for | `context_heightmap.png`, `context_colour.png` |
-> > > > > > > | Trees | the cover rasters, the classes, a survey, a mix | `trees.json`: one row per tree |
-> > > > > > > | Buildings | footprints, lidar, the photo, the classes | `buildings.json`: one record per building |
-> > > > > > > | Manifest | everything above | `build.json`: placement, georeference, stencil classes, hashes |
+| Surround      | both rasters at coarse spacing, if asked for    | `context_heightmap.png`, `context_colour.png`                                                           |
+| Trees         | the cover rasters, the classes, a survey, a mix | `trees.json`: one row per tree                                                                          |
+| Buildings     | footprints, lidar, the photo, the classes       | `buildings.json`: one record per building                                                               |
+| Manifest      | everything above                                | `build.json`: placement, georeference, stencil classes, hashes                                          |
 
 - A source is either a local raster (`"kind": "file"`) or an ArcGIS ImageServer
   (`"kind": "arcgis_imageserver"`), which covers USGS 3DEP elevation and many state imagery services.
   Only the tile window plus a 16 m margin is requested, and it is fetched once: the cache key is the service, the window
   and the spacing.
+- `sources.mask_imagery` accepts a local RGB+NIR raster with explicit band numbers. Outside opaque survey coverage,
+  its leaf-off imagery refines the grass, paving and soil masks without changing the source of seasonal colour.
+  The surface manifest records the fitted thresholds, source priority and native mask raster when a split is usable.
+  Use `attribution`, `license_url`, `license_conflict` and `internal_only` to retain delivery terms in the source registry.
+  The default build refuses sources marked `internal_only` or `license_conflict` before fetching or using the cache.
+  For private validation only, pass `--internal-build` to Python and `-InternalBuild` to `build-level.ps1`.
+  Restricted masks never produce a native raster export. `package.ps1` rejects internal, failed or legacy receipts.
+  Use a fresh Unreal work directory and empty archive destination for a distributable build. These checks use the
+  declarations in the site file; they do not grant redistribution rights or protect copies made outside envgen.
+- `sources.microsoft_buildings` and `sources.osm_features` accept separate WGS84 GeoJSON feature collections.
+  The vector reader preserves tags and marks positive Microsoft heights as estimates. These inputs do not replace measured geometry.
 - `sources.lidar` is optional: a `.las`/`.laz` file, or a public EPT point store
   (`"kind": "ept"`, in EPSG:3857). A store is read once; the points kept for the tile are cached,
   so later builds work offline. Where no ground return lies within 3 m, the elevation model was
