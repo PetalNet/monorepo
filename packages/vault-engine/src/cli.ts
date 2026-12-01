@@ -30,6 +30,7 @@ import {
 	TranscriptSource,
 	collectTranscripts,
 	ingestTranscripts,
+	redactTranscripts,
 	reindexTranscripts,
 } from "./transcripts.ts";
 
@@ -381,6 +382,16 @@ const commands = [
 			).pipe(
 				Command.withDescription(
 					"Write a transcript manifest into a private tier (default personal); a rerun adds nothing.",
+				),
+			),
+			Command.make("redact", {}, () =>
+				redactTranscripts.pipe(
+					Effect.tap(() => refresh),
+					Effect.flatMap(print),
+				),
+			).pipe(
+				Command.withDescription(
+					"Rescan the transcript store with the current rules and redact every flagged entry; prints counts only.",
 				),
 			),
 		]),

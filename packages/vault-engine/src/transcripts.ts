@@ -24,11 +24,12 @@ import { secretRules } from "./secrets.ts";
  * Agent session transcripts (Claude Code `.jsonl` files) as recallable episodes. `collect` runs on
  * the host that holds the transcripts and writes a manifest with one source per session and UTC
  * day, already filtered, so unfiltered text never leaves that host. A line the secret scan flags is
- * dropped whole, never redacted: what a pattern misses of a secret it half-matched would survive a
- * redaction. `ingest` writes the manifest into the transcript store on the vault host, outside the
- * repo, and indexes it; sources already in the vault are left alone, so a rerun adds nothing. Days
- * still being written are left for a later run, because a passage, once written, can never be
- * completed.
+ * dropped whole, never cut around the match: what a pattern misses of a secret it half-matched
+ * would survive. `ingest` writes the manifest into the transcript store on the vault host, outside
+ * the repo, and indexes it; sources already in the vault are left alone, so a rerun adds nothing. A
+ * passage the vault host's scan flags is redacted the same way, a whole entry at a time (see
+ * `redactPassage`), and `redact` applies that to the store when the rules improve. Days still being
+ * written are left for a later run, because a passage, once written, can never be completed.
  */
 
 const {
@@ -482,6 +483,106 @@ export const collectTranscripts = (
 		return report;
 	});
 
+/** What a redaction replaced: passages and entries, and how often each rule fired. Never content. */
+export interface Redactions {
+	sources: number;
+	passages: number;
+	entries: number;
+	rules: Record<string, number>;
+}
+
+const noRedactions = (): Redactions => ({ sources: 0, passages: 0, entries: 0, rules: {} });
+
+const ENTRY = /^(\d{2}:\d{2}:\d{2} )/;
+
+/**
+ * Replaces every entry of a passage the scan flags with `[REDACTED:<rules>]`, keeping its time. An
+ * entry is a line that starts with a time and the lines that continue it, so the whole message or
+ * tool line goes, never only the matched span. A passage still flagged once its entries are joined
+ * is replaced whole. Returns the text and the rules that fired, or nothing when it was clean.
+ */
+function redactPassage(
+	text: string,
+	scan: OutboundScanner = secretRules,
+): { text: string; entries: number; rules: string[] } | undefined {
+	if (scan([text]).length === 0) {
+		return undefined;
+	}
+
+	const entries: string[][] = [];
+
+	for (const line of text.split("\n")) {
+		const last = entries.at(-1);
+
+		if (last === undefined || ENTRY.test(line)) {
+			entries.push([line]);
+		} else {
+			last.push(line);
+		}
+	}
+
+	const fired = new Set<string>();
+	let count = 0;
+	const redacted = entries
+		.map((lines) => {
+			const entry = lines.join("\n");
+			const rules = scan([entry]);
+
+			if (rules.length === 0) {
+				return entry;
+			}
+
+			count++;
+			rules.forEach((rule) => fired.add(rule));
+
+			return `${ENTRY.exec(entry)?.[1] ?? ""}[REDACTED:${rules.join(",")}]`;
+		})
+		.join("\n");
+	const left = scan([redacted]);
+
+	if (left.length > 0) {
+		left.forEach((rule) => fired.add(rule));
+
+		return { text: `[REDACTED:${left.join(",")}]`, entries: entries.length, rules: [...fired] };
+	}
+
+	return { text: redacted, entries: count, rules: [...fired] };
+}
+
+/** A source with every flagged passage redacted, counted into `into`; the same source when clean. */
+function redactSource<A extends { readonly passages: Readonly<Record<string, string>> }>(
+	source: A,
+	into: Redactions,
+): A {
+	const before = into.passages;
+	const passages = Object.fromEntries(
+		Object.entries(source.passages).map(([id, text]) => {
+			const result = redactPassage(text);
+
+			if (result === undefined) {
+				return [id, text];
+			}
+
+			into.passages++;
+			into.entries += result.entries;
+
+			for (const rule of result.rules) {
+				into.rules[rule] = (into.rules[rule] ?? 0) + 1;
+			}
+
+			return [id, result.text];
+		}),
+	);
+
+	if (into.passages === before) {
+		return source;
+	}
+
+	into.sources++;
+
+	return { ...source, passages };
+}
+
 export interface IngestTranscriptsReport {
 	sources: number;
 	passages: number;
@@ -491,6 +592,8 @@ export interface IngestTranscriptsReport {
 	changed: string[];
 	/** Refused by the write checks, by source ID and reason. Never content. */
 	refused: { id: string; reason: string }[];
+	/** Passages redacted before they were written. */
+	redacted: Redactions;
 }
 
 /** Where transcript notes live: outside the repo, one folder per tier, never committed. */
@@ -565,6 +668,37 @@ export const readTranscripts = Effect.gen(function* () {
 	return found;
 });
 
+/**
+ * Rescans the transcript store with the current rules, rewrites every note with a passage they
+ * flag, redacted, and rebuilds the transcript index, all under the lock an ingest takes.
+ */
+export const redactTranscripts = Effect.scoped(
+	Effect.gen(function* () {
+		const vault = yield* Vault;
+
+		yield* vault.lock;
+
+		const report = { notes: 0, ...noRedactions() };
+		const all: { tier: Tier; source: Source }[] = [];
+
+		for (const { tier, source } of yield* readTranscripts) {
+			const redacted = redactSource(source, report);
+
+			report.notes++;
+
+			if (redacted !== source) {
+				yield* writeTranscript(vault.root, tier, redacted);
+			}
+
+			all.push({ tier, source: redacted });
+		}
+
+		yield* indexTranscripts(all, true);
+
+		return report;
+	}),
+);
+
 /** Rebuilds the transcript index from the transcript store, under the lock an ingest takes. */
 export const reindexTranscripts = Effect.scoped(
 	Effect.gen(function* () {
@@ -593,6 +727,7 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 		present: 0,
 		changed: [],
 		refused: [],
+		redacted: noRedactions(),
 	};
 	const added: { tier: Tier; source: Source }[] = [];
 
@@ -603,7 +738,8 @@ export const ingestTranscripts = Effect.fnUntraced(function* (
 			const view = yield* vault.view;
 			const indexed = yield* indexedTranscripts;
 
-			for (const input of sources) {
+			for (const manifest of sources) {
+				const input = redactSource(manifest, report.redacted);
 				const file = tiers
 					.map((each) => transcriptFile(vault.root, each, input.id))
 					.find((each) => existsSync(each));

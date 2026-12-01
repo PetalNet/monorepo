@@ -33,6 +33,10 @@ describe("secret rules", () => {
 		["a passphrase", `passphrase: ${["correct7", "horse9battery"].join("-")}`],
 		["an sshpass password", `sshpass -p '${["hunter", "2box"].join("")}' ssh root@host`],
 		["a curl user password", `curl -sk -u admin:${["pl41n", "text"].join("")} https://host/api`],
+		["a password in prose", `Temp password for the new account: \`${["Rk4m", "Wz8q"].join("")}\``],
+		["a quoted password in a sentence", `the password is '${["blue", "Kite7"].join("")}' for now`],
+		["an SSHPASS variable", `SSHPASS='${["tr0ut", "Lake"].join("")}' sshpass -e ssh root@host`],
+		["an exported password variable", `export DB_PASS=${["m4ple", "Tree"].join("")}`],
 	])("flags %s", (_, text) => {
 		expect(secretRules([text])).not.toEqual([]);
 	});
@@ -45,6 +49,20 @@ describe("secret rules", () => {
 		["an sshpass variable", 'sshpass -p "$PW" ssh root@host'],
 		["a curl user variable", 'curl -u "admin:$PASS" https://host/api'],
 		["a curl -u at the end of a line", "curl -sk https://host -u\n03:04:05 next line"],
+		[
+			"a command named after a password",
+			"Reset the password with `vault-drop` and `authentik-reset`",
+		],
+		["a password placeholder", "password: `<the new password>` and `$PASSWORD`"],
+		["a password flag", "set the password with `--password-stdin` instead"],
+		["a password from a variable", 'SSHPASS="$PW" sshpass -e ssh root@host'],
+		["a password from a command", "export DB_PASS=$(vault get db-pass)"],
+		["a boolean password setting", "MYSQL_ALLOW_EMPTY_PASSWORD=yes"],
+		["the passwd file", 'cat /etc/passwd | grep -E "agent1|janet2"'],
+		["a password file path", "PGPW=$(tr -d '\\n' < /srv/db/postgres-password | sed 's/x1//')"],
+		["a selector near a password", "const pwd = p.locator('input[type=\"password\"]').first();"],
+		["a later sentence", "Drop the password) then watch `deploy-2.log` for errors"],
+		["a password variable name", "PASSWORD=ADMIN_PASSWORD"],
 	])("leaves %s alone", (_, text) => {
 		expect(secretRules([text])).toEqual([]);
 	});
