@@ -58,4 +58,3 @@ Without a jobs file it leaves them alone; a malformed one fails the run, and pau
 On .14 itself, as the docker user's `kuma-sync.timer` (hourly, `--apply --host local`), from a release of main in
 `~/releases/kuma-sync/<commit>` with a `current` link. The unit, timer and deploy steps are in PetalNet/petalnet-infra
 `scripts/kuma-sync`. Run it by hand from 202 or a checkout with the default `--host` for a dry run over ssh.
-
