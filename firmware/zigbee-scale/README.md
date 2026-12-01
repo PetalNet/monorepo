@@ -26,6 +26,8 @@ In Home Assistant, open **Settings → Devices & services → Zigbee Home Automa
 
 Endpoint 10 exposes Analog Input `presentValue` in kg and Power Configuration `batteryPercentageRemaining` in half-percent units. The battery percentage estimates charge from voltage; it is not a fuel gauge, particularly while USB is charging. The first boot reports battery; weight is unknown until a stable load is observed. Reports go directly to coordinator endpoint 1. A queued report is not proof that Home Assistant received it.
 
+The device advertises its receiver on during radio sessions so the parent can answer a secure rejoin directly. It remains an end device, not a router. On battery, deep sleep switches the radio off; do not rely on inbound commands being buffered while it sleeps. The stock 64-minute child aging timeout and 3-second keepalive apply while the stack runs. After a long sleep it must reattach. Only the latest undelivered weight is retained: a new accepted weight replaces it, and idle timer wakes do not bring up the radio just to retry.
+
 ## Check the physical build
 
 After each wake the logger allows ten seconds for an awake USB data host to enumerate, polling the stock display during that window. Once detected, host frames keep the logger and serial port awake between weigh-ins even with the serial monitor closed. This detects USB data, not VBUS: a charger, charge-only cable or suspended bus cannot keep the board awake. The same ten-second window runs on battery before the five-second timer sleep, increasing idle draw. The HX711 stays powered down between acquisitions. The serial `deepSleeps` counter counts sleep entries since the last cold reset.

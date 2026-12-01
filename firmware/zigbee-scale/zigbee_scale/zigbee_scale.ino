@@ -93,7 +93,8 @@ void radioSession(bool service) {
     weight.seedBattery(volts);
     weight.seed(lastKg);
     Zigbee.addEndpoint(&weight);
-    Zigbee.setRxOnWhenIdle(false);
+    // The parent must send rejoin replies directly during this awake radio session.
+    Zigbee.setRxOnWhenIdle(true);
     Zigbee.setTimeout(pdMS_TO_TICKS(30000));
     esp_zb_cfg_t cfg = ZIGBEE_DEFAULT_ED_CONFIG();
     bool started = Zigbee.begin(&cfg);
