@@ -64,7 +64,7 @@ export function sourceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sourc
 		),
 		ampCmd: envOr(env, "QUOTA_AMP_CMD", "amp"),
 		localLlmUrl: envOr(env, "QUOTA_LOCAL_LLM_URL", "http://10.10.10.152:8080"),
-		localLlmKeyFile: localLlmKeyFile || undefined,
+		localLlmKeyFile: localLlmKeyFile === "" ? undefined : localLlmKeyFile,
 		vaultCmd: envOr(env, "QUOTA_VAULT_CMD", "vault"),
 		cfVaultKey: envOr(env, "QUOTA_CF_VAULT_KEY", "cf-janet-full-token"),
 		cfAccountId: envOr(env, "QUOTA_CF_ACCOUNT_ID", DEFAULT_CF_ACCOUNT_ID),

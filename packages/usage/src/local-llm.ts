@@ -31,7 +31,9 @@ export async function readLocalLlm(config: SourceConfig, deps: SourceDeps): Prom
 			try {
 				const key = deps.readFile(config.localLlmKeyFile).trim();
 
-				if (key !== "") headers = { Authorization: `Bearer ${key}` };
+				if (key !== "") {
+					headers = { Authorization: `Bearer ${key}` };
+				}
 			} catch {
 				// Report the configuration error below without exposing the path or its contents.
 			}
