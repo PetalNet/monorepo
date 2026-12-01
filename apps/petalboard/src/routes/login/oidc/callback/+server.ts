@@ -6,15 +6,17 @@ import {
 	exchangeOidcCode,
 	findOrCreateOidcUser,
 	getOidcConfig,
+	getOidcTransactionCookie,
 	safeRedirectPath,
 	sameOidcValue,
 } from "#lib/server/oidc.ts";
 import { prisma } from "#lib/server/prisma.ts";
 
 export const GET = async ({ url, cookies }) => {
-	const transaction = decodeTransaction(cookies.get("oidc_tx"));
+	const { name, ...scope } = getOidcTransactionCookie();
+	const transaction = decodeTransaction(cookies.get(name));
 
-	cookies.delete("oidc_tx", { path: "/login/oidc" });
+	cookies.delete(name, scope);
 
 	if (
 		url.searchParams.has("error") ||
@@ -55,7 +57,6 @@ export const GET = async ({ url, cookies }) => {
 
 		await createSession(user.id, cookies);
 
-		// Checked again here: a sibling subdomain can plant its own oidc_tx cookie.
 		throw redirect(303, safeRedirectPath(transaction.redirectTo, url.origin));
 	} catch (cause) {
 		if (cause && typeof cause === "object" && "status" in cause) {

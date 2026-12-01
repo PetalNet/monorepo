@@ -58,6 +58,13 @@ export function getOidcConfig() {
 	return config();
 }
 
+export function getOidcTransactionCookie() {
+	// The __Host- prefix prevents sibling subdomains from setting the production cookie.
+	return process.env.NODE_ENV === "development"
+		? { name: "oidc_tx_dev", path: "/login/oidc", secure: false }
+		: { name: "__Host-oidc_tx", path: "/", secure: true };
+}
+
 function pkceChallenge(verifier: string): string {
 	return createHash("sha256").update(verifier).digest("base64url");
 }
@@ -89,7 +96,7 @@ export function decodeTransaction(value: string | undefined): OidcTransaction | 
 // Where a host lands after login: a path on this origin, or the dashboard. Parsing against the
 // origin rejects absolute and protocol-relative targets, including `/\evil` and `/.//evil`.
 export function safeRedirectPath(value: unknown, origin: string): string {
-	// The path rides in the oidc_tx cookie; a long one would push it past the browser's 4 KB limit.
+	// The path rides in the transaction cookie; a long one would push it past the browser's 4 KB limit.
 	if (typeof value !== "string" || !value.startsWith("/") || value.length > 512) {
 		return "/dashboard";
 	}

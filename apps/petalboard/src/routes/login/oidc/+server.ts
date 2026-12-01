@@ -1,6 +1,11 @@
 import { error, redirect } from "@sveltejs/kit";
 
-import { beginOidcLogin, getOidcConfig, safeRedirectPath } from "#lib/server/oidc.ts";
+import {
+	beginOidcLogin,
+	getOidcConfig,
+	getOidcTransactionCookie,
+	safeRedirectPath,
+} from "#lib/server/oidc.ts";
 
 export const GET = async ({ cookies, url }) => {
 	if (!getOidcConfig()) {
@@ -10,12 +15,12 @@ export const GET = async ({ cookies, url }) => {
 	try {
 		const redirectTo = safeRedirectPath(url.searchParams.get("redirectTo"), url.origin);
 		const login = await beginOidcLogin(redirectTo);
+		const { name, ...scope } = getOidcTransactionCookie();
 
-		cookies.set("oidc_tx", login.transaction, {
-			path: "/login/oidc",
+		cookies.set(name, login.transaction, {
+			...scope,
 			httpOnly: true,
 			sameSite: "lax",
-			secure: process.env.NODE_ENV === "production",
 			maxAge: 10 * 60,
 		});
 
