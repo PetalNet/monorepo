@@ -180,22 +180,28 @@ export const operations = [
 				const vault = yield* Vault;
 				const view = yield* vault.view;
 				const allowed = yield* readableTiers;
+
 				for (const ref of replacedBy === undefined ? [id] : [id, replacedBy]) {
 					const home = view.locate(ref);
+
 					if (home?.kind !== "sources" || !allowed.includes(home.tier)) {
 						return yield* new WriteRejected({ message: "Record unavailable" });
 					}
 				}
+
 				const flagged = yield* vault.retireSource(
 					id,
 					replacedBy === undefined
 						? { status: "retracted", reason }
 						: { status: "replaced", replacedBy, reason },
 				);
+
 				yield* refresh;
+
 				return {
 					flagged: flagged.filter((claim) => {
 						const home = view.locate(claim);
+
 						return home?.kind === "claims" && allowed.includes(home.tier);
 					}),
 				};
@@ -258,18 +264,21 @@ export const vaultApi = (authenticate: ReturnType<typeof parseGrants>) =>
 			Effect.gen(function* () {
 				const request = yield* HttpServerRequest.HttpServerRequest;
 				const principal = authenticate(request.headers["authorization"]);
+
 				if (!principal) {
 					return HttpServerResponse.empty({
 						status: 401,
 						headers: { "www-authenticate": "Bearer" },
 					});
 				}
+
 				if (
 					request.headers["mcp-session-id"] !== undefined ||
 					request.headers["last-event-id"] !== undefined
 				) {
 					return HttpServerResponse.empty({ status: 400 });
 				}
+
 				return yield* Effect.provideService(app, VaultPrincipal, principal);
 			}).pipe(loopbackOnly),
 	});

@@ -61,16 +61,20 @@ describe("migration", () => {
 			const at = yield* file(yield* tempDir, "notes.md", "First edition.");
 			const report = yield* migrate([document(at, { notePath: "research/Notes.md" })], []);
 			const id = report.migrated[0]?.id ?? "";
+
 			yield* writeText(at, "Second edition.");
 			const replace = migrate([document(at)], []);
+
 			expect(
 				yield* Effect.flip(
 					replace.pipe(Effect.provideService(VaultPrincipal, { agent: "peer", tiers: ["shared"] })),
 				),
 			).toBeInstanceOf(WriteRejected);
+
 			expect(Object.keys((yield* state("shared")).sources)).toEqual([id]);
 			expect(yield* source(id)).toMatchObject({ status: "active", notePath: "research/Notes.md" });
 			const replacement = yield* replace;
+
 			expect(yield* source(replacement.migrated[0]?.id ?? "")).toMatchObject({
 				owner: "janet",
 				notePath: "research/Notes.md",

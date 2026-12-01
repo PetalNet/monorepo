@@ -21,18 +21,23 @@ export function parseGrants(json: string) {
 	const grants = new Map<string, AgentPrincipal>();
 	const agents = new Set<string>();
 	const parsed = Schema.decodeOption(Grants)(json, { onExcessProperty: "error" });
+
 	if (Option.isNone(parsed)) {
 		throw new Error("Invalid vault agent grants");
 	}
+
 	for (const grant of parsed.value) {
 		if (grants.has(grant.sha256) || agents.has(grant.agent)) {
 			throw new Error("Invalid vault agent grants");
 		}
+
 		agents.add(grant.agent);
 		grants.set(grant.sha256, { agent: grant.agent, tiers: grant.tiers ?? ["shared"] });
 	}
+
 	return (header: string | undefined) => {
 		const token = /^Bearer ([a-zA-Z0-9_-]{32,128})$/i.exec(header ?? "")?.[1];
+
 		return token === undefined
 			? undefined
 			: grants.get(createHash("sha256").update(token).digest("hex"));
@@ -50,7 +55,9 @@ export const loadAuthentication = Effect.fnUntraced(function* (
 	if (file === undefined) {
 		return (): AgentPrincipal => ({ agent: serverAgent, tiers });
 	}
+
 	const json = yield* (yield* FileSystem.FileSystem).readFileString(file);
+
 	return yield* Effect.try({
 		try: () => parseGrants(json),
 		catch: () => new WriteRejected({ message: "Invalid vault agent grants" }),

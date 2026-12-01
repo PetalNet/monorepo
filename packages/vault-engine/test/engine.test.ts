@@ -39,6 +39,7 @@ describe("documents", () => {
 			const cite = yield* addClaim("shared", claimInput("Another interpretation.")).pipe(
 				Effect.provideService(VaultPrincipal, peer),
 			);
+
 			expect(cite.owner).toBe(peer.agent);
 			expect(cite.agent).toBe(peer.agent);
 			const append = write("shared", (tx) => tx.addPassage(SOURCE, "New wording."));
@@ -48,11 +49,13 @@ describe("documents", () => {
 			const retire = write("shared", (tx) =>
 				tx.setSourceStatus(SOURCE, { status: "retracted", reason: "Test." }),
 			);
+
 			for (const change of [Effect.asVoid(append), Effect.asVoid(replace), Effect.asVoid(retire)]) {
 				expect(
 					yield* Effect.flip(change.pipe(Effect.provideService(VaultPrincipal, peer))),
 				).toBeInstanceOf(WriteRejected);
 			}
+
 			expect((yield* state("shared")).sources[SOURCE]?.status).toBe("active");
 			expect((yield* state("shared")).claims[original.id]?.status).toBe("active");
 			expect(yield* append).toMatch(/^p-/);

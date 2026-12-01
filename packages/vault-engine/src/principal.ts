@@ -23,11 +23,13 @@ export const requireReadableRefs = (view: VaultView, ids: readonly string[]) =>
 			principal &&
 			ids.some((id) => {
 				const tier = id.startsWith("memory/") ? "agent" : view.locate(id)?.tier;
+
 				return tier === undefined || !principal.tiers.includes(tier);
 			})
 		) {
 			return Effect.fail(new WriteRejected({ message: "Record unavailable" }));
 		}
+
 		return Effect.void;
 	});
 

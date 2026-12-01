@@ -146,6 +146,7 @@ export const captureSource = Effect.fnUntraced(function* (tier: Tier, ref: strin
 
 	if (existing) {
 		yield* checkSource(view, existing);
+
 		return existing;
 	}
 
@@ -322,6 +323,7 @@ const upsertTopics = Effect.fnUntraced(function* (tx: Tx, topics: readonly Topic
 		const title = oneLine(topic.title);
 		const id = ids.get(title) ?? "";
 		const existing = tx.state.topics[id];
+
 		// Adding a claim to an existing topic does not require editing that topic's record.
 		if (
 			existing &&
@@ -332,6 +334,7 @@ const upsertTopics = Effect.fnUntraced(function* (tx: Tx, topics: readonly Topic
 		) {
 			continue;
 		}
+
 		const hubTitle = topic.hub === undefined ? undefined : oneLine(topic.hub);
 		const hub =
 			hubTitle === undefined ? existing?.hub : (ids.get(hubTitle) ?? topicId(tx, hubTitle, ids));
@@ -391,6 +394,7 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 
 	for (const id of [...quoted.map((passage) => passage.source), ...(input.reused ?? [])]) {
 		const home = view.locate(id);
+
 		if (!home || !visible.includes(home.tier)) {
 			return yield* new WriteRejected({
 				message: `${id} is not in the vault; capture the source before the run`,
@@ -497,10 +501,12 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 						? { rel: link.rel, target: passage.source, passage: passage.passage }
 						: { rel: link.rel, target: claimIds.get(link.to) ?? link.to };
 				});
+
 				yield* requireReadableRefs(
 					tx,
 					links.map((link) => link.target),
 				);
+
 				const body = {
 					text: claim.text,
 					topic,
@@ -584,7 +590,9 @@ export const researchRun = Effect.fnUntraced(function* (tier: Tier, input: Resea
 			}
 
 			const answer = input.answer.map((key) => claimIds.get(key) ?? key);
+
 			yield* requireReadableRefs(tx, [...answer, ...reused]);
+
 			return yield* tx.putRun({
 				id,
 				question: oneLine(input.question),

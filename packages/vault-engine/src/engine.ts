@@ -268,12 +268,14 @@ function makeTx(
 		const input = yield* checked(schema, record);
 		const prior = state[kind][input.id];
 		const owner = prior?.owner ?? (prior && "agent" in prior ? prior.agent : undefined);
+
 		if (
 			(prior && (owner === undefined ? !localAdmin : owner !== agent)) ||
 			(input.owner !== undefined && input.owner !== agent)
 		) {
 			return yield* reject("Only the record owner may change it");
 		}
+
 		const valid = { ...input, owner: agent };
 
 		(state[kind] as Record<string, unknown>)[valid.id] = valid;
@@ -509,6 +511,7 @@ function makeTx(
 				if ((current.owner ?? current.agent) !== agent) {
 					continue;
 				}
+
 				const retired = retiredSources(view, current);
 				const known = current.stale?.sources ?? [];
 
@@ -745,6 +748,7 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 			author: `${agent}@${config.host ?? os.hostname()}`,
 			seconds,
 		});
+
 		cache = undefined;
 	});
 
@@ -752,10 +756,13 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 		Effect.scoped(
 			Effect.gen(function* () {
 				const principal = yield* VaultPrincipal;
+
 				if (principal && !principal.tiers.includes(tier)) {
 					return yield* reject("Tier is not accessible");
 				}
+
 				const agent = principal?.agent ?? config.agent;
+
 				yield* repo.lock;
 				yield* repo.pull;
 

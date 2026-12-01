@@ -435,9 +435,11 @@ const search = <A extends { readonly rank: number }>(
 			if (name === "memory" && !allowed.includes("agent")) {
 				continue;
 			}
+
 			if (name === "transcripts" && allowed.every((tier) => tier === "shared")) {
 				continue;
 			}
+
 			const file = pathOf(vault.root, name);
 
 			if (!(yield* fs.exists(file))) {
@@ -472,11 +474,14 @@ type Recall<A> = Effect.Effect<readonly A[], PlatformError, Vault | FileSystem.F
  */
 const rankSql = (table: "claim_fts" | "passage_fts", scoped: boolean) => {
 	const text = table === "claim_fts" ? 1 : 2;
+
 	if (!scoped) {
 		return `bm25(${table}, ${text === 1 ? "0.0" : "0.0, 0.0"}, 1.0, 0.5)`;
 	}
+
 	const hits = (col: number, field: string) =>
 		`(length(highlight(${table}, ${String(col)}, '+', '')) - length(${table}.${field}))`;
+
 	return `-(2 * ${hits(text, "text")} + ${hits(text + 1, "context")})`;
 };
 
