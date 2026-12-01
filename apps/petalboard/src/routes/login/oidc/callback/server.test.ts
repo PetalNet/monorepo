@@ -18,6 +18,7 @@ describe("OIDC callback", () => {
 		vi.stubEnv("OIDC_ISSUER", "https://auth.example.test");
 		vi.stubEnv("OIDC_CLIENT_ID", "test-client");
 		vi.stubEnv("OIDC_CLIENT_SECRET", "test-secret");
+
 		const fetcher = vi
 			.spyOn(globalThis, "fetch")
 			.mockResolvedValue(new Response(null, { status: 500 }));
