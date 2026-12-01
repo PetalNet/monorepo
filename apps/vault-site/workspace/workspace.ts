@@ -4,7 +4,14 @@ const left = document.querySelector(".left.sidebar");
 const right = document.querySelector(".right.sidebar");
 const slug = document.body.dataset["slug"] ?? "";
 const root = new URL("../", import.meta.url);
-const url = (s: string) => new URL(s.split("/").map(encodeURIComponent).join("/"), root).href;
+const url = (s: string) => {
+	const target = new URL(root);
+
+	target.pathname += s.split("/").map(encodeURIComponent).join("/");
+
+	return target.href;
+};
+
 const cache = new Map<string, Promise<unknown>>();
 
 function load<T>(name: string): Promise<T> {
@@ -76,6 +83,11 @@ function dot(
 	current = false,
 ) {
 	const a = svg("a", { href: url(note[0]), "aria-label": note[1] });
+
+	if (current) {
+		a.setAttribute("aria-current", "page");
+	}
+
 	const title = svg("title", {});
 
 	title.textContent = note[1];
@@ -123,6 +135,35 @@ function openPanel(title: string) {
 	return dialog;
 }
 
+function pagedNotes(pages: Page[], paths = false) {
+	const container = el("div");
+	const list = el("ul");
+	let offset = 0;
+	const more = button("Show more notes", appendBatch);
+
+	function appendBatch() {
+		for (const [s, title] of pages.slice(offset, offset + 40)) {
+			const li = el("li");
+			const a = link(s, title);
+
+			if (paths) {
+				a.append(el("small", s));
+			}
+
+			li.append(a);
+			list.append(li);
+		}
+
+		offset += 40;
+		more.hidden = offset >= pages.length;
+	}
+
+	container.append(list, more);
+	appendBatch();
+
+	return container;
+}
+
 function search() {
 	const panel = openPanel("Search notes");
 	const input = el("input");
@@ -133,7 +174,7 @@ function search() {
 	const status = el("p", "Type a word to find notes.");
 
 	status.setAttribute("role", "status");
-	const results = el("ul");
+	const results = el("div");
 
 	panel.append(input, status, results);
 	input.focus();
@@ -162,9 +203,15 @@ function search() {
 					load<Page[]>("pages"),
 					Promise.all(
 						terms.map(async (t) => {
-							const shard = await load<Record<string, number[]>>(`words-${String(bucket(t))}`);
+							const shard = await load<Record<string, number[]>>(
+								`words-${String(bucket(t.slice(0, 2)))}`,
+							);
 
-							return new Set(Object.hasOwn(shard, t) ? shard[t] : []);
+							return new Set(
+								Object.entries(shard)
+									.filter(([word]) => word.startsWith(t))
+									.flatMap(([, ids]) => ids),
+							);
 						}),
 					),
 				]);
@@ -173,25 +220,20 @@ function search() {
 					return;
 				}
 
-				const matches = pages
-					.map(([s, title], id) => ({
-						s,
-						title,
-						rank: title.toLowerCase().includes(q) ? 2 : shards.every((set) => set.has(id)) ? 1 : 0,
-					}))
-					.filter((m) => m.rank)
-					.toSorted((a, b) => b.rank - a.rank);
+				const smallest = shards.reduce((a, b) => (a.size < b.size ? a : b));
+				const matches = [...smallest]
+					.filter((id) => shards.every((set) => set.has(id)))
+					.flatMap((id) => (pages[id] ? [pages[id]] : []));
+				const score = ([, title]: Page) => Number(title.toLowerCase().includes(q));
 
-				status.textContent = `${matches.length > 40 ? "First 40 of " : ""}${String(matches.length)} notes`;
+				status.textContent = `${String(matches.length)} notes`;
 
-				for (const { s, title } of matches.slice(0, 40)) {
-					const li = el("li");
-					const a = link(s, title);
-
-					a.append(el("small", s));
-					li.append(a);
-					results.append(li);
-				}
+				results.append(
+					pagedNotes(
+						matches.toSorted((a, b) => score(b) - score(a)),
+						true,
+					),
+				);
 			} catch {
 				if (run === seq) {
 					status.textContent = "Search could not load. Edit your search to retry.";
@@ -224,7 +266,7 @@ async function globalGraph() {
 		}
 
 		const byId = new Map(points.map(([id, x, y]) => [id, [x, y] as const]));
-		const alone = pages.map((_, i) => i).filter((i) => !byId.has(i));
+		const alone = pages.filter((_, i) => !byId.has(i));
 
 		status.textContent = `${String(pages.length)} notes · ${String(edges.length)} connections`;
 		const tools = el("div");
@@ -241,6 +283,10 @@ async function globalGraph() {
 			zoom = Math.max(1, Math.min(8, zoom * by));
 			view.style.width = `${String(zoom * 100)}%`;
 			view.style.height = view.style.width;
+
+			for (const circle of view.querySelectorAll("circle")) {
+				circle.setAttribute("r", String(r / zoom));
+			}
 		};
 
 		tools.append(
@@ -252,12 +298,20 @@ async function globalGraph() {
 			}),
 		);
 
-		const xs = points.map((p) => p[1]),
-			ys = points.map((p) => p[2]);
-		const xmin = Math.min(0, ...xs),
-			ymin = Math.min(0, ...ys);
-		const w = Math.max(1, ...xs) - xmin;
-		const h = Math.max(1, ...ys) - ymin;
+		let xmin = points[0]?.[1] ?? 0;
+		let xmax = xmin;
+		let ymin = points[0]?.[2] ?? 0;
+		let ymax = ymin;
+
+		for (const [, x, y] of points) {
+			xmin = Math.min(x, xmin);
+			xmax = Math.max(x, xmax);
+			ymin = Math.min(y, ymin);
+			ymax = Math.max(y, ymax);
+		}
+
+		const w = Math.max(0.01, xmax - xmin);
+		const h = Math.max(0.01, ymax - ymin);
 		const r = Math.max(w, h) / 250;
 
 		view.setAttribute("viewBox", [xmin - 3 * r, ymin - 3 * r, w + 6 * r, h + 6 * r].join(" "));
@@ -288,33 +342,10 @@ async function globalGraph() {
 				return;
 			}
 
-			const list = el("ul");
-
-			let offset = 0;
-			const more = button("Show more notes", appendBatch);
-
-			function appendBatch() {
-				for (const id of alone.slice(offset, offset + 40)) {
-					const li = el("li");
-
-					const page = pages[id];
-
-					if (page) {
-						li.append(link(...page));
-					}
-
-					list.append(li);
-				}
-
-				offset += 40;
-				more.hidden = offset >= alone.length;
-			}
-
-			details.append(list, more);
-			appendBatch();
+			details.append(pagedNotes(alone));
 		});
 
-		panel.append(tools, frame, details);
+		panel.append(tools, details, frame);
 	} catch {
 		status.textContent = "The graph could not load. Close and reopen it to retry.";
 	}
@@ -337,8 +368,9 @@ async function localGraph() {
 			viewBox: "0 0 220 144",
 			"aria-label": "This note and its linked notes",
 		});
-		const positions = notes.map((_, i) => {
-			const a = (2 * Math.PI * i) / notes.length - 0.8;
+		const visible = notes.slice(0, 24);
+		const positions = visible.map((_, i) => {
+			const a = (2 * Math.PI * i) / visible.length - 0.8;
 
 			return [110 + 80 * Math.cos(a), 72 + 51 * Math.sin(a)] as const;
 		});
@@ -360,8 +392,22 @@ async function localGraph() {
 
 		status.textContent =
 			notes.length > 0
-				? `${String(notes.length)} linked ${notes.length === 1 ? "note" : "notes"}`
+				? `${visible.length < notes.length ? "Showing 24 of " : ""}${String(notes.length)} linked ${notes.length === 1 ? "note" : "notes"}`
 				: "No linked notes";
+
+		if (visible.length < notes.length) {
+			const all = el("details");
+
+			all.append(el("summary", "All linked notes"));
+
+			all.addEventListener("toggle", () => {
+				if (all.open && all.children.length === 1) {
+					all.append(pagedNotes(notes));
+				}
+			});
+
+			section.append(all);
+		}
 	} catch {
 		status.textContent = "Local graph unavailable.";
 	}
@@ -373,7 +419,7 @@ async function localGraph() {
 	);
 }
 
-if (left && right && slug) {
+if (left && slug) {
 	const nav = el("nav");
 
 	nav.className = "vault-nav";
@@ -396,6 +442,7 @@ if (left && right && slug) {
 
 		if (slug.startsWith(`${dir}/`)) {
 			a.classList.add("selected");
+			a.setAttribute("aria-current", "location");
 		}
 
 		files.append(a);
@@ -412,7 +459,7 @@ if (left && right && slug) {
 	left.append(nav);
 
 	document.addEventListener("keydown", (e) => {
-		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+		if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
 			e.preventDefault();
 
 			if (!document.querySelector(".vault-dialog[open]")) {
@@ -421,5 +468,7 @@ if (left && right && slug) {
 		}
 	});
 
-	await localGraph();
+	if (right) {
+		await localGraph();
+	}
 }

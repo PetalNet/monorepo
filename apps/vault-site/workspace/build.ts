@@ -34,7 +34,7 @@ const edges: Graph["edges"] = [];
 
 for (const [id, [, page]] of entries.entries()) {
 	for (const term of new Set(words([page.title, page.content, ...page.tags].join(" ")))) {
-		const shard = terms[bucket(term)];
+		const shard = terms[bucket(term.slice(0, 2))];
 
 		if (shard) {
 			const idsForTerm = shard.get(term);
@@ -48,7 +48,8 @@ for (const [id, [, page]] of entries.entries()) {
 	}
 
 	for (const link of page.links) {
-		const other = ids.get(link) ?? ids.get(`${link.replace(/\/$/, "")}/index`);
+		const folder = link.replace(/\/$/, "");
+		const other = ids.get(link) ?? ids.get(folder ? `${folder}/index` : "index");
 
 		if (other === undefined || other === id || neighbors[id]?.has(other)) {
 			continue;
