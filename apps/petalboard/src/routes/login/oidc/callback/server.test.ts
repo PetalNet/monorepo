@@ -61,6 +61,7 @@ describe("OIDC callback", () => {
 			path: "/",
 			secure: true,
 		});
+
 		expect(fetcher).not.toHaveBeenCalled();
 	});
 
@@ -75,6 +76,7 @@ describe("OIDC callback", () => {
 		await expect(GET(callbackEvent("expected", "__Host-oidc_tx"))).rejects.toMatchObject({
 			status: 503,
 		});
+
 		expect(fetcher).toHaveBeenCalledWith(
 			"https://auth.example.test/.well-known/openid-configuration",
 		);
