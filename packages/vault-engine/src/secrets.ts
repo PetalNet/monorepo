@@ -10,7 +10,21 @@ interface Rule {
 	/** Capture group holding the secret, checked against `entropy` when set. */
 	group?: number;
 	entropy?: number;
+	/** A further test of the captured value, for rules whose shape alone matches prose too. */
+	check?: (value: string) => boolean;
 }
+
+/**
+ * A password written in prose or a shell variable: something a person would type, not a word,
+ * placeholder, variable, path, flag or option value.
+ */
+const typedPassword = (value: string) =>
+	/\p{L}/u.test(value) &&
+	/[\d!@#%^&*+=?~]/.test(value) &&
+	!/^[-$<{%/~.\\[*+(]/.test(value) &&
+	!/^(?:true|false|yes|no|none|null|redacted)$/i.test(value) &&
+	!/^[A-Z][A-Z0-9_]*$/.test(value) &&
+	!/\.{3}|…/.test(value);
 
 const rules: Rule[] = [
 	{ id: "private-key", pattern: /-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----/g },
@@ -61,6 +75,26 @@ const rules: Rule[] = [
 		id: "sshpass-password",
 		pattern: /\bsshpass\s+-p\s*["']?([^\s"'$][^\s"']{3,})/g,
 		group: 1,
+	},
+	{
+		// A password variable given a value: `SSHPASS='…'`, `export DB_PASS=…`, or printed as
+		// `TEMP_PASSWORD:…` or `TEMP_PW:…`. A bare `PASS:` is test-runner output, so the colon needs a
+		// full word or a whole `PW` segment.
+		id: "password-variable",
+		pattern:
+			/\b(?:[A-Za-z0-9_]*PASS(?:WORD|WD|PHRASE)?\s*=|(?:[A-Za-z0-9_]*PASS(?:WORD|WD|PHRASE)|(?:[A-Za-z0-9]+_)*PWD?)\s*[=:])\s*["']?([^\s"'`;&|)]{4,})/g,
+		group: 1,
+		check: typedPassword,
+	},
+	{
+		// A password quoted in prose: "Password `…`", "the temp password is '…'", "password (`…`)". The
+		// keyword is a word of its own, not part of a path or variable, and the value is the next
+		// quoted token within a short gap that does not leave the phrase.
+		id: "prose-password",
+		pattern:
+			/(?<![\w/$.-])pass(?:word|wd|phrase)(?![\w/.-])[^\n`'").,;?!]{0,24}?[`'"]([^\s`'"]{6,64})[`'"]/gi,
+		group: 1,
+		check: typedPassword,
 	},
 	{
 		id: "curl-user-password",
@@ -127,7 +161,8 @@ function scanSecrets(text: string): SecretFinding[] {
 
 			if (
 				candidate !== undefined &&
-				(rule.entropy === undefined || plausibleSecret(candidate, rule.entropy))
+				(rule.entropy === undefined || plausibleSecret(candidate, rule.entropy)) &&
+				(rule.check === undefined || rule.check(candidate))
 			) {
 				findings.push({ rule: rule.id, index: match.index });
 			}

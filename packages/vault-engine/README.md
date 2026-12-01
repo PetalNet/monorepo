@@ -206,10 +206,15 @@ transcripts are, so only filtered text leaves that host.
 format as a source note, outside the repo. Transcripts are large and written once, so they are
 never committed, and they have their own index, `<root>/transcripts.sqlite`, which an ingest adds
 to and `vault reindex --transcripts` rebuilds; rebuilding the claim index after a write never
-touches them. Each source is checked against its schema and secret-scanned whole before its note is
-written. A source already in the vault is skipped and passages are never rewritten, so a rerun adds
-nothing; a present source whose passages differ is listed as `changed`. A claim cannot cite a
-transcript; quote what it showed in a `direct` source instead.
+touches them. Each source is checked against its schema and secret-scanned before its note is
+written: a passage the scan flags has each flagged entry (a timed line and its continuation lines)
+replaced by `[REDACTED:<rules>]`, keeping its time, and a passage still flagged after that is
+replaced whole; the report counts redactions by rule, never content. A source already in the vault
+is skipped and passages are never rewritten, so a rerun adds nothing; a present source whose
+passages differ is listed as `changed`. When the rules improve, `vault transcripts redact` rescans
+the whole store, rewrites every note with a newly flagged passage the same way and rebuilds the
+transcript index. A claim cannot cite a transcript; quote what it showed in a `direct` source
+instead.
 
 ## Agent memory, read in place
 

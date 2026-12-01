@@ -10,7 +10,9 @@ import {
 	TranscriptSource,
 	collectTranscripts,
 	ingestTranscripts,
+	redactTranscripts,
 	reindexTranscripts,
+	writeTranscript,
 } from "../src/transcripts.ts";
 import { readText, remove, state, tempDir, test, writeText } from "./tools.ts";
 
@@ -318,5 +320,107 @@ describe("transcripts", () => {
 
 			expect(report).toMatchObject({ refused: 0, passagesRefused: 1, sources: 0, passages: 0 });
 			expect(yield* readText(out)).toBe("");
+		}));
+
+	// Built at run time, so this file holds no password a scanner would flag.
+	const PASSWORD = ["Rk4m", "Wz8q"].join("");
+	const leaky = [
+		"07:01:02 user: make the account",
+		`07:01:09 assistant: Done. Temp password for it: \`${PASSWORD}\``,
+		"it expires tomorrow",
+		"07:01:15 call Bash: curl -s https://auth.example/api/users",
+	].join("\n");
+
+	test("ingest stores a flagged passage redacted instead of refusing its source", () =>
+		Effect.gen(function* () {
+			const source = {
+				id: "doc-aaaaaaaaaaaaaaa1",
+				kind: "transcript" as const,
+				title: "Transcript 2026-07-01 session 12345678",
+				origin: "~/.claude/projects/x/12345678.jsonl",
+				sourceType: "PRIMARY" as const,
+				captured: "2026-07-01T07:01:02.000Z",
+				passages: { t1: leaky, t2: "07:05:00 user: thanks" },
+			};
+			const report = yield* ingestTranscripts([source]);
+
+			expect(report).toMatchObject({
+				sources: 1,
+				refused: [],
+				redacted: { sources: 1, passages: 1, entries: 1, rules: { "prose-password": 1 } },
+			});
+
+			// A rerun matches the stored, redacted passages: nothing is named as changed.
+			expect(yield* ingestTranscripts([source])).toMatchObject({
+				present: 1,
+				changed: [],
+				redacted: { sources: 0, passages: 0 },
+			});
+
+			const hits = yield* recallPassages("account expires temp password");
+
+			expect(hits.map((hit) => hit.passage)).toEqual(["t1"]);
+			expect(JSON.stringify(hits)).not.toContain(PASSWORD);
+
+			// The flagged entry goes whole, its continuation line too; its time and its neighbours stay.
+			expect(hits[0]?.text).toBe(
+				[
+					"07:01:02 user: make the account",
+					"07:01:09 [REDACTED:prose-password]",
+					"07:01:15 call Bash: curl -s https://auth.example/api/users",
+				].join("\n"),
+			);
+		}));
+
+	test("redact rewrites what the store already holds and rebuilds its index", () =>
+		Effect.gen(function* () {
+			const vault = yield* Vault;
+			const clean = {
+				id: "doc-aaaaaaaaaaaaaaa2",
+				kind: "transcript" as const,
+				title: "Transcript 2026-07-02 session 87654321",
+				sourceType: "PRIMARY" as const,
+				captured: "2026-07-02T07:00:00.000Z",
+				status: "active" as const,
+				passages: { t1: "07:00:00 user: ordinary account work" },
+				agent: "janet",
+			};
+
+			// Written before the rule that flags it existed.
+			yield* writeTranscript(vault.root, "personal", {
+				...clean,
+				id: "doc-aaaaaaaaaaaaaaa3",
+				passages: { t1: leaky },
+			});
+
+			yield* writeTranscript(vault.root, "personal", clean);
+			yield* reindexTranscripts;
+			expect(JSON.stringify(yield* recallPassages("temp password"))).toContain(PASSWORD);
+
+			expect(yield* redactTranscripts).toEqual({
+				notes: 2,
+				sources: 1,
+				passages: 1,
+				entries: 1,
+				rules: { "prose-password": 1 },
+			});
+
+			const stored = yield* readText(
+				vault.root,
+				"transcripts",
+				"personal",
+				"doc-aaaaaaaaaaaaaaa3.md",
+			);
+
+			expect(stored).not.toContain(PASSWORD);
+			expect(stored).toContain("07:01:09 [REDACTED:prose-password]");
+
+			expect(JSON.stringify(yield* recallPassages("temp password account"))).not.toContain(
+				PASSWORD,
+			);
+
+			expect((yield* recallPassages("ordinary"))[0]?.source).toBe("doc-aaaaaaaaaaaaaaa2");
+			// A second run finds nothing left.
+			expect(yield* redactTranscripts).toMatchObject({ notes: 2, sources: 0 });
 		}));
 });
