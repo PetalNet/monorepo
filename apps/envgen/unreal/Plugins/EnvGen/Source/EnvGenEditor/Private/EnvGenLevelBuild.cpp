@@ -1,5 +1,6 @@
 #include "EnvGenLevelBuild.h"
 #include "EnvGenAtmosphere.h"
+#include "EnvGenContext.h"
 #include "EnvGenStreetscape.h"
 #include "EnvGenArchitecture.h"
 
@@ -275,6 +276,7 @@ namespace
 		FTurf Turf;
 		FSurface Tile;
 		TOptional<FSurface> Surround;
+		FString GeometryColourFile;
 		TArray<FLayer> Layers;
 		TArray<FCheckPoint> CheckPoints;
 		FEnvGenLighting Lighting;
@@ -376,6 +378,7 @@ namespace
 		if (Root->TryGetObjectField(TEXT("context"), Context))
 		{
 			Out.Surround = ReadSurface(**Context, (*Context)->GetStringField(TEXT("colour")));
+			(*Context)->TryGetStringField(TEXT("geometry_colour"), Out.GeometryColourFile);
 		}
 		Out.TileSizeCm = (*Tile)->GetNumberField(TEXT("size_m")) * 100;
 		if (!FMath::IsFinite(Out.TileSizeCm) || Out.TileSizeCm <= 0
@@ -2833,13 +2836,30 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 	}
 
 	/** The surround's material: its own colour map across it, and nothing finer. It is only ever seen from far away. */
-	UMaterial* MakeSurroundMaterial(UTexture2D* Colour, int32 Quads, float AlbedoScale, TArray<UPackage*>& Packages)
+	UMaterial* MakeSurroundMaterial(UTexture2D* Colour, int32 Quads, float AlbedoScale, TArray<UPackage*>& Packages, bool bGeometry = false)
 	{
-		UMaterial* Material = NewAsset<UMaterial>(TEXT("M_Surround"), Packages);
+		UMaterial* Material = NewAsset<UMaterial>(bGeometry ? TEXT("M_Context") : TEXT("M_Surround"), Packages);
 		UMaterialExpressionMultiply* Albedo = Node<UMaterialExpressionMultiply>(Material, -300, 0);
-		Albedo->A.Connect(0, Sample(Material, Colour, Quads, SAMPLERTYPE_Color, 0));
 		Albedo->ConstB = AlbedoScale;
-		UMaterialEditingLibrary::ConnectMaterialProperty(Albedo, TEXT(""), MP_BaseColor);
+		if (bGeometry)
+		{
+			auto* Image = Node<UMaterialExpressionTextureSample>(Material, -600, 0);
+			Image->Texture = Colour;
+			Image->SamplerType = SAMPLERTYPE_Color;
+			Image->SamplerSource = SSM_Clamp_WorldGroupSettings;
+			auto* Face = Node<UMaterialExpressionVertexColor>(Material, -600, 150);
+			Albedo->A.Connect(0, Image);
+			auto* Surface = Node<UMaterialExpressionLinearInterpolate>(Material, -200, 50);
+			Surface->A.Connect(0, Face);
+			Surface->B.Connect(0, Albedo);
+			Surface->Alpha.Connect(4, Face);
+			UMaterialEditingLibrary::ConnectMaterialProperty(Surface, TEXT(""), MP_BaseColor);
+		}
+		else
+		{
+			Albedo->A.Connect(0, Sample(Material, Colour, Quads, SAMPLERTYPE_Color, 0));
+			UMaterialEditingLibrary::ConnectMaterialProperty(Albedo, TEXT(""), MP_BaseColor);
+		}
 		UMaterialExpressionConstant* Roughness = Node<UMaterialExpressionConstant>(Material, -300, 200);
 		Roughness->R = 0.9f;
 		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness);
@@ -3010,6 +3030,10 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 			Mesh.Instances = NewObject<UInstancedSkinnedMeshComponent>(Actor, *FString::Printf(TEXT("Trees_%s_%d"), *Mesh.Kind.ToString(), Index));
 			Mesh.Instances->SetupAttachment(Root);
 			Mesh.Instances->SetSkinnedAsset(Mesh.Asset);
+			Mesh.Instances->SetMobility(EComponentMobility::Static);
+			Mesh.Instances->PrimaryComponentTick.bCanEverTick = false;
+			// Provider-free assemblies keep their reference pose at every distance.
+			Mesh.Instances->SetAnimationMinScreenSize(1e10f);
 			Mesh.Instances->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Mesh.Instances->SetRenderCustomDepth(true);
 			Mesh.Instances->SetCustomDepthStencilValue(Stencil);
@@ -3419,6 +3443,7 @@ struct FEnvGenLevelBuild::FState
 	UWorld* World = nullptr;
 	ALandscape* Landscape = nullptr;
 	ALandscape* Surround = nullptr;
+	FEnvGenContextState ContextGeometry;
 	TArray<FTree> Trees;
 	AActor* TreeActor = nullptr;
 	int32 TreesPlaced = 0;
@@ -3483,6 +3508,15 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 	}
 	if (Manifest.Surround && !DecodeSurface(Manifest, *Manifest.Surround, SurroundHeightBytes, SurroundColourBytes, SurroundColourSize))
 	{
+		return false;
+	}
+	TArray64<uint8> GeometryColourBytes;
+	int32 GeometryWidth = 0, GeometryHeight = 0;
+	if (!Manifest.GeometryColourFile.IsEmpty() && (Manifest.GeometryColourFile != TEXT("context_geometry_colour.png")
+		|| !DecodePng(Manifest.Directory / Manifest.GeometryColourFile, ERGBFormat::BGRA, 8, GeometryColourBytes, GeometryWidth, GeometryHeight)
+		|| GeometryWidth != SurroundColourSize.X || GeometryHeight != SurroundColourSize.Y))
+	{
+		UE_LOG(LogEnvGen, Error, TEXT("invalid context geometry colour image"));
 		return false;
 	}
 
@@ -3800,6 +3834,17 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		UMaterial* SurroundMaterial = MakeSurroundMaterial(SurroundColour, Manifest.Surround->Vertices - 1, Manifest.AlbedoScale, State->Packages);
 		State->Surround = ImportLandscape(State->World, TEXT("EnvGenSurround"), *Manifest.Surround, SurroundHeightBytes, SurroundMaterial, GroundStencil, TArray<FLayer>());
 	}
+	UMaterial* ContextMaterial = nullptr;
+	if (!GeometryColourBytes.IsEmpty())
+	{
+		UTexture2D* Image = MakeTexture(TEXT("T_ContextGeometryColour"), GeometryWidth, GeometryHeight, TSF_BGRA8, GeometryColourBytes.GetData(), true, State->Packages);
+		ContextMaterial = MakeSurroundMaterial(Image, Manifest.Surround->Vertices - 1, Manifest.AlbedoScale, State->Packages, true);
+	}
+	if (!BuildEnvGenContext(State->World, ManifestPath, ContextMaterial, State->Packages, State->ContextGeometry, Error))
+	{
+		UE_LOG(LogEnvGen, Error, TEXT("context geometry: %s"), *Error);
+		return false;
+	}
 	if (Manifest.Surround)
 	{
 		AddHorizon(State->World, *Manifest.Surround, SurroundHeightBytes, SurroundColourBytes, Manifest.AlbedoScale, State->Packages);
@@ -3884,11 +3929,15 @@ bool FEnvGenLevelBuild::Finish(float DeltaSeconds, bool& bSucceeded)
 	}
 	const bool bBuildingsOk = State->BuildingsPlaced == State->Buildings.Num() && BuildingsMissed == 0 && BuildingTopCm <= SurfaceToleranceCm
 		&& BuildingNaniteMeshes == State->BuildingActors.Num();
-	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(State->Packages, false) && UEditorLoadingAndSavingUtils::SaveMap(State->World, State->MapPath);
+	TSharedRef<FJsonObject> Receipt = MakeShared<FJsonObject>();
+	FString ContextError;
+	const bool bContextOk = FinishEnvGenContext(State->Surround, State->ContextGeometry, Receipt, ContextError);
+	Receipt->SetBoolField(TEXT("context_geometry_ok"), bContextOk);
+	Receipt->SetStringField(TEXT("context_geometry_error"), ContextError);
+	const bool bSaved = bContextOk && UEditorLoadingAndSavingUtils::SavePackages(State->Packages, false) && UEditorLoadingAndSavingUtils::SaveMap(State->World, State->MapPath);
 	const bool bMaterialsOk = State->MaterialErrors == 0;
 	bSucceeded = bMerged && bSurfaceOk && bWeightsOk && bMaterialsOk && bTreesOk && bBuildingsOk && bSaved;
 
-	TSharedRef<FJsonObject> Receipt = MakeShared<FJsonObject>();
 	Receipt->Values.Append(State->StreetscapeReceipt->Values);
 	Receipt->SetStringField(TEXT("map"), State->MapPath);
 	Receipt->SetStringField(TEXT("engine"), FEngineVersion::Current().ToString());

@@ -23,6 +23,7 @@ from . import (
     architecture,
     building_imagery,
     buildings,
+    context_geometry,
     cover,
     frame,
     grain,
@@ -375,6 +376,9 @@ def build_trees(
 
         evidence = read(Path(site.survey.observations), sha256_file(Path(site.survey.orthophoto)), site.crs)
         report["orthophoto"] = trees.refine_crowns(records, evidence, tile.centre)
+    overlaps = trees.crowns_overlapping_buildings(records, footprints or [], tile.centre)
+    report["not_trees"]["crown_overlaps_buildings"] = sum(overlaps)
+    records = [tree for tree, overlap in zip(records, overlaps, strict=True) if not overlap]
     (out / "trees.json").write_text(
         json.dumps({"columns": trees.COLUMNS, "trees": [[tree[name] for name in trees.COLUMNS] for tree in records]})
     )
@@ -388,6 +392,8 @@ def build_trees(
         priors.append("prior: no tree's kind is measured; kinds follow the inventory's mix, or broadleaf without one")
     if footprints:
         priors.append("prior: a tree stands at its crown's top, so a crown whose top is in a footprint is not a tree")
+        priors.append("prior: drop a tree whose final measured crown circle touches or overlaps building material; "
+                      "footprint holes stay open; no clearance offsets are invented")
     if "survey" in report:
         unseen = sum(tree["source"] != "survey" and tree["confidence"] < 1 for tree in records)
         report["survey"]["crowns_added"] = sum(tree["source"] == "survey" for tree in records)
@@ -1368,6 +1374,16 @@ def build_context(
     colour = np.stack([_fill_gaps(band, "imagery")[0] for band in colour])
     curves = (classes or {}).get("albedo", {}).get("curves")
     nir, colour = (colour[3] if has_nir else None), colour[:3]
+    geometry_colour = colour.copy()
+    if curves:
+        labels = surface.apply_splits(colour, nir, classes["splits"])
+        geometry_albedo = np.zeros_like(colour)
+        for index, layer in enumerate(classes["layers"]):
+            own = labels == index
+            if own.any():
+                geometry_albedo[:, own] = surface.apply_curve(colour[:, own], curves[layer["name"]])
+        geometry_colour = surface.to_encoded(geometry_albedo)
+    _write_rgb(geometry_colour, out / "context_geometry_colour.png")
     clear = np.ones(colour.shape[1:], dtype=np.float32)
     if canopy:
         # The share of each coarse pixel that no canopy stands over. The surround has no lidar and no shadow.
@@ -1401,9 +1417,11 @@ def build_context(
 
     half_cm = site.context_size_m * 100 / 2
     return {
-        "files": ["context_heightmap.png", "context_colour.png"],
+        "files": ["context_heightmap.png", "context_colour.png", "context_geometry_colour.png"],
         "heightmap": "context_heightmap.png",
         "colour": "context_colour.png",
+        "geometry_colour": "context_geometry_colour.png",
+        "geometry_colour_source": "registered context imagery with fitted albedo curves; no spatial smoothing",
         "vertices": vertices,
         "section_quads": LANDSCAPE_SECTION_QUADS,
         "sections_per_component": 1,
@@ -1479,6 +1497,8 @@ def _cached(out: Path, stage: str, key: str, compute, *, growth_pixels: int | No
                                 for name in GROWTH_CONTROL_FILES)
             else:
                 valid = all((out / name).is_file() for name in produced)
+                if valid and stage in ("context", "context_geometry"):
+                    valid = record.get("output_hashes") == {name: sha256_file(out / name) for name in produced}
             if record["key"] == key and valid:
                 return record["result"] | {"cached": True}
     # Drop the old record first: if this run dies part-way, nothing claims the half-written output is current.
@@ -1486,7 +1506,10 @@ def _cached(out: Path, stage: str, key: str, compute, *, growth_pixels: int | No
     if stage == "growth":
         (out / "build.json").unlink(missing_ok=True)
     result = compute()
-    record_path.write_text(json.dumps({"key": key, "result": result}, indent=1))
+    record = {"key": key, "result": result}
+    if stage in ("context", "context_geometry"):
+        record["output_hashes"] = {name: sha256_file(out / name) for name in result["files"]}
+    record_path.write_text(json.dumps(record, indent=1))
     return result | {"cached": False}
 
 
@@ -1512,7 +1535,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         sources["lidar"] = lidar.identify(site.lidar, tile, site.crs, cache)
         lidar_key = sources["lidar"]["sha256"]
     structure = {}
-    footprints, roofs = [], None
+    footprints, tree_exclusions, roofs = [], [], None
     for name in ("building_imagery", "building_reference"):
         source = getattr(site, name)
         if source:
@@ -1535,6 +1558,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             )
         if site.building_reference:
             footprints = buildings.reference_outlines(footprints, Path(site.building_reference.location), tile)
+        tree_exclusions = buildings.tree_exclusions(path, site.crs, tile, footprints)
         roofs = buildings.mask(footprints, tile, lidar.CELL_M)
         sources["buildings"] = {
             "kind": site.buildings.kind,
@@ -1861,6 +1885,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 classes["splits"],
                 [sources[name] for name in ("survey", "tree_mix") if name in sources],
                 buildings_key,
+                hashlib.sha256(b"".join(item["polygon"].wkb for item in tree_exclusions)).hexdigest(),
                 site.seed,
                 trees.SETTINGS,
                 trees.COLUMNS,
@@ -1875,7 +1900,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 covering,
                 classes,
                 rasters()[0],
-                footprints,
+                tree_exclusions,
             ),
         )
         inventory = stages["trees"]
@@ -2124,6 +2149,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 CONTEXT_QUADS,
                 CONTEXT_MACRO_PIXELS,
                 MACRO_LOW_PASS_M,
+                "context-geometry-colour-v1",
                 bands,
                 classes["albedo"].get("curves"),
                 classes["splits"],
@@ -2142,7 +2168,29 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         )
         context = stages["context"]
         manifest["context"] = {key: value for key, value in context.items() if key not in ("files", "cached")}
-        artifacts += [context["heightmap"], context["colour"]]
+        artifacts += context["files"]
+        stages["context_geometry"] = _cached(
+            out,
+            "context_geometry",
+            _stage_key(
+                grid, site.crs, site.context_size_m,
+                {key: value for key, value in context.items() if key not in ("files", "cached")},
+                {name: sources.get(name, {}).get("sha256")
+                 for name in ("buildings", "context_canopy_height", "context_imagery")},
+                sha256_file(out / context["heightmap"]),
+                {name: sha256_file(out / description["file"]) if description else None
+                 for name, description in (("buildings", housing), ("trees", inventory))},
+                classes.get("albedo"), covering["cutoff_m"] if covering else None, site.imagery.bands,
+                context_geometry.SETTINGS,
+            ),
+            lambda: context_geometry.build(site, sources, context, housing, inventory, classes, out,
+                                           cutoff_m=covering["cutoff_m"] if covering else None),
+        )
+        geometry = stages["context_geometry"]
+        manifest["context"]["geometry"] = {
+            key: value for key, value in geometry.items() if key not in ("files", "cached")
+        }
+        artifacts += geometry["files"]
 
     manifest["artifacts"] = {name: sha256_file(out / name) for name in artifacts}
     manifest["stages_reused"] = [name for name, stage in stages.items() if stage["cached"]]
