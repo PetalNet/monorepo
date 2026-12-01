@@ -29,7 +29,6 @@ class Pending:
     reply_key: str
     deadline: float
     echo: str | None = None
-    overlapped: bool = False
     candidate: dict | None = None
     seen: set[str] = field(default_factory=set)
     timer: asyncio.TimerHandle | None = None
@@ -45,7 +44,6 @@ class Turns:
             CREATE TABLE IF NOT EXISTS turns(
                 id TEXT PRIMARY KEY, prompt TEXT NOT NULL, txn TEXT NOT NULL UNIQUE,
                 sent TEXT UNIQUE, reply_id TEXT UNIQUE, result TEXT, created INTEGER NOT NULL);
-            DROP INDEX IF EXISTS single_pending;
             CREATE TABLE IF NOT EXISTS used_reply_keys(key TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS peer_activity(uncorrelated INTEGER NOT NULL, last_seen REAL NOT NULL);
             INSERT INTO peer_activity SELECT 0,0 WHERE NOT EXISTS (SELECT 1 FROM peer_activity);
@@ -74,6 +72,7 @@ class Turns:
                 self.db.execute("INSERT INTO route VALUES (?)", (pin,))
             if self.db.execute("SELECT pin FROM route").fetchone()[0] != pin:
                 raise Refused("Ledger belongs to another route or device")
+            self.db.execute("DROP INDEX IF EXISTS single_pending")
         self.lock = asyncio.Lock()
         self.active: dict[str, Pending] = {}
 
@@ -139,10 +138,6 @@ class Turns:
                         (text, key, grant_seq or None),
                     )
                 pending = Pending(reply_key, time.monotonic() + timeout)
-                if self.active:
-                    pending.overlapped = True
-                    for other in self.active.values():
-                        other.overlapped = True
                 self.active[key] = pending
                 self.reschedule(key, pending, timeout, settle=False)
         if not row:
@@ -177,6 +172,8 @@ class Turns:
             ).fetchone()
             if row and row[0] is not None:
                 return json.loads(row[0])
+            if key in self.active and time.monotonic() >= self.active[key].deadline:
+                self.interrupt(key)
             if key not in self.active:
                 raise Refused(
                     "Turn expired or interrupted; reconcile before another send"
@@ -231,12 +228,17 @@ class Turns:
         if time.monotonic() >= turn.deadline:
             self.interrupt(key)
             return
-        with self.db:
-            self.db.execute(
-                "UPDATE turns SET reply_id=?, result=? WHERE id=? AND result IS NULL",
-                (turn.candidate["event_id"], json.dumps(turn.candidate), key),
-            )
-        self.stop_timer(key)
+        try:
+            with self.db:
+                self.db.execute(
+                    "UPDATE turns SET reply_id=?, result=? WHERE id=? AND result IS NULL",
+                    (turn.candidate["event_id"], json.dumps(turn.candidate), key),
+                )
+        except sqlite3.Error:
+            # If settlement can't be saved, leave the durable intent unresolved.
+            self.interrupt(key)
+        finally:
+            self.stop_timer(key)
 
     def ack(self, txn, text, event):
         if not isinstance(event, str) or not event.startswith("$"):
@@ -312,7 +314,9 @@ class Turns:
             == 1
         ):
             matches = [
-                (key, turn) for key, turn in self.active.items() if not turn.overlapped
+                (key, turn)
+                for key, turn in self.active.items()
+                if relation.get("m.in_reply_to") == {"event_id": turn.echo}
             ]
         else:
             matches = []

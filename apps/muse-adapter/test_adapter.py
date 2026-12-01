@@ -44,7 +44,7 @@ class Wire:
         if self.lose_ack:
             raise OSError
         self.echo(text, txn)
-        asyncio.get_running_loop().call_soon(self.reply, "17")
+        asyncio.get_running_loop().call_soon(lambda: self.reply("17", target="$sent"))
         return "$sent"
 
     def echo(self, text, txn, event_id="$sent"):
@@ -261,7 +261,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         async def send(text, txn):
             self.wire.reply("backlog")
             self.wire.echo(text, txn)
-            self.wire.reply("draft")
+            self.wire.reply("draft", target="$sent")
 
             def edit(event_id, target, body):
                 self.turns.receive(
@@ -341,6 +341,20 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
     async def test_candidate_must_settle_before_timeout(self):
         with self.assertRaisesRegex(Refused, "expired"):
             await self.turns.ask(PROMPT, ID, timeout=0.03)
+
+    async def test_failed_settlement_write_leaves_turn_unresolved(self):
+        self.turns.db.executescript("""
+            CREATE TRIGGER fail_settlement BEFORE UPDATE OF result ON turns BEGIN
+                SELECT RAISE(ABORT,'synthetic write failure');
+            END;
+        """)
+        with self.assertRaisesRegex(Refused, "interrupted"):
+            await asyncio.wait_for(self.turns.ask(PROMPT, ID), 1)
+        self.assertIsNone(
+            self.turns.db.execute(
+                "SELECT result FROM turns WHERE id=?", (ID,)
+            ).fetchone()[0]
+        )
 
     async def test_local_send_refusal_does_not_block_next_attempt(self):
         with (
@@ -438,7 +452,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Refused):
             await self.turns.ask(PROMPT, ID)
         self.wire.echo(*self.wire.sent[0])
-        self.wire.reply("example.txt", msgtype="m.file")
+        self.wire.reply("example.txt", msgtype="m.file", target="$sent")
         self.assertEqual((await self.turns.ask(PROMPT, ID))["kind"], "owner_action")
 
     async def test_overlapping_turns_match_out_of_order_and_never_guess(self):
@@ -499,11 +513,21 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             self.wire.reply("late unkeyed body", event_id="$late")
             self.wire.reply(keys[0] + " 5", event_id="$one")
             self.assertEqual((await asyncio.wait_for(tasks[0], 1))["text"], "5")
+            with self.turns.db:
+                self.turns.db.execute("UPDATE turns SET created=created-60")
+                self.turns.db.execute("UPDATE peer_activity SET last_seen=0")
+            later = asyncio.create_task(self.turns.ask(prompts[3], ids[3]))
+            self.assertEqual(await asyncio.wait_for(sent.get(), 1), "$sent-3")
+            self.wire.reply("previous turn's late tail", event_id="$stale")
+            self.wire.reply("13", target="$sent-3", event_id="$four")
+            result = await asyncio.wait_for(later, 1)
+            self.assertEqual(result["text"], "13")
+            self.assertFalse(result["key_echoed"])
         audit = [
             json.loads(line) for line in self.grant_cli("audit").stdout.splitlines()
         ]
         unmatched = [row for row in audit if row["event"] == "unmatched_reply"]
-        self.assertEqual(len(unmatched), 4)
+        self.assertEqual(len(unmatched), 5)
         self.assertTrue(
             all(not row["prompt"] and not row["request_id"] for row in unmatched)
         )
