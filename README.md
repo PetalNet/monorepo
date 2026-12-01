@@ -605,6 +605,9 @@ grass from paving without storing site annotations in this repository.
   `Saved/EnvGen/build_receipt.json`. The editor exits with 1 if the manifest cannot be used, the merge
   does not finish, a trace misses the ground or lands more than 5 cm off, a weight layer is missing or reads back wrong, a generated material does not compile,
   or the save fails.
+- **Surround geometry.** Outside the primary tile, footprint polygons and canopy height cells supply distant, non-colliding buildings and trees.
+  Flat roofs use registered imagery without the ground's low-pass filter. Walls use a uniform albedo prior; sloped canopy faces blend the image with their patch colour.
+  The receipt checks the compiled mesh's texture coordinates against its position to within 1 cm. Primary tree crowns that overlap building footprints are excluded.
 - The **horizon** is a flat plane 50 km across with no collision, a metre under the lowest point of the
   outermost surface, in that surface's mean colour. Without it the sky's empty lower half shows as a blue
   band past the surround. There is no distance fog: on 5.8.4 with exponential height fog everything past
