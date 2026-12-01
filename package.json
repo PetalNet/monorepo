@@ -80,6 +80,7 @@
 			"apps/janet-voice-gateway",
 			"apps/janet-voice-note",
 			"apps/manager",
+			"apps/muse-adapter",
 			"apps/point",
 			"apps/janet-voice-head",
 			"apps/vuln-watch",

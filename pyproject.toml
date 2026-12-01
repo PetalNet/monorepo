@@ -18,6 +18,7 @@ members = [
 	"apps/janet-voice-gateway",
 	"apps/janet-voice-head",
 	"apps/janet-voice-note",
+	"apps/muse-adapter",
 	"packages/janet-line",
 	"packages/janet-turn",
 ]
