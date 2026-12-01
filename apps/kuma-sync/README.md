@@ -64,4 +64,4 @@ kuma-sync creates one webhook notification, "Lab feed", the first time it applie
 docker host (PetalNet/petalnet-infra `scripts/system-alerts/shawn-relay`, `/kuma`), which sends each down and up
 through shawn-send with a link to the monitor (#145 step 7, the one bot feed). Kuma attaches it to every monitor that
 exists then, hand-made ones included, and kuma-sync attaches it to every monitor it creates after. Its token is
-shawn-relay's, read on the docker host and never printed.
+shawn-relay's feed token (`~/.claude/shared/shawn-feed-token`, which opens only `/grafana` and `/kuma`), read on the docker host and never printed.

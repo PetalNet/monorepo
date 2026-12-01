@@ -279,15 +279,16 @@ try {
 }
 
 // The one bot feed (PetalNet/petalnet-infra#145 step 7): a webhook to shawn-relay on the docker host, which posts
-// each down and up through shawn-send with a link to the monitor. Created once, attached to every monitor that
+// each down and up through shawn-send with a link to the monitor; its token is the feed token, which opens only the
+// relay's /grafana and /kuma. Created once, attached to every monitor that
 // exists then (Kuma's applyExisting, hand-made ones included) and to every monitor kuma-sync creates after. The
 // relay's token is read on the docker host and kept out of what this run prints.
 async function addFeed(k: Kuma) {
-	const read = run("cat ~/.claude/shared/shawn-relay-token");
+	const read = run("cat ~/.claude/shared/shawn-feed-token");
 	const relayToken = read.stdout.trim();
 
 	if (read.status !== 0 || relayToken === "") {
-		throw new Error("reading shawn-relay's token on the docker host failed");
+		throw new Error("reading shawn-relay's feed token on the docker host failed");
 	}
 
 	const added = await k
