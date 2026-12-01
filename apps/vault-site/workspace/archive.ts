@@ -10,6 +10,7 @@ interface Note {
 	tier: string;
 	notePath: string;
 	body: string;
+	cites: string[];
 }
 
 // Character references are decoded as text after Markdown and its extensions have parsed the source.
@@ -53,14 +54,20 @@ function render(content: string, manifest: string) {
 				owner,
 				note_path: notePath,
 				status,
+				cites: references,
 			} = YAML.parse(header[1]) as Record<string, unknown>;
+			const cites = Array.isArray(references)
+				? references.filter(
+						(id: unknown): id is string => typeof id === "string" && /^src-[a-f0-9]+$/.test(id),
+					)
+				: [];
 
 			if (notePath === undefined) {
 				continue;
 			}
 
 			if (status !== "active") {
-				const fm = YAML.stringify({ title: name.slice(0, -3) });
+				const fm = YAML.stringify({ title: name.slice(0, -3), cites });
 
 				fs.writeFileSync(
 					file,
@@ -85,6 +92,7 @@ function render(content: string, manifest: string) {
 				owner,
 				tier,
 				notePath,
+				cites,
 				body: text.slice(header[0].length),
 			});
 		}
@@ -173,7 +181,11 @@ function render(content: string, manifest: string) {
 				.map((part) => part.replace(/^\./, "dot-"))
 				.join("/");
 			const permalink = `${note.tier}/owners/${note.owner}/${address}`;
-			const fm = YAML.stringify({ title: path.basename(note.notePath, ".md"), permalink });
+			const fm = YAML.stringify({
+				title: path.basename(note.notePath, ".md"),
+				permalink,
+				cites: note.cites,
+			});
 
 			fs.writeFileSync(
 				note.file,

@@ -17,6 +17,9 @@ record shared ae atlas 'vault/.gitignore.md' 'Hidden file'
 record shared af atlas 'vault/.obsidian/app.json.md' 'Hidden directory'
 record shared ba river 'vault/Foreign.md' 'Foreign'
 record personal ca atlas 'vault/Private.md' 'Restricted'
+sed -i '/^status:/a cites: [src-cc, src-dd]' notes/shared/sources/doc-aa.md
+echo 'Saved reference' >notes/shared/sources/src-cc.md
+echo 'Private reference' >notes/personal/sources/src-dd.md
 vault-site-build notes out
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
@@ -25,7 +28,7 @@ const read = name => fs.readFileSync(`out/${name}`, 'utf8');
 const index = JSON.parse(read('static/contentIndex.json'));
 const root = 'shared/owners/atlas/vault';
 const start = `${root}/first/start`;
-assert.deepEqual(index[start].links.sort(), [`${root}/dot-gitignore`, `${root}/other-note`]);
+assert.deepEqual(index[start].links.sort(), [`${root}/dot-gitignore`, `${root}/other-note`, 'shared/sources/src-cc']);
 assert.equal(index[start].title, 'Start');
 assert.ok(index[`${root}/dot-obsidian/app.json`]);
 assert.ok(!index['shared/sources/doc-aa']);

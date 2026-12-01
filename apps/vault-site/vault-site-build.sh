@@ -27,10 +27,10 @@ ln -s "$QUARTZ/node_modules" "$work/quartz/node_modules"
 mkdir "$work/content"
 rsync -a --no-links --chmod=u+w --exclude='.*' --include='/*/' --exclude='/*' "$notes/" "$work/content/"
 cp "$INDEX" "$work/content/index.md"
-cp "$TOPICS" "$work/quartz/topics.ts"
-node "$work/quartz/topics.ts" "$work/content"
 cp "$WORKSPACE/archive.ts" "$work/quartz/archive.ts"
 node "$work/quartz/archive.ts" prepare "$work/content" "$work/archive.json"
+cp "$TOPICS" "$work/quartz/topics.ts"
+node "$work/quartz/topics.ts" "$work/content"
 
 cat >"$work/quartz.config.yaml" <<EOF
 extends: $CONFIG
