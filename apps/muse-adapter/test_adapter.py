@@ -90,6 +90,9 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         self.wire = Wire()
         self.root = Path(self.tmp.name)
+        self.restricted = self.root / "restricted-markers.txt"
+        self.restricted.write_text("Casefile\nProject Restricted\nReg-X\n")
+        (self.root / "allowed-names.txt").write_text("Alex Smith\n")
         self.grant_file = self.root / "grants.json"
         self.config = self.root / "service.json"
         self.config.write_text(json.dumps({"state_dir": str(self.root)}))
@@ -124,32 +127,30 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_grant_cli_screens_and_audits_exact_prompt_without_restart(self):
         self.write_grants()
-        self.assertNotEqual(self.grant_cli("grant", prompt=PROMPT).returncode, 0)
-        (self.root / "private-markers.txt").write_text(
-            "Avery\nnode42\nExample University\nProjectx\n"
-        )
         for prompt in (
-            "send to synthetic@example.test",
-            "call +1 (555) 010-1234",
-            "call five five five one two three four",
-            "ask avery",
-            "ask avéry",
-            "ask a v e r y",
-            "ask AveryJones",
-            "what about Alex Smith?",
-            "what about ALEX SMITH?",
-            "what about José García?",
-            "what about McDonald Smith?",
-            "ask Dr. Doe",
-            "student ID AB-23",
-            "student record 12345678",
-            "ask example UNIVERSITY",
-            "ping node42",
-            "ping node.corp.test",
-            "ping node[.]corp.test",
-            "ping 192.0.2.5",
-            "ping 2001:db8::5",
-            "ask about ＰＲＯＪＥＣＴＸ",
+            '"api_key": "synthetic-secret"',
+            "https://example.test/?access_token=synthetic-secret",
+            "--password synthetic-secret",
+            "Authorization: Bearer synthetic-token",
+            "postgres://user:synthetic-password@example.test/",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "ghp_syntheticPlaceholder12345678",
+            "Review ＣＡＳＥＦＩＬＥ",
+            "Review Projéct Restricted",
+            "Review R.E.G.X.",
+            "Reference 000-00-0000",
+            "Reference 000000000",
+            "Alex Smith's passport A12345",
+            "Pay with 4111 1111 1111 1111",
+            "Use account number ABC123",
+            "I have diabetes",
+            "Send it to 456 Oak St",
+            "Reach me at +1 (555) 010-1234",
+            "Reply to alex@example.test",
+            "My classmate Riley Smith said something upsetting",
+            "Summarize this private message",
+            "Alex Smith's grade was B+",
+            "Alex Smith's student ID 12345678",
             "a\u200bb",
             "x" * 8193,
         ):
@@ -160,7 +161,22 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(
             self.grant_cli("grant", "--ttl", "86401", prompt=PROMPT).returncode, 0
         )
-        self.assertEqual(self.grant_cli("audit").stdout, "")
+        markers = self.restricted.read_text()
+        self.restricted.unlink()
+        self.assertIn(
+            "unavailable", self.grant_cli("grant", "--keyed", prompt=QUESTION).stderr
+        )
+        self.restricted.write_text(markers)
+        refusals = [
+            json.loads(line) for line in self.grant_cli("audit").stdout.splitlines()
+        ]
+        self.assertTrue(
+            all(
+                row["event"].startswith("refused:") and row["prompt"] == ""
+                for row in refusals
+            )
+        )
+        self.assertEqual(sum(row["event"] == "refused:ssn" for row in refusals), 2)
         with self.assertRaisesRegex(Refused, "grant"):
             await self.turns.ask(PROMPT, ID)
         result = self.grant_cli("grant", "--keyed", "--ttl", "86400", prompt=QUESTION)
@@ -181,7 +197,9 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([text for text, _ in self.wire.sent], [wire_prompt])
         audit = self.grant_cli("audit")
         self.assertEqual(audit.returncode, 0, audit.stderr)
-        entries = [json.loads(line) for line in audit.stdout.splitlines()]
+        entries = [json.loads(line) for line in audit.stdout.splitlines()][
+            len(refusals) :
+        ]
         self.assertEqual(
             [row["event"] for row in entries], ["granted", "awaiting_reply", "text"]
         )
@@ -190,6 +208,217 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entries[1]["grant_seq"], entries[0]["seq"])
         self.assertEqual(entries[-1]["request_id"], ID)
         self.assertNotIn("reply", entries[-1])
+        (self.root / "private-markers.txt").write_text(
+            "Alex Smith\nExample University\n"
+        )
+        allowed = "Draft a note for Alex Smith, a student at Example University, about the Raspberry Pi rover project."
+        grant = self.grant_cli("grant", "--keyed", prompt=allowed)
+        self.assertEqual(grant.returncode, 0, grant.stderr)
+        self.assertEqual(PROMPT_KEY.sub("", grant.stdout, count=1), allowed)
+
+    async def test_conversation_tools_keep_history_and_use_fresh_reply_keys(self):
+        self.write_grants()
+        token = "a" * 40
+        app = application(self.turns, token)
+        second = str(uuid.UUID(int=4))
+        other = str(uuid.UUID(int=5))
+        delivered = []
+
+        async def send(text, txn):
+            n = len(delivered) + 1
+            key = PROMPT_KEY.match(text)[1]
+            self.wire.echo(text, txn, f"$sent{n}")
+            if delivered:
+                self.wire.reply(delivered[0][0] + " stale", event_id="$stale")
+            self.wire.reply(key + f" answer {n}", event_id=f"$reply{n}")
+            delivered.append((key, text))
+            return f"$sent{n}"
+
+        async with (
+            LifespanManager(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost:8080"
+            ) as client,
+        ):
+
+            async def call(tool, **args):
+                response = await client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": tool, "arguments": args},
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                return json.loads(response.json()["result"]["content"][0]["text"])
+
+            self.assertEqual(
+                (
+                    await client.post(
+                        "/mcp",
+                        json={"method": "tools/call", "params": {"name": "list"}},
+                    )
+                ).status_code,
+                401,
+            )
+            client.headers.update(
+                {
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/json, text/event-stream",
+                }
+            )
+            first_prompt = "Draft an intro for Alex Smith about his engineering projects at Example University."
+            next_prompt = "Make it shorter."
+            with patch.object(self.wire, "send", send):
+                self.assertIn(
+                    "credential",
+                    (
+                        await call(
+                            "start", prompt="password: synthetic-secret", request_id=ID
+                        )
+                    )["error"],
+                )
+                self.assertIn(
+                    "Unknown",
+                    (
+                        await call(
+                            "continue",
+                            conversation_id=ID,
+                            prompt=next_prompt,
+                            request_id=second,
+                        )
+                    )["error"],
+                )
+                initial = await call("start", prompt=first_prompt, request_id=ID)
+                self.assertEqual(
+                    (initial["conversation_id"], initial["text"]), (ID, "answer 1")
+                )
+                self.assertEqual(
+                    await call("start", prompt=first_prompt, request_id=ID), initial
+                )
+                self.assertIn(
+                    "per minute",
+                    (
+                        await call(
+                            "continue",
+                            conversation_id=ID,
+                            prompt=next_prompt,
+                            request_id=second,
+                        )
+                    )["error"],
+                )
+                self.assertIn(
+                    "must differ",
+                    (
+                        await call(
+                            "continue",
+                            conversation_id=other,
+                            prompt=next_prompt,
+                            request_id=other,
+                        )
+                    )["error"],
+                )
+                with self.turns.db:
+                    self.turns.db.execute("UPDATE turns SET created=unixepoch()-86401")
+                self.assertIn(
+                    "restricted",
+                    (
+                        await call(
+                            "continue",
+                            conversation_id=ID,
+                            prompt="Research R.E.G.X.",
+                            request_id=second,
+                        )
+                    )["error"],
+                )
+                self.assertIn(
+                    "Social Security",
+                    (
+                        await call(
+                            "continue",
+                            conversation_id=ID,
+                            prompt="Use 000000000.",
+                            request_id=second,
+                        )
+                    )["error"],
+                )
+                continuation = await call(
+                    "continue",
+                    conversation_id=ID,
+                    prompt=next_prompt,
+                    request_id=second,
+                )
+                self.assertEqual(continuation["text"], "answer 2")
+                self.assertNotEqual(delivered[0][0], delivered[1][0])
+                self.assertIn(
+                    f"Start a new task with conversation ID {ID}.", delivered[0][1]
+                )
+                self.assertIn(
+                    f"Continue the existing task with conversation ID {ID}.",
+                    delivered[1][1],
+                )
+                self.assertNotIn("answer 1", delivered[1][1])
+                self.assertEqual(
+                    await call(
+                        "continue",
+                        conversation_id=ID,
+                        prompt=next_prompt,
+                        request_id=second,
+                    ),
+                    continuation,
+                )
+                page = await call("status", conversation_id=ID, limit=1)
+                self.assertEqual((page["request_id"], page["status"]), (second, "text"))
+                self.assertEqual(page["items"][0]["message"], first_prompt)
+                self.assertEqual(page["next_offset"], 1)
+                tail = await call(
+                    "status", conversation_id=ID, offset=page["next_offset"]
+                )
+                self.assertEqual(tail["items"][0]["reply"]["text"], "answer 2")
+                listing = await call("list")
+                self.assertEqual(
+                    [item["request_id"] for item in listing["items"]], [second]
+                )
+                self.assertNotIn("message", listing["items"][0])
+                self.assertIn(
+                    "different",
+                    (
+                        await call(
+                            "continue",
+                            conversation_id=other,
+                            prompt=next_prompt,
+                            request_id=second,
+                        )
+                    )["error"],
+                )
+                self.assertEqual(len(delivered), 2)
+        self.open()
+        self.assertEqual(
+            [row["request_id"] for row in self.turns.history(ID)["items"]], [ID, second]
+        )
+        events = self.turns.db.execute(
+            "SELECT event,prompt FROM public_audit ORDER BY seq"
+        ).fetchall()
+        self.assertEqual(
+            [row[0] for row in events],
+            [
+                "refused:credential",
+                "granted",
+                "awaiting_reply",
+                "text",
+                "refused:restricted_material",
+                "refused:ssn",
+                "granted",
+                "awaiting_reply",
+                "unmatched_reply",
+                "text",
+            ],
+        )
+        self.assertTrue(
+            all(row[1] == "" for row in events if row[0].startswith("refused:"))
+        )
 
     async def test_operator_grant_is_reread_and_rechecked_after_preflight(self):
         for invalid in (

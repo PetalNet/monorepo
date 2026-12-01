@@ -11,8 +11,9 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
+from grants import PromptError
 from matrix_transport import MatrixTransport
-from turns import Refused, Turns
+from turns import Refused, Turns, request_uuid
 
 
 def application(turns, token):
@@ -25,15 +26,65 @@ def application(turns, token):
         max_request_body_size=65536,
     )
 
-    @mcp.tool()
-    async def ask_public(prompt: str, request_id: str) -> dict:
-        """Send the exact keyed text emitted by the grant helper. Its UUID identifies this turn. An expired or interrupted turn requires operator reconciliation."""
+    async def send(prompt, request_id, conversation_id=None):
         try:
-            return await turns.ask(prompt, request_id)
-        except Refused as exc:
+            result = await turns.ask(
+                prompt, request_id, conversation_id=conversation_id
+            )
+            return (
+                {"conversation_id": conversation_id, **result}
+                if conversation_id
+                else result
+            )
+        except (Refused, PromptError) as exc:
             return {"error": str(exc)}
         except Exception:  # noqa: BLE001 - never serialize an SDK exception into MCP.
             return {"error": "Transport unavailable; check the same request ID"}
+
+    @mcp.tool()
+    async def ask_public(prompt: str, request_id: str) -> dict:
+        """Send the exact keyed text emitted by the grant helper. Its UUID identifies this turn. An expired or interrupted turn requires operator reconciliation."""
+        return await send(prompt, request_id)
+
+    @mcp.tool()
+    async def start(prompt: str, request_id: str) -> dict:
+        """Start a Muse task. Use a fresh UUID; it is also the conversation ID. The prompt goes to Muse over WhatsApp. Do not include secrets or restricted material. Retry with the same UUID and text to observe, not resend."""
+        try:
+            conversation_id = request_uuid(request_id)
+        except Refused as exc:
+            return {"error": str(exc)}
+        return await send(prompt, request_id, conversation_id)
+
+    @mcp.tool(name="continue")
+    async def continue_thread(
+        conversation_id: str, prompt: str, request_id: str
+    ) -> dict:
+        """Send a follow-up to an existing Muse task. Use a new request UUID, distinct from the conversation ID. Never include secrets or restricted material. Retry with exactly the same IDs and text to observe, not resend."""
+        try:
+            conversation_id = request_uuid(conversation_id)
+            if request_uuid(request_id) == conversation_id:
+                raise Refused(
+                    "Follow-up request ID must differ from the conversation ID"
+                )
+        except Refused as exc:
+            return {"error": str(exc)}
+        return await send(prompt, request_id, conversation_id)
+
+    @mcp.tool()
+    async def status(conversation_id: str, limit: int = 10, offset: int = 0) -> dict:
+        """Read a Muse conversation's local status and paginated prompt/reply history. Does not contact Muse."""
+        try:
+            return turns.history(conversation_id, limit=limit, offset=offset)
+        except Refused as exc:
+            return {"error": str(exc)}
+
+    @mcp.tool(name="list")
+    async def list_threads(limit: int = 10, offset: int = 0) -> dict:
+        """List local Muse conversations newest activity first. Use status to read a conversation's history. Does not contact Muse."""
+        try:
+            return turns.history(limit=limit, offset=offset)
+        except Refused as exc:
+            return {"error": str(exc)}
 
     @mcp.custom_route("/v1/chat/completions", methods=["POST"])
     async def complete(request):
@@ -84,6 +135,8 @@ def application(turns, token):
                     ],
                 }
             )
+        except (Refused, PromptError) as exc:
+            return JSONResponse({"error": {"message": str(exc)}}, status_code=409)
         except (ValueError, KeyError, TypeError):
             return JSONResponse(
                 {
@@ -93,8 +146,6 @@ def application(turns, token):
                 },
                 status_code=400,
             )
-        except Refused as exc:
-            return JSONResponse({"error": {"message": str(exc)}}, status_code=409)
 
     app = mcp.streamable_http_app()
 
