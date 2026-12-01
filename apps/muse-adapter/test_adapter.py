@@ -39,8 +39,19 @@ class Wire:
         self.sent.append((text, txn))
         if self.lose_ack:
             raise OSError
+        self.echo(text, txn)
         asyncio.get_running_loop().call_soon(self.reply, "17")
         return "$sent"
+
+    def echo(self, text, txn):
+        self.turns.receive(
+            ROUTE["room"],
+            ROUTE["user"],
+            "$sent",
+            {"msgtype": "m.text", "body": text},
+            True,
+            txn,
+        )
 
     def reply(
         self,
@@ -48,7 +59,7 @@ class Wire:
         *,
         room=ROUTE["room"],
         sender=ROUTE["peer"],
-        target="$sent",
+        target=None,
         verified=True,
         msgtype="m.text",
     ):
@@ -59,7 +70,9 @@ class Wire:
             {
                 "msgtype": msgtype,
                 "body": body,
-                "m.relates_to": {"m.in_reply_to": {"event_id": target}},
+                "m.relates_to": {"m.in_reply_to": {"event_id": target}}
+                if target
+                else {},
             },
             verified,
         )
@@ -67,6 +80,7 @@ class Wire:
 
 class AdapterTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch("turns.SETTLE_SECONDS", 0.1))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.wire = Wire()
@@ -102,15 +116,98 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             {"verified": False},
         ]:
             self.wire.reply("unrelated", **invalid)
-        with self.assertRaisesRegex(Refused, "No correlated reply"):
+        with self.assertRaisesRegex(Refused, "interrupted"):
             await self.turns.ask(PROMPT, ID, timeout=0)
         self.wire.reply("17\n")
         self.wire.reply("late duplicate")
         with self.assertRaisesRegex(Refused, "already submitted"):
             await self.turns.ask(PROMPT, str(uuid.uuid4()))
         self.grants.clear()
-        self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17\n")
+        with self.assertRaisesRegex(Refused, "interrupted"):
+            await self.turns.ask(PROMPT, ID)
         self.assertEqual(len(self.wire.sent), 1)
+
+    async def test_stray_before_echo_and_edit_chain(self):
+        self.wire.reply("idle")
+        with self.assertRaisesRegex(Refused, "not quiet"):
+            await self.turns.ask(PROMPT, ID)
+        await asyncio.sleep(0.11)
+
+        async def send(text, txn):
+            self.wire.reply("backlog")
+            self.wire.echo(text, txn)
+            self.wire.reply("draft")
+
+            def edit(event_id, target, body):
+                self.turns.receive(
+                    ROUTE["room"],
+                    ROUTE["peer"],
+                    event_id,
+                    {
+                        "m.relates_to": {"rel_type": "m.replace", "event_id": target},
+                        "m.new_content": {"msgtype": "m.text", "body": body},
+                    },
+                    True,
+                )
+
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.08, edit, "$revision", "$reply", "intermediate")
+            loop.call_later(0.14, edit, "$final", "$reply", "final")
+            loop.call_later(0.16, edit, "$other", "$unrelated", "wrong")
+            return "$sent"
+
+        with patch.object(self.wire, "send", send):
+            result = await self.turns.ask(PROMPT, ID)
+        self.assertEqual(result["text"], "final")
+        self.assertEqual(result["event_id"], "$reply")
+        self.assertEqual(
+            self.turns.db.execute("SELECT uncorrelated FROM peer_activity").fetchone()[
+                0
+            ],
+            2,
+        )
+
+    async def test_late_reply_never_closes_timeout(self):
+        async def send(text, txn):
+            self.wire.echo(text, txn)
+            return "$sent"
+
+        with (
+            patch.object(self.wire, "send", send),
+            self.assertRaisesRegex(Refused, "expired"),
+        ):
+            await self.turns.ask(PROMPT, ID, timeout=0.02)
+        self.wire.reply("late")
+        with self.assertRaisesRegex(Refused, "expired"):
+            await self.turns.ask(PROMPT, ID)
+        self.grants[digest("new")] = time.time() + 60
+        with self.assertRaisesRegex(Refused, "unresolved"):
+            await self.turns.ask("new", str(uuid.uuid4()))
+        self.assertEqual(
+            self.turns.db.execute("SELECT uncorrelated FROM peer_activity").fetchone()[
+                0
+            ],
+            1,
+        )
+
+    async def test_unverified_root_interrupts_and_settlement_cannot_extend_deadline(
+        self,
+    ):
+        async def send(text, txn):
+            self.wire.echo(text, txn)
+            self.wire.reply("unknown", verified=False)
+            self.wire.reply("later")
+            return "$sent"
+
+        with (
+            patch.object(self.wire, "send", send),
+            self.assertRaisesRegex(Refused, "interrupted"),
+        ):
+            await self.turns.ask(PROMPT, ID)
+
+    async def test_candidate_must_settle_before_timeout(self):
+        with self.assertRaisesRegex(Refused, "expired"):
+            await self.turns.ask(PROMPT, ID, timeout=0.03)
 
     async def test_local_send_refusal_does_not_block_next_attempt(self):
         with (
@@ -186,10 +283,9 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.wire.lose_ack = True
         with self.assertRaises(Refused):
             await self.turns.ask(PROMPT, ID)
-        self.turns.ack(self.wire.sent[0][1], PROMPT, "$sent")
         transport.on_message(self.turns, room, event)
-        with self.assertRaisesRegex(Refused, "No correlated reply"):
-            await self.turns.ask(PROMPT, ID, timeout=0)
+        self.assertIsNone(self.turns.candidate)
+        self.wire.echo(*self.wire.sent[0])
         transport.client.verify_device(bot)
         transport.on_message(self.turns, room, event)
         self.assertEqual((await self.turns.ask(PROMPT, ID, timeout=0))["text"], "19")
@@ -208,7 +304,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.wire.lose_ack = True
         with self.assertRaises(Refused):
             await self.turns.ask(PROMPT, ID)
-        self.turns.ack(self.wire.sent[0][1], PROMPT, "$sent")
+        self.wire.echo(*self.wire.sent[0])
         self.wire.reply("example.txt", msgtype="m.file")
         self.assertEqual((await self.turns.ask(PROMPT, ID))["kind"], "owner_action")
 

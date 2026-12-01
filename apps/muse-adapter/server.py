@@ -27,7 +27,7 @@ def application(turns, token):
 
     @mcp.tool()
     async def ask_public(prompt: str, request_id: str) -> dict:
-        """Send one preapproved public text. Reuse its UUID on timeout. Returns a finished reply or an owner action."""
+        """Send one preapproved public text. Its UUID identifies this turn. An expired or interrupted turn requires operator reconciliation."""
         try:
             return await turns.ask(prompt, request_id)
         except Refused as exc:

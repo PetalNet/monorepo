@@ -38,22 +38,27 @@ class MatrixTransport:
         )
 
     def on_message(self, turns, room, event):
-        if room.room_id != self.route["room"] or not event.decrypted:
+        if room.room_id != self.route["room"]:
             return
-        if event.sender == self.route["peer"]:
+        if isinstance(event, nio.RedactionEvent):
+            if event.redacts in turns.seen:
+                turns.active = None
+            return
+        verified = False
+        if event.decrypted and event.sender == self.route["peer"]:
             # The Matrix sender is a ghost; the Megolm session belongs to the bridge bot.
             pin = self.route["bridge_device"]
-            if event.sender_key != pin["curve25519"] or not self.trusted_bridge():
-                return
             session = self.client.olm.inbound_group_store.get(
                 room.room_id, event.sender_key, event.session_id
             )
             verified = bool(
                 session
+                and event.sender_key == pin["curve25519"]
+                and self.trusted_bridge()
                 and not session.forwarding_chain
                 and session.ed25519 == pin["ed25519"]
             )
-        else:
+        elif event.decrypted:
             verified = event.verified
         turns.receive(
             room.room_id,
@@ -73,12 +78,18 @@ class MatrixTransport:
         previous = db.execute("SELECT token FROM cursor").fetchone()
 
         def checkpoint(response):
+            joined = response.rooms.join.get(self.route["room"])
+            if joined and joined.timeline.limited:
+                turns.active = None
             with db:
                 db.execute(
                     "INSERT OR REPLACE INTO cursor VALUES (1,?)", (response.next_batch,)
                 )
 
-        self.client.add_event_callback(partial(self.on_message, turns), nio.RoomMessage)
+        self.client.add_event_callback(
+            partial(self.on_message, turns),
+            (nio.RoomMessage, nio.MegolmEvent, nio.RedactionEvent, nio.RedactedEvent),
+        )
         self.client.add_response_callback(checkpoint, nio.SyncResponse)
         try:
             identity = await self.client.whoami()
@@ -92,7 +103,12 @@ class MatrixTransport:
                     timeout=10000,
                     since=previous[0] if previous else None,
                     full_state=True,
-                    sync_filter={"room": {"rooms": [self.route["room"]]}},
+                    sync_filter={
+                        "room": {
+                            "rooms": [self.route["room"]],
+                            "timeline": {"limit": 100},
+                        }
+                    },
                     set_presence="offline",
                 )
             )

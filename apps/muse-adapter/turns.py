@@ -18,6 +18,9 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+SETTLE_SECONDS = 3
+
+
 class Turns:
     def __init__(self, path, route, grants, transport):
         self.db = sqlite3.connect(path)
@@ -29,6 +32,8 @@ class Turns:
                 id TEXT PRIMARY KEY, prompt TEXT NOT NULL, txn TEXT NOT NULL UNIQUE,
                 sent TEXT UNIQUE, reply_id TEXT UNIQUE, result TEXT, created INTEGER NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS single_pending ON turns((1)) WHERE result IS NULL;
+            CREATE TABLE IF NOT EXISTS peer_activity(uncorrelated INTEGER NOT NULL, last_seen REAL NOT NULL);
+            INSERT INTO peer_activity SELECT 0,0 WHERE NOT EXISTS (SELECT 1 FROM peer_activity);
         """)
         self.route, self.grants, self.transport = route, grants, transport
         pin = json.dumps(route, sort_keys=True)
@@ -38,6 +43,9 @@ class Turns:
             if self.db.execute("SELECT pin FROM route").fetchone()[0] != pin:
                 raise Refused("Ledger belongs to another route or device")
         self.lock = asyncio.Lock()
+        self.active = None
+        self.echo = self.candidate = None
+        self.seen = set()
 
     async def ask(self, text, key, timeout=60):
         try:
@@ -74,6 +82,11 @@ class Turns:
                     ).fetchone():
                         raise Refused("At most one new turn per minute")
                     await self.transport.check()
+                    last_seen = self.db.execute(
+                        "SELECT last_seen FROM peer_activity"
+                    ).fetchone()[0]
+                    if time.time() - last_seen < SETTLE_SECONDS:
+                        raise Refused("Peer is not quiet; no prompt sent")
                     if self.grants[digest(text)] <= time.time():
                         raise Refused("Public-material grant expired during preflight")
                     txn = str(uuid.uuid4())
@@ -81,12 +94,17 @@ class Turns:
                         "INSERT INTO turns(id,prompt,txn,created) VALUES (?,?,?,unixepoch())",
                         (key, text, txn),
                     )
+                    self.active = key
+                    self.deadline = time.monotonic() + timeout
+                    self.echo = self.candidate = None
+                    self.seen.clear()
             if not row:
                 # Persist intent before the network call. Only a verified echo may reconcile a lost acknowledgement.
                 try:
                     async with asyncio.timeout(timeout):
                         sent = await self.transport.send(text, txn)
                 except NotSent:
+                    self.active = None
                     with self.db:
                         self.db.execute(
                             "DELETE FROM turns WHERE id=? AND sent IS NULL", (key,)
@@ -97,15 +115,26 @@ class Turns:
                         "Delivery uncertain; retry this request ID to observe, not resend"
                     ) from None
                 self.ack(txn, text, sent)
-        deadline = asyncio.get_running_loop().time() + timeout
         while True:
             row = self.db.execute(
                 "SELECT result FROM turns WHERE id=?", (key,)
             ).fetchone()
             if row and row[0] is not None:
                 return json.loads(row[0])
-            if asyncio.get_running_loop().time() >= deadline:
-                raise Refused("No correlated reply yet; retry the same request ID")
+            if key != self.active or time.monotonic() >= self.deadline:
+                if key == self.active:
+                    self.active = None
+                raise Refused(
+                    "Turn expired or interrupted; reconcile before another send"
+                )
+            if self.candidate and time.monotonic() >= self.settle_at:
+                with self.db:
+                    self.db.execute(
+                        "UPDATE turns SET reply_id=?, result=? WHERE id=? AND result IS NULL",
+                        (self.candidate["event_id"], json.dumps(self.candidate), key),
+                    )
+                self.active = None
+                return self.candidate
             await asyncio.sleep(0.1)
 
     def ack(self, txn, text, event):
@@ -119,21 +148,55 @@ class Turns:
 
     def receive(self, room, sender, event_id, content, verified, txn=None):
         if (
-            not verified
-            or room != self.route["room"]
+            room != self.route["room"]
             or not isinstance(event_id, str)
             or not event_id.startswith("$")
         ):
             return
-        if sender == self.route["user"] and txn and content.get("msgtype") == "m.text":
-            self.ack(txn, content.get("body"), event_id)
+        if sender == self.route["user"] and self.active and verified:
+            row = self.db.execute(
+                "SELECT sent,txn,prompt FROM turns WHERE id=?", (self.active,)
+            ).fetchone()
+            if row["prompt"] == content.get("body") and (
+                event_id == row["sent"] or txn == row["txn"]
+            ):
+                self.ack(row["txn"], row["prompt"], event_id)
+                self.echo = event_id
+                return
         if sender != self.route["peer"]:
+            if self.active and self.echo:
+                self.active = None
+            return
+        if not verified and self.echo:
+            self.active = None
+        outside = not self.active or not self.echo or time.monotonic() >= self.deadline
+        with self.db:
+            self.db.execute(
+                "UPDATE peer_activity SET last_seen=?, uncorrelated=uncorrelated+?",
+                (time.time(), int(bool(outside))),
+            )
+        if outside or not verified:
+            return
+        if event_id in self.seen:
             return
         relation = content.get("m.relates_to") or {}
-        if not isinstance(relation, dict) or "rel_type" in relation:
+        if not isinstance(relation, dict):
             return
-        reply = relation.get("m.in_reply_to")
-        if not isinstance(reply, dict) or not isinstance(reply.get("event_id"), str):
+        root = event_id
+        if self.candidate:
+            root = self.candidate["event_id"]
+            if (
+                relation.get("rel_type") != "m.replace"
+                or relation.get("event_id") != root
+            ):
+                return
+            content = content.get("m.new_content") or {}
+            if not isinstance(content, dict):
+                return
+        elif "rel_type" in relation or (
+            "m.in_reply_to" in relation
+            and relation["m.in_reply_to"] != {"event_id": self.echo}
+        ):
             return
         body = content.get("body")
         if (
@@ -150,9 +213,7 @@ class Turns:
                 "kind": "owner_action",
                 "message": "Open the verified conversation for this attachment or action; nothing was approved.",
             }
-        result["event_id"] = event_id
-        with self.db:
-            self.db.execute(
-                "UPDATE turns SET reply_id=?,result=? WHERE sent=? AND result IS NULL",
-                (event_id, json.dumps(result), reply["event_id"]),
-            )
+        result["event_id"] = root
+        self.seen.add(event_id)
+        self.candidate = result
+        self.settle_at = time.monotonic() + SETTLE_SECONDS
