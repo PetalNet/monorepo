@@ -54,7 +54,7 @@ from .site import (
 
 # Part of every stage key. Bump it by hand when a code change alters a stage's output for the same
 # inputs (frame.py and the resampling included); nothing detects that automatically.
-PIPELINE_VERSION = 20
+PIPELINE_VERSION = 21
 
 GROWTH_CONTROL_FILES = (
     "turf_growth.png", "turf_condition.png", "turf_colour_condition.png", "turf_near_condition.png",
@@ -852,9 +852,19 @@ def build_orthophoto(site: Site, imagery: Path, out: Path, covering: dict | None
         labels = buildings.label_under(labels, roof_cells)
         shown &= ~roof_cells
         height = np.where(roof_cells, 0, height)
-    return orthophoto.build(
+    result = orthophoto.build(
         Path(site.survey.orthophoto), out, tile, site.crs, labels, names, height, shown, clean_ortho_colour, evidence
     )
+    if "raster" in result:
+        name = "survey_ground_visible.tif"
+        with rasterio.open(out / name, "w", driver="GTiff", count=1, dtype="uint8", compress="deflate",
+                           height=tile.vertices, width=tile.vertices, crs=site.crs,
+                           transform=from_origin(tile.west - tile.quad_m / 2, tile.north + tile.quad_m / 2,
+                                                 tile.quad_m, tile.quad_m)) as dst:
+            dst.write(shown.astype(np.uint8), 1)
+        result["ground_visibility"] = name
+        result["files"].append(name)
+    return result
 
 
 def read_weights(out: Path, layers: list[dict]) -> np.ndarray:
@@ -1244,7 +1254,11 @@ def build_survey_detail(
                 shares = masks.read(out_shape=(4, rows, columns), resampling=Resampling.average) / 255
             # A photo DSM can miss roofs and crowns; new cover may hide more, never reopen known cover.
             sunlit = np.minimum(sunlit, 1 - shares[3])
-            sunlit *= pooled_rgba[3] >= 250
+            with rasterio.open(out / ortho["ground_visibility"]) as visible:
+                ground = np.zeros((rows, columns), np.uint8)
+                reproject(rasterio.band(visible, 1), ground, dst_crs=source.crs, dst_transform=pooled_transform,
+                          resampling=Resampling.min)
+            sunlit *= ground
         sigma = MACRO_LOW_PASS_M / pooled_transform.a
         smooth = np.ones_like(pooled)
         for index in range(len(layers)):

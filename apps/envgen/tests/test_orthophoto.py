@@ -11,7 +11,7 @@ from rasterio.enums import ColorInterp
 
 from envgen import frame, orthophoto, surface
 from envgen.acquire import sha256_file
-from envgen.build import build_orthophoto, clean_ortho_colour
+from envgen.build import build_orthophoto, build_survey_detail, clean_ortho_colour
 from envgen.site import load_site, tile_for_boundary
 
 from . import helpers as h
@@ -48,7 +48,13 @@ def test_identified_fabric_cover_stays_hidden_but_is_not_tree_canopy(tmp_path):
     for name, survey in (("known", site.survey), ("unknown", replace(site.survey, observations=None))):
         out = tmp_path / name
         out.mkdir()
-        build_orthophoto(replace(site, survey=survey), tmp_path / "imagery.tif", out, None, None)
+        ortho = build_orthophoto(replace(site, survey=survey), tmp_path / "imagery.tif", out, None, None)
+        if name == "known":
+            Image.fromarray(np.full((127, 127), 255, dtype=np.uint8)).save(out / "grass.png")
+            detail = build_survey_detail(site, out, None, [{"name": "grass", "file": "grass.png"}], ortho)
+            with rasterio.open(out / "survey_detail.tif") as raster:
+                assert raster.read()[:, 384, 120].tolist() == [detail["zero"]] * 3 + [0]
+                assert raster.read(4)[380, 200] == 255
     with rasterio.open(tmp_path / "known" / "ortho_masks.tif") as src:
         known = src.read()
     with rasterio.open(tmp_path / "unknown" / "ortho_masks.tif") as src:
