@@ -14,7 +14,7 @@ import nio
 from asgi_lifespan import LifespanManager
 from nio.crypto import OlmDevice, OutboundGroupSession
 
-from grants import digest
+from grants import HEADER, PROMPT_KEY, digest
 from matrix_transport import MatrixTransport
 from server import application
 from turns import NotSent, Refused, Turns
@@ -24,7 +24,8 @@ ROUTE = {
     "peer": "@muse:example.test",
     "user": "@adapter:example.test",
 }
-PROMPT = "Name  a prime.\n"
+QUESTION = "Name  a prime.\n"
+PROMPT = HEADER.format("[kabcdefghjk]") + QUESTION
 ID = str(uuid.UUID(int=3))
 
 
@@ -46,11 +47,11 @@ class Wire:
         asyncio.get_running_loop().call_soon(self.reply, "17")
         return "$sent"
 
-    def echo(self, text, txn):
+    def echo(self, text, txn, event_id="$sent"):
         self.turns.receive(
             ROUTE["room"],
             ROUTE["user"],
-            "$sent",
+            event_id,
             {"msgtype": "m.text", "body": text},
             True,
             txn,
@@ -65,11 +66,12 @@ class Wire:
         target=None,
         verified=True,
         msgtype="m.text",
+        event_id="$reply",
     ):
         self.turns.receive(
             room,
             sender,
-            "$reply",
+            event_id,
             {
                 "msgtype": msgtype,
                 "body": body,
@@ -161,24 +163,29 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.grant_cli("audit").stdout, "")
         with self.assertRaisesRegex(Refused, "grant"):
             await self.turns.ask(PROMPT, ID)
-        result = self.grant_cli("grant", "--ttl", "86400", prompt=PROMPT)
+        result = self.grant_cli("grant", "--keyed", "--ttl", "86400", prompt=QUESTION)
         self.assertEqual(result.returncode, 0, result.stderr)
+        wire_prompt = result.stdout
+        self.assertEqual(PROMPT_KEY.sub("", wire_prompt, count=1), QUESTION)
         with self.assertRaisesRegex(Refused, "grant"):
-            await self.turns.ask(PROMPT.rstrip(), ID)
+            await self.turns.ask(wire_prompt.rstrip(), ID)
         with (
             patch("grants.time.time", return_value=time.time() + 86401),
             self.assertRaisesRegex(Refused, "grant"),
         ):
-            await self.turns.ask(PROMPT, ID)
-        self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17")
-        self.assertEqual((await self.turns.ask(PROMPT, ID))["text"], "17")
+            await self.turns.ask(wire_prompt, ID)
+        reply = await self.turns.ask(wire_prompt, ID)
+        self.assertEqual(reply["text"], "17")
+        self.assertFalse(reply["key_echoed"])
+        self.assertEqual(await self.turns.ask(wire_prompt, ID), reply)
+        self.assertEqual([text for text, _ in self.wire.sent], [wire_prompt])
         audit = self.grant_cli("audit")
         self.assertEqual(audit.returncode, 0, audit.stderr)
         entries = [json.loads(line) for line in audit.stdout.splitlines()]
         self.assertEqual(
             [row["event"] for row in entries], ["granted", "awaiting_reply", "text"]
         )
-        self.assertEqual([row["prompt"] for row in entries], [PROMPT] * 3)
+        self.assertEqual([row["prompt"] for row in entries], [wire_prompt] * 3)
         self.assertEqual(entries[0]["expires"] - entries[0]["at"], 86400)
         self.assertEqual(entries[1]["grant_seq"], entries[0]["seq"])
         self.assertEqual(entries[-1]["request_id"], ID)
@@ -214,6 +221,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.wire.lose_ack = True
         with self.assertRaisesRegex(Refused, "uncertain"):
             await self.turns.ask(PROMPT, ID)
+        self.turns.stop_timer(ID)
         self.turns.db.close()
         self.open()
         [(sent, txn)] = self.wire.sent
@@ -281,7 +289,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             self.turns.db.execute("SELECT uncorrelated FROM peer_activity").fetchone()[
                 0
             ],
-            2,
+            3,
         )
 
     async def test_late_reply_never_closes_timeout(self):
@@ -297,9 +305,10 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.wire.reply("late")
         with self.assertRaisesRegex(Refused, "expired"):
             await self.turns.ask(PROMPT, ID)
-        self.write_grants(PROMPT, "new")
+        new = HEADER.format("[kzzzzzzzzzz]") + "new"
+        self.write_grants(PROMPT, new)
         with self.assertRaisesRegex(Refused, "unresolved"):
-            await self.turns.ask("new", str(uuid.uuid4()))
+            await self.turns.ask(new, str(uuid.uuid4()))
         self.assertEqual(
             self.turns.db.execute("SELECT uncorrelated FROM peer_activity").fetchone()[
                 0
@@ -408,7 +417,7 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Refused):
             await self.turns.ask(PROMPT, ID)
         transport.on_message(self.turns, room, event)
-        self.assertIsNone(self.turns.candidate)
+        self.assertIsNone(self.turns.active[ID].candidate)
         self.wire.echo(*self.wire.sent[0])
         transport.client.verify_device(bot)
         transport.on_message(self.turns, room, event)
@@ -431,6 +440,77 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.wire.echo(*self.wire.sent[0])
         self.wire.reply("example.txt", msgtype="m.file")
         self.assertEqual((await self.turns.ask(PROMPT, ID))["kind"], "owner_action")
+
+    async def test_overlapping_turns_match_out_of_order_and_never_guess(self):
+        keys = [f"[k{letter * 10}]" for letter in "abcd"]
+        prompts = [
+            HEADER.format(key) + f"Find prime {i}." for i, key in enumerate(keys)
+        ]
+        ids = [str(uuid.uuid4()) for _ in keys]
+        self.write_grants(*prompts, QUESTION)
+        with self.assertRaisesRegex(Refused, "keyed prompt"):
+            await self.turns.ask(QUESTION, ids[0])
+        sent = asyncio.Queue()
+
+        async def send(text, txn):
+            event_id = f"$sent-{prompts.index(text)}"
+            self.wire.echo(text, txn, event_id)
+            sent.put_nowait(event_id)
+            return event_id
+
+        tasks = []
+        with patch.object(self.wire, "send", send):
+            for i in range(3):
+                if i:
+                    if i == 1:
+                        with self.assertRaisesRegex(Refused, "per minute"):
+                            await self.turns.ask(prompts[i], ids[i])
+                    # Simulate 60 seconds passing without waiting in the fixture.
+                    with self.turns.db:
+                        self.turns.db.execute("UPDATE turns SET created=created-60")
+                task = asyncio.create_task(self.turns.ask(prompts[i], ids[i]))
+                tasks.append(task)
+                self.assertEqual(await asyncio.wait_for(sent.get(), 1), f"$sent-{i}")
+            with self.assertRaisesRegex(Refused, "three turns"):
+                await self.turns.ask(prompts[3], ids[3])
+            self.wire.reply("ambiguous body", target="$sent-0", event_id="$ambiguous")
+            self.wire.reply(keys[3] + " unused key", event_id="$unknown")
+            self.wire.reply(
+                keys[0] + " wrong quote", target="$sent-1", event_id="$quote"
+            )
+            self.wire.reply(keys[2] + " 11", event_id="$three")
+            self.wire.reply("Muse: " + keys[1], event_id="$two")
+            self.assertEqual((await asyncio.wait_for(tasks[2], 1))["text"], "11")
+            self.turns.receive(
+                ROUTE["room"],
+                ROUTE["peer"],
+                "$edit-two",
+                {
+                    "m.relates_to": {"rel_type": "m.replace", "event_id": "$two"},
+                    "m.new_content": {"msgtype": "m.text", "body": "7"},
+                },
+                True,
+            )
+            second = await asyncio.wait_for(tasks[1], 1)
+            self.assertEqual(
+                second,
+                {"kind": "text", "text": "7", "event_id": "$two", "key_echoed": True},
+            )
+            self.wire.reply("late unkeyed body", event_id="$late")
+            self.wire.reply(keys[0] + " 5", event_id="$one")
+            self.assertEqual((await asyncio.wait_for(tasks[0], 1))["text"], "5")
+        audit = [
+            json.loads(line) for line in self.grant_cli("audit").stdout.splitlines()
+        ]
+        unmatched = [row for row in audit if row["event"] == "unmatched_reply"]
+        self.assertEqual(len(unmatched), 4)
+        self.assertTrue(
+            all(not row["prompt"] and not row["request_id"] for row in unmatched)
+        )
+        with self.turns.db:
+            self.turns.db.execute("UPDATE turns SET created=unixepoch()-86401")
+        with self.assertRaisesRegex(Refused, "key already used"):
+            await self.turns.ask(prompts[0], str(uuid.uuid4()))
 
     async def test_http_protocols_share_one_turn(self):
         token = "a" * 40

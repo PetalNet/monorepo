@@ -1,10 +1,12 @@
 import asyncio
 import json
+import re
 import sqlite3
 import time
 import uuid
+from dataclasses import dataclass, field
 
-from grants import current, valid_prompt
+from grants import PROMPT_KEY, REPLY_KEY, current, valid_prompt
 
 
 class Refused(Exception):
@@ -16,6 +18,21 @@ class NotSent(Refused):
 
 
 SETTLE_SECONDS = 3
+MAX_IN_FLIGHT = 3
+SEND_INTERVAL = 60
+TURN_TIMEOUT = 150
+REPLY_PREFIX = re.compile(rf"\s*(?:Muse:\s*)?({REPLY_KEY})")
+
+
+@dataclass
+class Pending:
+    reply_key: str
+    deadline: float
+    echo: str | None = None
+    overlapped: bool = False
+    candidate: dict | None = None
+    seen: set[str] = field(default_factory=set)
+    timer: asyncio.TimerHandle | None = None
 
 
 class Turns:
@@ -28,7 +45,8 @@ class Turns:
             CREATE TABLE IF NOT EXISTS turns(
                 id TEXT PRIMARY KEY, prompt TEXT NOT NULL, txn TEXT NOT NULL UNIQUE,
                 sent TEXT UNIQUE, reply_id TEXT UNIQUE, result TEXT, created INTEGER NOT NULL);
-            CREATE UNIQUE INDEX IF NOT EXISTS single_pending ON turns((1)) WHERE result IS NULL;
+            DROP INDEX IF EXISTS single_pending;
+            CREATE TABLE IF NOT EXISTS used_reply_keys(key TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS peer_activity(uncorrelated INTEGER NOT NULL, last_seen REAL NOT NULL);
             INSERT INTO peer_activity SELECT 0,0 WHERE NOT EXISTS (SELECT 1 FROM peer_activity);
             CREATE TABLE IF NOT EXISTS public_audit(
@@ -57,11 +75,9 @@ class Turns:
             if self.db.execute("SELECT pin FROM route").fetchone()[0] != pin:
                 raise Refused("Ledger belongs to another route or device")
         self.lock = asyncio.Lock()
-        self.active = None
-        self.echo = self.candidate = None
-        self.seen = set()
+        self.active: dict[str, Pending] = {}
 
-    async def ask(self, text, key, timeout=60):
+    async def ask(self, text, key, timeout=TURN_TIMEOUT):
         try:
             key = str(uuid.UUID(key))
         except (ValueError, TypeError, AttributeError):
@@ -79,19 +95,26 @@ class Turns:
             if not row:
                 if current(self.db, self.grant_file, text) is None:
                     raise Refused("Exact prompt has no current public-material grant")
+                header = PROMPT_KEY.match(text)
+                if not header or not text[header.end() :].strip():
+                    raise Refused("Grant and send the full keyed prompt")
+                reply_key = header[1]
                 if self.db.execute(
                     "SELECT 1 FROM turns WHERE prompt=?", (text,)
                 ).fetchone():
                     raise Refused("Prompt already submitted; reuse its request ID")
+                self.check_capacity()
                 if self.db.execute(
-                    "SELECT 1 FROM turns WHERE result IS NULL"
-                ).fetchone():
-                    raise Refused("A previous turn is unresolved")
-                if self.db.execute(
-                    "SELECT 1 FROM turns WHERE created > unixepoch()-60"
+                    "SELECT 1 FROM turns WHERE created > unixepoch()-?",
+                    (SEND_INTERVAL,),
                 ).fetchone():
                     raise Refused("At most one new turn per minute")
+                if self.db.execute(
+                    "SELECT 1 FROM used_reply_keys WHERE key=?", (reply_key,)
+                ).fetchone():
+                    raise Refused("Reply key already used; prepare a fresh grant")
                 await self.transport.check()
+                self.check_capacity()
                 last_seen = self.db.execute(
                     "SELECT last_seen FROM peer_activity"
                 ).fetchone()[0]
@@ -105,6 +128,9 @@ class Turns:
                 txn = str(uuid.uuid4())
                 with self.db:
                     self.db.execute(
+                        "INSERT INTO used_reply_keys VALUES (?)", (reply_key,)
+                    )
+                    self.db.execute(
                         "INSERT INTO turns(id,prompt,txn,created) VALUES (?,?,?,unixepoch())",
                         (key, text, txn),
                     )
@@ -112,59 +138,105 @@ class Turns:
                         "INSERT INTO public_audit(event,prompt,request_id,grant_seq) VALUES ('awaiting_reply',?,?,?)",
                         (text, key, grant_seq or None),
                     )
-                self.active = key
-                self.deadline = time.monotonic() + timeout
-                self.echo = self.candidate = None
-                self.seen.clear()
-                # Persist intent before the network call. Only a verified echo may reconcile a lost acknowledgement.
-                try:
-                    async with asyncio.timeout(timeout):
-                        sent = await self.transport.send(text, txn)
-                except NotSent:
-                    self.active = None
-                    with self.db:
+                pending = Pending(reply_key, time.monotonic() + timeout)
+                if self.active:
+                    pending.overlapped = True
+                    for other in self.active.values():
+                        other.overlapped = True
+                self.active[key] = pending
+                self.reschedule(key, pending, timeout, settle=False)
+        if not row:
+            # Persist intent before sending. Only a verified echo opens the reply window.
+            try:
+                async with asyncio.timeout(min(timeout, SEND_INTERVAL)):
+                    sent = await self.transport.send(text, txn)
+            except NotSent:
+                with self.db:
+                    deleted = self.db.execute(
+                        "DELETE FROM turns WHERE id=? AND sent IS NULL", (key,)
+                    ).rowcount
+                    if deleted:
                         self.db.execute(
-                            "DELETE FROM turns WHERE id=? AND sent IS NULL", (key,)
+                            "DELETE FROM used_reply_keys WHERE key=?", (reply_key,)
                         )
-                    raise
-                except Exception:  # noqa: BLE001 - an unknown delivery outcome must never trigger a resend.
-                    with self.db:
-                        self.db.execute(
-                            "INSERT INTO public_audit(event,prompt,request_id) VALUES ('delivery_uncertain',?,?)",
-                            (text, key),
-                        )
-                    raise Refused(
-                        "Delivery uncertain; retry this request ID to observe, not resend"
-                    ) from None
-                self.ack(txn, text, sent)
+                self.interrupt(key)
+                raise
+            except Exception:  # noqa: BLE001 - unknown delivery must not trigger a resend.
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO public_audit(event,prompt,request_id) VALUES ('delivery_uncertain',?,?)",
+                        (text, key),
+                    )
+                raise Refused(
+                    "Delivery uncertain; retry this request ID to observe, not resend"
+                ) from None
+            self.ack(txn, text, sent)
         while True:
             row = self.db.execute(
                 "SELECT result FROM turns WHERE id=?", (key,)
             ).fetchone()
             if row and row[0] is not None:
                 return json.loads(row[0])
-            if key != self.active or time.monotonic() >= self.deadline:
-                if key == self.active:
-                    self.active = None
-                with self.db:
-                    self.db.execute(
-                        "INSERT INTO public_audit(event,prompt,request_id) "
-                        "SELECT 'unresolved',prompt,id FROM turns WHERE id=? AND result IS NULL "
-                        "AND NOT EXISTS (SELECT 1 FROM public_audit WHERE request_id=? AND event='unresolved')",
-                        (key, key),
-                    )
+            if key not in self.active:
                 raise Refused(
                     "Turn expired or interrupted; reconcile before another send"
                 )
-            if self.candidate and time.monotonic() >= self.settle_at:
-                with self.db:
-                    self.db.execute(
-                        "UPDATE turns SET reply_id=?, result=? WHERE id=? AND result IS NULL",
-                        (self.candidate["event_id"], json.dumps(self.candidate), key),
-                    )
-                self.active = None
-                return self.candidate
             await asyncio.sleep(0.1)
+
+    def check_capacity(self):
+        for key, turn in list(self.active.items()):
+            if time.monotonic() >= turn.deadline:
+                self.interrupt(key)
+        pending = self.db.execute(
+            "SELECT count(*) FROM turns WHERE result IS NULL"
+        ).fetchone()[0]
+        if pending != len(self.active):
+            raise Refused("A previous turn is unresolved")
+        if pending >= MAX_IN_FLIGHT:
+            raise Refused("At most three turns in flight")
+
+    def stop_timer(self, key):
+        turn = self.active.pop(key, None)
+        if turn and turn.timer:
+            turn.timer.cancel()
+
+    def interrupt(self, key):
+        self.stop_timer(key)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO public_audit(event,prompt,request_id) "
+                "SELECT 'unresolved',prompt,id FROM turns WHERE id=? AND result IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM public_audit WHERE request_id=? AND event='unresolved')",
+                (key, key),
+            )
+
+    def interrupt_all(self):
+        for key in list(self.active):
+            self.interrupt(key)
+
+    def redact(self, event_id):
+        for key, turn in list(self.active.items()):
+            if event_id == turn.echo or event_id in turn.seen:
+                self.interrupt(key)
+
+    def reschedule(self, key, turn, delay, *, settle):
+        if turn.timer:
+            turn.timer.cancel()
+        turn.timer = asyncio.get_running_loop().call_later(
+            delay, self.finish if settle else self.interrupt, key
+        )
+
+    def finish(self, key):
+        turn = self.active[key]
+        if time.monotonic() >= turn.deadline:
+            self.interrupt(key)
+            return
+        with self.db:
+            self.db.execute(
+                "UPDATE turns SET reply_id=?, result=? WHERE id=? AND result IS NULL",
+                (turn.candidate["event_id"], json.dumps(turn.candidate), key),
+            )
+        self.stop_timer(key)
 
     def ack(self, txn, text, event):
         if not isinstance(event, str) or not event.startswith("$"):
@@ -182,52 +254,96 @@ class Turns:
             or not event_id.startswith("$")
         ):
             return
-        if sender == self.route["user"] and self.active and verified:
+        if sender == self.route["user"] and verified:
             row = self.db.execute(
-                "SELECT sent,txn,prompt FROM turns WHERE id=?", (self.active,)
+                "SELECT id,txn,prompt FROM turns WHERE sent=? OR txn=?", (event_id, txn)
             ).fetchone()
-            if row["prompt"] == content.get("body") and (
-                event_id == row["sent"] or txn == row["txn"]
-            ):
-                self.ack(row["txn"], row["prompt"], event_id)
-                self.echo = event_id
+            if row and row["prompt"] == content.get("body"):
+                if row["id"] in self.active:
+                    self.ack(row["txn"], row["prompt"], event_id)
+                    self.active[row["id"]].echo = event_id
                 return
         if sender != self.route["peer"]:
-            if self.active and self.echo:
-                self.active = None
+            if any(turn.echo for turn in self.active.values()):
+                self.interrupt_all()
             return
-        if not verified and self.echo:
-            self.active = None
-        outside = not self.active or not self.echo or time.monotonic() >= self.deadline
         with self.db:
-            self.db.execute(
-                "UPDATE peer_activity SET last_seen=?, uncorrelated=uncorrelated+?",
-                (time.time(), int(bool(outside))),
-            )
-        if outside or not verified:
-            return
-        if event_id in self.seen:
+            self.db.execute("UPDATE peer_activity SET last_seen=?", (time.time(),))
+        if not verified:
+            if any(turn.echo for turn in self.active.values()):
+                self.interrupt_all()
+            self.unmatched()
             return
         relation = content.get("m.relates_to") or {}
         if not isinstance(relation, dict):
+            self.unmatched()
             return
         root = event_id
-        if self.candidate:
-            root = self.candidate["event_id"]
-            if (
-                relation.get("rel_type") != "m.replace"
-                or relation.get("event_id") != root
-            ):
-                return
+        edit = relation.get("rel_type") == "m.replace"
+        if edit:
+            root = relation.get("event_id")
             content = content.get("m.new_content") or {}
             if not isinstance(content, dict):
+                self.unmatched()
                 return
-        elif "rel_type" in relation or (
-            "m.in_reply_to" in relation
-            and relation["m.in_reply_to"] != {"event_id": self.echo}
-        ):
+        elif "rel_type" in relation:
+            self.unmatched()
             return
+
         body = content.get("body")
+        prefix = REPLY_PREFIX.match(body) if isinstance(body, str) else None
+        if edit:
+            matches = [
+                (key, turn)
+                for key, turn in self.active.items()
+                if turn.candidate and turn.candidate["event_id"] == root
+            ]
+        elif prefix:
+            matches = [
+                (key, turn)
+                for key, turn in self.active.items()
+                if turn.reply_key == prefix[1]
+            ]
+        elif (
+            len(self.active) == 1
+            and self.db.execute(
+                "SELECT count(*) FROM turns WHERE result IS NULL"
+            ).fetchone()[0]
+            == 1
+        ):
+            matches = [
+                (key, turn) for key, turn in self.active.items() if not turn.overlapped
+            ]
+        else:
+            matches = []
+        if not matches:
+            self.unmatched()
+            return
+        key, turn = matches[0]
+        if not turn.echo or time.monotonic() >= turn.deadline:
+            self.unmatched()
+            return
+        if event_id in turn.seen:
+            return
+        if edit:
+            if prefix and prefix[1] != turn.reply_key:
+                self.unmatched()
+                self.interrupt(key)
+                return
+        elif (
+            turn.candidate
+            or (
+                "m.in_reply_to" in relation
+                and relation["m.in_reply_to"] != {"event_id": turn.echo}
+            )
+            or self.db.execute(
+                "SELECT 1 FROM turns WHERE reply_id=?", (event_id,)
+            ).fetchone()
+        ):
+            self.unmatched()
+            return
+        if prefix:
+            body = body[prefix.end() :].lstrip()
         if (
             content.get("msgtype") == "m.text"
             and isinstance(body, str)
@@ -243,6 +359,24 @@ class Turns:
                 "message": "Open the verified conversation for this attachment or action; nothing was approved.",
             }
         result["event_id"] = root
-        self.seen.add(event_id)
-        self.candidate = result
-        self.settle_at = time.monotonic() + SETTLE_SECONDS
+        result["key_echoed"] = bool(
+            prefix or (turn.candidate and turn.candidate["key_echoed"])
+        )
+        turn.seen.add(event_id)
+        turn.candidate = result
+        remaining = turn.deadline - time.monotonic()
+        if result["kind"] == "text" and not result["text"].strip():
+            # A key-only draft identifies the root, not a finished answer.
+            self.reschedule(key, turn, remaining, settle=False)
+            return
+        self.reschedule(
+            key, turn, min(remaining, SETTLE_SECONDS), settle=remaining > SETTLE_SECONDS
+        )
+
+    def unmatched(self):
+        with self.db:
+            self.db.execute("UPDATE peer_activity SET uncorrelated=uncorrelated+1")
+            if self.active:
+                self.db.execute(
+                    "INSERT INTO public_audit(event,prompt) VALUES ('unmatched_reply','')"
+                )

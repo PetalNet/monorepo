@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import time
@@ -12,6 +13,10 @@ from pathlib import Path
 
 MAX_TTL = 86400
 MAX_PROMPT = 8192
+KEY_ALPHABET = "abcdefghjkmnpqrstuvwxyz"
+REPLY_KEY = rf"\[k[{KEY_ALPHABET}]{{10}}\]"
+HEADER = "Start your reply with {}, then give the answer.\n"
+PROMPT_KEY = re.compile(re.escape(HEADER).replace(re.escape("{}"), f"({REPLY_KEY})"))
 PRIVATE_PATTERNS = re.compile(
     r"@|(?:https?|ssh)://|\b(?:[a-z0-9-]+(?:\.|\[\.\]))+[a-z][a-z0-9-]*\b"
     r"|\b(?:\d{1,3}\.){3}\d{1,3}\b|::|(?:[0-9a-f]{0,4}:){2,}[0-9a-f]{1,4}\b"
@@ -100,6 +105,11 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     grant = commands.add_parser("grant", help="Read the exact prompt from stdin")
     grant.add_argument("--ttl", type=int, default=600, help="Lifetime in seconds")
+    grant.add_argument(
+        "--keyed",
+        action="store_true",
+        help="Add a random reply key and print the exact granted text",
+    )
     commands.add_parser(
         "audit", help="Print grant and reply status events as JSON Lines"
     )
@@ -123,6 +133,15 @@ def main():
                 )
             prompt = sys.stdin.buffer.read(MAX_PROMPT + 1).decode("utf-8")
             screen(prompt, markers)
+            if args.keyed:
+                key = (
+                    "[k"
+                    + "".join(secrets.choice(KEY_ALPHABET) for _ in range(10))
+                    + "]"
+                )
+                prompt = HEADER.format(key) + prompt
+                if not valid_prompt(prompt):
+                    raise ValueError("Keyed prompt exceeds 8192 bytes")
             mode = "rw"
         else:
             mode = "ro"
@@ -143,7 +162,10 @@ def main():
     except ValueError as exc:
         parser.exit(1, f"{exc}\n")
     if args.command == "grant":
-        print("Exact public prompt granted")
+        if args.keyed:
+            sys.stdout.buffer.write(prompt.encode())
+        else:
+            print("Exact public prompt granted")
 
 
 if __name__ == "__main__":
