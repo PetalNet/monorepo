@@ -134,6 +134,30 @@ let pages = 0;
 let listed = 0;
 
 for (const tier of fs.readdirSync(content)) {
+	const sources = path.join(content, tier, "sources");
+
+	if (fs.existsSync(sources)) {
+		const files = new Set(fs.readdirSync(sources));
+
+		for (const name of files) {
+			if (!name.startsWith("doc-") || !name.endsWith(".md")) continue;
+
+			const file = path.join(sources, name);
+			const { fields } = split(fs.readFileSync(file, "utf8"));
+			const cites: unknown = fields["cites"];
+
+			if (!Array.isArray(cites)) continue;
+
+			const links = [...new Set<unknown>(cites)].flatMap((id) =>
+				typeof id === "string" && /^src-[a-f0-9]+$/.test(id) && files.has(`${id}.md`)
+					? [`- [[${tier}/sources/${id}|${id}]]`]
+					: [],
+			);
+
+			if (links.length) fs.appendFileSync(file, `\n\n## Saved references\n\n${links.join("\n")}\n`);
+		}
+	}
+
 	const topicsDir = path.join(content, tier, "topics");
 
 	if (!fs.existsSync(topicsDir)) {
