@@ -339,6 +339,7 @@ def test_rejected_survey_detail_retains_a_filterable_weight_for_material_fallbac
 
     pipeline = importlib.import_module("envgen.build")
     monkeypatch.setattr(pipeline, "DETAIL_PIXELS", 64)
+    monkeypatch.setattr(pipeline, "SURVEY_POOL_M", 1.0)
     visible = np.ones((64, 64), dtype=np.float32)
     visible[:8, :8] = 0
     monkeypatch.setattr(pipeline, "open_ground", lambda *_: visible)
@@ -358,6 +359,10 @@ def test_rejected_survey_detail_retains_a_filterable_weight_for_material_fallbac
         ratio, weight = raster.read(1), raster.read(4)
     assert ratio[4, 4] == report["zero"] and weight[4, 4] == 0
     assert weight[-8, -8] == 255 and np.ptp(ratio[-12:, -12:]) > 0
+    # Each pooled cell contains two samples of each grey. Average their light, not their sRGB codes.
+    low, high = ((np.array([100, 180]) / 255 + 0.055) / 1.055) ** 2.4
+    expected = round(report["zero"] * (1 + np.log2(high / ((low + high) / 2))))
+    assert ratio[-8, -8] == expected
     # A missing native pixel must not darken a neutral valid neighbour when filtering combines them.
     values[3, -4:, -4:] = 0
     h.write_raster(tmp_path / "ortho.tif", values, tile().west, tile().north, 0.5)
