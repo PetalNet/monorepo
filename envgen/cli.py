@@ -1,4 +1,4 @@
-"""Command line: envgen build site.json --out DIR."""
+"""Build an environment, report coverage, or preflight survey inputs."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ import json
 import sys
 from pathlib import Path
 
-from .build import build
-from .catalog import coverage_report
 from .site import SiteError
 
 
@@ -24,9 +22,22 @@ def main(argv: list[str] | None = None) -> int:
     coverage.add_argument("catalog", type=Path, help="local source records grouped by role")
     coverage.add_argument("grid", type=Path, help="JSON with crs, side_m and tiles (projected [west, south] pairs)")
     coverage.add_argument("--internal-build", action="store_true", help="include approved sources restricted to private work")
+    intake_parser = commands.add_parser(
+        "survey-intake", help="check local survey inputs before building",
+        description="Check local, north-up survey rasters in the site's projected metre CRS without running the build. "
+        "In sources.survey, declare date (YYYY-MM-DD), license, attribution, height_unit ('m') and vertical_datum.",
+    )
+    intake_parser.add_argument("site", type=Path, help="path to site.json")
+    intake_parser.add_argument(
+        "--check-points", type=Path,
+        help="JSON object with source, method, used_for_fit (false), crs, vertical_datum, height_unit ('m') "
+        "and points (at least two objects with id, easting, northing and elevation_m)",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "coverage":
+        from .catalog import coverage_report
+
         try:
             report = coverage_report(args.catalog, json.loads(args.grid.read_text()), internal_build=args.internal_build)
         except (KeyError, ValueError, TypeError, OSError, RuntimeError) as error:
@@ -35,6 +46,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
         return 0
     try:
+        if args.command == "survey-intake":
+            from .survey_intake import validate_survey
+
+            print(json.dumps(validate_survey(args.site, args.check_points), indent=2, allow_nan=False))
+            return 0
+        from .build import build
+
         manifest = build(args.site, args.out, args.cache, internal_build=args.internal_build)
     except (SiteError, FileNotFoundError, RuntimeError) as error:
         print(f"envgen: {error}", file=sys.stderr)
