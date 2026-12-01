@@ -21,6 +21,7 @@ NAMES = [surface.GRASS, surface.PAVED, surface.SOIL]
 SETTINGS = {
     "fit_cell_m": 0.5,
     "smooth_m": 0.06,
+    "smooth_axes": "native-row-column",
     "colour_cell_m": 0.25,
     "colour_frequency": "macro-luminance-pooled-chroma-gamut",
     "chroma_shadow_min_log2": -1.5,
@@ -34,15 +35,19 @@ SETTINGS = {
 }
 
 
+def _mask_sigma(cell_m):
+    return np.maximum(SETTINGS["smooth_m"] / np.broadcast_to(cell_m, (2,)), 0.5)
+
+
 def masks(rgb: np.ndarray, alpha: np.ndarray, height: np.ndarray, ground: np.ndarray,
-          splits: list[dict], cell_m: float, hidden: np.ndarray | None = None,
+          splits: list[dict], cell_m: float | tuple[float, float], hidden: np.ndarray | None = None,
           transform=None, evidence: dict | None = None) -> np.ndarray:
     """Premultiplied grass, paving, soil and canopy shares; the first three sum to coverage."""
     labels = surface.apply_splits(rgb.astype(np.float32), None, splits)
     valid = alpha > 0
     canopy = (labels == 0) & (height > SETTINGS["canopy_min_m"]) & valid
     labels = np.where(canopy | (hidden if hidden is not None else False), ground, labels)
-    sigma = max(SETTINGS["smooth_m"] / cell_m, 0.5)
+    sigma = _mask_sigma(cell_m)
     support = ndimage.gaussian_filter(alpha.astype(np.float32), sigma)
     shares = np.stack([
         ndimage.gaussian_filter((labels == index) * alpha, sigma) / np.maximum(support, 1e-6)
@@ -58,14 +63,16 @@ def masks(rgb: np.ndarray, alpha: np.ndarray, height: np.ndarray, ground: np.nda
     return (shares * alpha[None]).astype(np.float32)
 
 
-def sample(path: Path, tile, crs: str, size: int, blend_path: Path | None = None) -> np.ndarray:
-    """Average premultiplied mask bands onto Landscape vertices, keeping zero beyond the footprint."""
+def sample(path: Path, tile, crs: str, size: int, blend_path: Path | None = None, *, cell_centred=False) -> np.ndarray:
+    """Average premultiplied shares onto growth texels or Landscape vertices."""
     target = np.zeros((4, size, size), dtype=np.float32)
-    spacing = tile.size_m / (size - 1)
+    spacing = tile.size_m / (size if cell_centred else size - 1)
+    offset = 0 if cell_centred else spacing / 2
+    transform = from_origin(tile.west - offset, tile.north + offset, spacing, spacing)
     with rasterio.open(path) as source:
         for band in range(4):
             reproject(rasterio.band(source, band + 1), target[band],
-                      dst_transform=from_origin(tile.west-spacing/2, tile.north+spacing/2, spacing, spacing),
+                      dst_transform=transform,
                       dst_crs=crs, dst_nodata=0, resampling=Resampling.average)
     target /= 255
     if blend_path:
@@ -73,7 +80,7 @@ def sample(path: Path, tile, crs: str, size: int, blend_path: Path | None = None
         with rasterio.open(blend_path) as source:
             reproject(source.read(4).astype(np.float32) / 255, influence,
                       src_transform=source.transform, src_crs=source.crs,
-                      dst_transform=from_origin(tile.west-spacing/2, tile.north+spacing/2, spacing, spacing),
+                      dst_transform=transform,
                       dst_crs=crs, dst_nodata=0, resampling=Resampling.average)
         coverage = target[:3].sum(axis=0)
         target[:3] *= np.minimum(1, influence / np.maximum(coverage, 1e-6))[None]
@@ -173,8 +180,8 @@ def build(path: Path, out: Path, tile, crs: str, labels: np.ndarray, names: list
         _, _, fit = surface.classify(data[:3].astype(np.float32), visible, float(transform.a))
         profile = source.profile | {"driver": "GTiff", "count": 4, "dtype": "uint8", "nodata": None,
                                     "compress": "deflate", "tiled": True, "blockxsize": 256, "blockysize": 256}
-        sigma = max(SETTINGS["smooth_m"] / pixel_m, 0.5)
-        pad = math.ceil(4 * sigma)
+        spacing = (abs(source.transform.e), pixel_m)
+        pad = math.ceil(4 * max(_mask_sigma(spacing)))
         block = SETTINGS["block_pixels"]
         colour, colour_transform = pooled(SETTINGS["colour_cell_m"], SETTINGS["colour_max_pixels"])
         footprint = np.ones(colour.shape[1:], dtype=bool)
@@ -191,7 +198,7 @@ def build(path: Path, out: Path, tile, crs: str, labels: np.ndarray, names: list
                     shares = masks(data[:3], data[3].astype(np.float32)/255,
                                    onto(height, transform, data.shape[1:], Resampling.bilinear),
                                    onto(ground, transform, data.shape[1:]).astype(np.uint8),
-                                   fit["splits"], pixel_m, onto(shown, transform, data.shape[1:]) < 0.5,
+                                   fit["splits"], spacing, onto(shown, transform, data.shape[1:]) < 0.5,
                                    transform, evidence)
                     rows, columns = min(block, source.height-row), min(block, source.width-column)
                     encoded = np.rint(shares[:, row-top:row-top+rows, column-left:column-left+columns]*255)

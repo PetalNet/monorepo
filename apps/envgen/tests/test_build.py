@@ -363,6 +363,7 @@ def test_survey_masks_drive_surface_and_growth_with_alpha_fallback_and_cached_ar
     site_path = h.write_site(tmp_path)
     tile = load_site(site_path).tile
     path, rgba = write_survey(tmp_path)
+    rgba[:3, 180:320, 97:121] = 110  # A path starting 24.25 m east of the tile's west edge.
     rgba[3, 120:140, 200:220] = 102  # Interior: 40% survey paving, 60% old grass must retain turf.
     h.write_raster(path, rgba, tile.west, tile.north, 0.25)
     dtm = np.full((126, 126), 100, dtype=np.float32)
@@ -409,6 +410,9 @@ def test_survey_masks_drive_surface_and_growth_with_alpha_fallback_and_cached_ar
     assert Image.open(out / near["file"]).mode == "RGB"
     assert np.array_equal(np.asarray(Image.open(out / near["file"])), np.asarray(Image.open(out / colour["file"])))
     density = np.asarray(Image.open(out / manifest["turf"]["growth"]["file"]))[..., 0]
+    # Texel 49 is the first path-majority cell; tuft clearance keeps cell 48 empty too.
+    survey_density = np.asarray(Image.open(out / "turf_growth.png"))[..., 0]
+    assert survey_density[47:50, 128].tolist() == [255, 0, 0]
     assert density[128, 128] == 0 and density[252, 3] > 0
     assert density[106, 190] > 0
     again = build(site_path, out)

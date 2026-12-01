@@ -391,9 +391,12 @@ bool FEnvGenStreetscapeDecal::RunTest(const FString& Parameters)
 		}
 	}
 	ThinWorld->DestroyWorld(false);
-	WriteRow(TEXT(R"JSON({"material":"grass_paint_white","vertices":[[0,1000000,0.027],[1,1000000.01,0.027],[0,1000000.02,1.027]],"triangles":[[0,1,2]],"collision":false})JSON"));
+	WriteRow(TEXT(R"JSON({"material":"grass_paint_white","vertices":[[0,40,0.027],[1,40.0000001,0.027],[0,40.0000002,1.027],[1,42,0.027]],"triangles":[[0,1,2],[0,1,3]],"collision":false})JSON"));
 	FString CollapsedError;
-	TestFalse(TEXT("paint rejects horizontal collapse after float conversion"), ValidateEnvGenStreetscape(ManifestPath,
+	TestTrue(TEXT("a float-only paint sliver preserves the other triangle"), ValidateEnvGenStreetscape(ManifestPath,
+		[](double, double) { return 0.; }, CollapsedError));
+	WriteRow(TEXT(R"JSON({"material":"grass_paint_white","vertices":[[0,40,0.027],[1,40,0.027],[0,40,1.027],[1,42,0.027]],"triangles":[[0,1,2],[0,1,3]],"collision":false})JSON"));
+	TestFalse(TEXT("zero source footprint still rejects paint"), ValidateEnvGenStreetscape(ManifestPath,
 		[](double, double) { return 0.; }, CollapsedError));
 	TArray<uint8> NarrowPixels;
 	NarrowPixels.SetNumZeroed(10000 * 2 * 4);

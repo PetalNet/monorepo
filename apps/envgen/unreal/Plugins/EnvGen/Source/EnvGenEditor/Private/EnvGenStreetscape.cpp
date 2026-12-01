@@ -1597,13 +1597,13 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 				Error = FString::Printf(TEXT("degenerate triangle in streetscape mesh %d"), Index);
 				return false;
 			}
-			if (bGrassPaint && (FMath::Abs((DB.X - DA.X) * (DC.Y - DA.Y) - (DB.Y - DA.Y) * (DC.X - DA.X)) <= 1.e-12
-				|| FMath::Abs(double(B.X - A.X) * (C.Y - A.Y) - double(B.Y - A.Y) * (C.X - A.X)) <= 1.e-12))
+			if (bGrassPaint && (DB.X - DA.X) * (DC.Y - DA.Y) == (DB.Y - DA.Y) * (DC.X - DA.X))
 			{
 				Error = FString::Printf(TEXT("grass paint triangle in mesh %d needs a nonzero horizontal footprint"), Index);
 				return false;
 			}
-			if (FVector::CrossProduct(DB - DA, DC - DA).SizeSquared() == 0 || FVector3f::CrossProduct(B - A, C - A).SizeSquared() <= 1.e-12f)
+			if ((bGrassPaint && FMath::Abs(double(B.X - A.X) * (C.Y - A.Y) - double(B.Y - A.Y) * (C.X - A.X)) <= 1.e-12)
+				|| FVector::CrossProduct(DB - DA, DC - DA).SizeSquared() == 0 || FVector3f::CrossProduct(B - A, C - A).SizeSquared() <= 1.e-12f)
 			{
 				++PrecisionSlivers;
 				continue;
