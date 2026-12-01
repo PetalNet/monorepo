@@ -2,6 +2,7 @@ export type Page = [slug: string, title: string];
 export interface Graph {
 	points: [number, number, number][];
 	edges: [number, number][];
+	unlinked: number[];
 }
 export const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
 
