@@ -136,6 +136,86 @@ interface Line {
 /** The searchable lines of one transcript record, in order; empty for anything else. */
 function recordLines(record: Record<string, unknown>, limits: TranscriptLimits): Line[] {
 	const ts = record["timestamp"];
+
+	if (record["type"] === "response_item" && typeof ts === "string") {
+		const item = record["payload"] as Record<string, unknown> | undefined;
+		const role = item?.["role"];
+
+		if (item?.["type"] === "message" && (role === "user" || role === "assistant")) {
+			const parts = item["content"];
+
+			if (!Array.isArray(parts)) {
+				return [];
+			}
+
+			const text = parts
+				.flatMap((part: { type?: string; text?: unknown } | null) =>
+					(part?.type === "input_text" || part?.type === "output_text") &&
+					typeof part.text === "string"
+						? [part.text]
+						: [],
+				)
+				.join("\n");
+
+			return text &&
+				!(
+					role === "user" &&
+					/^\s*(?:<environment_context>|<user_instructions>|# AGENTS\.md instructions for )/.test(
+						text,
+					)
+				)
+				? [
+						{
+							ts,
+							text: `${role}: ${clean(text)}`,
+							max: role === "user" ? limits.userChars : Infinity,
+						},
+					]
+				: [];
+		}
+
+		const id = item?.["call_id"];
+
+		if (typeof id !== "string" || !item) {
+			return [];
+		}
+
+		const type = item["type"];
+
+		if (type === "function_call" || type === "custom_tool_call") {
+			const args = item[type === "function_call" ? "arguments" : "input"];
+
+			if (typeof args !== "string" || typeof item["name"] !== "string") {
+				return [];
+			}
+
+			return [
+				{
+					ts,
+					text: clean(`call ${item["name"]}: ${args}`),
+					max: limits.callChars,
+					call: { id, result: false },
+				},
+			];
+		}
+
+		if (
+			(type === "function_call_output" || type === "custom_tool_call_output") &&
+			typeof item["output"] === "string"
+		) {
+			return [
+				{
+					ts,
+					text: `result: ${clean(item["output"])}`,
+					max: limits.resultChars,
+					call: { id, result: true },
+				},
+			];
+		}
+
+		return [];
+	}
+
 	const message = record["message"] as { content?: unknown } | undefined;
 
 	if (
@@ -327,9 +407,15 @@ export const collectTranscripts = (
 
 			report.files++;
 
-			const session = path.basename(file, ".jsonl");
+			const basename = path.basename(file, ".jsonl");
+			const session =
+				/^rollout-.*-([a-f0-9]{8})-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.exec(
+					basename,
+				)?.[1] ?? basename;
 			/** UTC day to the lines of that day. */
 			const days = new Map<string, Line[]>();
+			let codexCwd = "";
+			const codexCalls = new Set<string>();
 
 			try {
 				const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
@@ -356,9 +442,28 @@ export const collectTranscripts = (
 						seen.add(uuid);
 					}
 
-					const cwd = typeof record["cwd"] === "string" ? record["cwd"] : "";
+					if (record["type"] === "session_meta" || record["type"] === "turn_context") {
+						const directory = (record["payload"] as { cwd?: unknown } | undefined)?.cwd;
+
+						if (typeof directory === "string") {
+							codexCwd = directory;
+						}
+					}
+
+					const cwd = typeof record["cwd"] === "string" ? record["cwd"] : codexCwd;
 
 					for (const line of recordLines(record, limits)) {
+						if (record["type"] === "response_item" && line.call) {
+							if (!line.call.result) {
+								codexCalls.add(line.call.id);
+							} else if (!codexCalls.has(line.call.id)) {
+								// An unknown, malformed or absent call never cleared the deny and secret checks.
+								report.refused++;
+
+								continue;
+							}
+						}
+
 						const leave = (counter: "denied" | "refused") => {
 							report[counter]++;
 

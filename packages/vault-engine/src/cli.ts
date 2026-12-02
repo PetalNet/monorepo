@@ -321,7 +321,7 @@ const commands = [
 					),
 			).pipe(
 				Command.withDescription(
-					"Read Claude Code .jsonl transcripts under the folders into a redacted manifest.",
+					"Read Claude Code and Codex CLI transcripts under the folders into a redacted manifest.",
 				),
 			),
 			Command.make(

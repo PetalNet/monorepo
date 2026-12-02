@@ -107,7 +107,7 @@ runs the same operations, decoding its flags with each operation's input schema.
 | `index [--transcripts]`, `index-built [--transcripts]`                      | An index on stdout, for a read replica; when it was built.                         |
 | `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations. |
 | `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.       |
-| `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code transcripts into a scanned manifest, on the host that holds them. |
+| `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code or Codex CLI transcripts into a scanned manifest on their host.   |
 | `transcripts ingest <manifest.jsonl> [--tier personal\|agent]`              | Write a transcript manifest into a private tier; a rerun adds nothing.             |
 | `serve [--host H] [--port P]`                                               | Serve the agent operations over MCP.                                               |
 
@@ -180,7 +180,8 @@ An emptied existing document gets a version with no passages; a new empty docume
 
 Agent session transcripts are the vault's episodes: `recall` with `passages: true` finds what an
 agent did and said, by its own words. `vault transcripts collect <out.jsonl> <dir>... --deny file`
-reads every `.jsonl` file under the folders it is given (Claude Code's `~/.claude/projects`) and
+reads every `.jsonl` file under the folders it is given (Claude Code's `~/.claude/projects` or
+Codex CLI's `~/.codex/sessions`) and
 writes one source per session and UTC day, split into parts of 250 passages. A passage is about
 1 500 characters of consecutive lines, each prefixed with its time; its heading is the session and
 the time it starts. User and assistant text, tool calls (the command, message or query) and the
@@ -193,7 +194,7 @@ known secrets, below) flags is dropped whole: never redacted, because what a pat
 secret it half-matched would survive. A deny-list keyword in the file's path, the message's working
 directory or the line drops the line. Either way the result of a dropped tool call goes too: a
 denied Read's result need not name the denied subject, and a refused `vault get`'s result is the
-secret. `--deny` is required, and collection exits 2 when the scanner is unavailable. A message
+secret. `--deny` is required, and collection exits 2 when the scanner is unavailable. A Claude Code message
 copied into a later file (forks and resumed sessions copy their parent's) is kept only in the
 oldest file, so always collect the same roots: a source is named by its file, and a fork whose
 parent is no longer read would emit that history again under new names. A day that has not ended in
