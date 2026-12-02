@@ -66,6 +66,11 @@ GRASS_MASK_PIXELS = 2048
 FOOTING_SINK_M = 0.3
 BLEACHER_SINK_M = 0.6
 DECAL_OFFSET_M = 0.08
+# Paved surfaces take the photo's colour at each vertex relative to that material's median over the tile, so patching,
+# wear and staining show while the finish's calibrated albedo stays the average. The clamp keeps a car or a shadow in
+# the photo from turning a vertex black or white.
+TINT_MATERIALS = ("asphalt", "concrete")
+TINT_RANGE = (0.4, 2.0)
 SETTINGS = {
     "athletic_surface_version": 1,
     "athletic_atlas_spacing_m": ATLAS_SPACING_M,
@@ -81,6 +86,8 @@ SETTINGS = {
     "grass_mask_pixels": GRASS_MASK_PIXELS,
     "footing_sink_m": FOOTING_SINK_M,
     "bleacher_sink_m": BLEACHER_SINK_M,
+    "tint_materials": TINT_MATERIALS,
+    "tint_range": TINT_RANGE,
 }
 
 
@@ -563,10 +570,45 @@ def load_inventory(path: Path, tile: Tile) -> Inventory:
     return Inventory(features, source, priors, images, fields)
 
 
+def _tint(meshes: list[dict], photo: np.ndarray, tile: Tile) -> dict:
+    """Give each paved mesh a per-vertex linear RGB tint from `photo` (3, n, n), north-up over the tile."""
+    pixels = photo.shape[1]
+    half = tile.size_m / 2
+    summary = {}
+    for material in TINT_MATERIALS:
+        group = [m for m in meshes if m["material"] == material]
+        if not group:
+            continue
+        points = np.array([v[:2] for m in group for v in m["vertices"]], dtype=float)
+        col = np.clip(np.floor((points[:, 0] + half) / tile.size_m * pixels).astype(int), 0, pixels - 1)
+        row = np.clip(np.floor((half - points[:, 1]) / tile.size_m * pixels).astype(int), 0, pixels - 1)
+        colour = photo[:, row, col].T
+        median = np.median(colour, axis=0)
+        if not np.all(median > 0):
+            continue
+        tint = np.round(np.clip(colour / median, *TINT_RANGE), 3)
+        start = 0
+        for mesh in group:
+            end = start + len(mesh["vertices"])
+            mesh["tint"] = tint[start:end].tolist()
+            start = end
+        summary[material] = {"vertices": len(points), "median_linear_rgb": median.round(5).tolist()}
+    return summary
+
+
 def build_inventory(
-    path: Path, tile: Tile, out: Path, buildings=(), *, inventory: Inventory | None = None
+    path: Path,
+    tile: Tile,
+    out: Path,
+    buildings=(),
+    *,
+    inventory: Inventory | None = None,
+    photo: np.ndarray | None = None,
 ) -> dict:
-    """Write validated geometry and image artifacts, and return the stage description."""
+    """Write validated geometry and image artifacts, and return the stage description.
+
+    `photo` is the tile's imagery in linear light, (3, n, n) north-up; with it, paved surfaces carry a per-vertex tint.
+    """
     inventory = inventory if inventory is not None else load_inventory(path, tile)
     features, source, priors = inventory.features, inventory.source, list(inventory.priors)
     features, claimed = architecture.claim_bleachers(features, buildings)
@@ -677,6 +719,11 @@ def build_inventory(
         ):
             raise SiteError(f"feature {f['id']}: generated geometry outside tile")
     meshes = _bounded(meshes)
+    tint = _tint(meshes, photo, tile) if photo is not None else {}
+    if tint:
+        priors.append(
+            f"{', '.join(tint)}: per-vertex tint is the photo over its tile median, clamped to {TINT_RANGE}; the finish albedo stays the average"
+        )
     counts = dict(sorted(Counter(f["type"] for f in features).items()))
     payload = {
         "schema_version": 1,
@@ -686,6 +733,7 @@ def build_inventory(
         "evidence": [{"id": f["id"], "evidence": f["evidence"], "confidence": f["confidence"]} for f in features],
         "fields": inventory.fields,
         "claimed_bleachers": claimed,
+        "photo_tint": tint,
     }
     out.mkdir(parents=True, exist_ok=True)
     if (out / "streetscape.json").resolve() == Path(path).resolve():
@@ -722,4 +770,5 @@ def build_inventory(
         "settings": SETTINGS,
         "priors": priors,
         "claimed_bleachers": claimed,
+        "photo_tint": tint,
     }

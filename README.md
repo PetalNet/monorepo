@@ -23,6 +23,7 @@ arbitrary coordinates.
 ```sh
 uv run --locked --extra test pytest
 uv run --locked envgen build site.json --out build/ --cache cache/
+uv run --locked envgen roads site.json --out roads.json --osm osm.json   # OSM roads as a streetscape inventory
 ```
 
 | Stage         | Reads                                           | Writes                                                                                                  |
@@ -589,7 +590,14 @@ observations, unresolved roofs, fittings, chimneys, and interiors remain priors 
 
 Measured paving, field markings and props can be supplied through the optional
 [`sources.streetscape` inventory](./streetscape.md). It generates terrain-following geometry and excludes
-grass from paving without storing site annotations in this repository.
+grass from paving without storing site annotations in this repository. Where no surveyed outlines exist,
+`envgen roads` writes one from OpenStreetMap: widths come from `width` tags, else lanes, service type or class
+defaults, and every width not from a tag is labelled inferred. Parking aisles are left out and service roads are cut
+out of `amenity=parking` areas, so lots keep their imagery. Asphalt and concrete take a per-vertex tint from the
+photo, relative to the material's median, so patching and wear show while the finish albedo stays the average. Parked
+vehicles are taken out of the photo over paving before the macro colour, the detail ratio and that tint read it
+(`imagery_clean.tif`): blobs well off the local pavement tone, car-sized and wider than paint, filled from the clean
+pavement around them.
 
 `unreal/Plugins/EnvGen` is one plugin with two modules.
 
