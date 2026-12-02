@@ -14,9 +14,12 @@ Config (all keys optional):
           allowed_hosts: [host], max_messages: 50}
     Dedicated inbox only; readonly IMAP TLS, BODY.PEEK; only IDs leave memory.
   timeout: seconds (1..30, default 15), cache_ttl: seconds (default 3600),
-  max_nvd_queries: default 50 (0..200), max_pages: default 10 (1..20).
-  max_osv_queries: default 200, max_github_queries: default 50 (network
-    budgets per ingestion; cached queries do not consume these budgets).
+  nvd_cache_ttl: seconds (default 86400; NVD CVE records change rarely),
+  max_pages: default 10 (1..20).
+  max_nvd_queries: default 50 (0..200), max_osv_queries: default 200,
+    max_github_queries: default 50 (network budgets per ingestion; cached
+    queries do not consume these budgets, so a backlog larger than the NVD
+    budget is fetched over successive runs).
 
 Only fixed official HTTPS API paths are fetched, including on redirects. No
 URLs from messages, references or config are fetched. Failed fetches preserve
@@ -77,11 +80,13 @@ class _Client:
         self.cache = Path(cache_dir)
         self.cache.mkdir(parents=True, exist_ok=True)
         self.timeout = max(1, min(30, float(config.get('timeout', 15))))
-        self.ttl = max(0, float(config.get('cache_ttl', 3600)))
+        ttl = max(0, float(config.get('cache_ttl', 3600)))
+        self.ttl = {'nvd': max(0, float(config.get('nvd_cache_ttl', 86400)))}
+        self.ttl.update(kev=ttl, osv=ttl, github=ttl)
         self.next_nvd = 0.0
         self.last_fresh = True
-        self.remaining = {s: max(0, min(2000, int(config.get('max_' + s + '_queries', n))))
-                          for s, n in [('osv', 200), ('github', 50)]}
+        self.remaining = {s: max(0, min(cap, int(config.get('max_' + s + '_queries', n))))
+                          for s, n, cap in [('osv', 200, 2000), ('github', 50, 2000), ('nvd', 50, 200)]}
         self.opener = urllib.request.build_opener(_Redirects())
 
     def get(self, source, url, payload=None, shape=dict, required=None):
@@ -96,7 +101,7 @@ class _Client:
             cached = json.loads(path.read_text())
             if not _valid_response(source, cached, shape, required):
                 cached = None
-            if cached is not None and time.time() - path.stat().st_mtime < self.ttl:
+            if cached is not None and time.time() - path.stat().st_mtime < self.ttl[source]:
                 self.last_fresh = True
                 return cached
         except (OSError, ValueError):
@@ -565,14 +570,12 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
     stats['email'] = len(email_ids)
     for cid in email_ids | {c for c in config.get('cve_ids', []) if CVE.fullmatch(c)}:
         candidates.setdefault(cid.upper(), set()).update(a['id'] for a in assets)
-    limit = max(0, min(200, int(config.get('max_nvd_queries', 50))))
+    # Newest KEV entries first, so they get the network budget when the cache is cold.
     ordered = sorted(candidates.items(), key=lambda item: (
         kev_entries.get(item[0], {}).get('dateAdded', ''), item[0]), reverse=True)
-    for index, (cid, asset_ids) in enumerate(ordered):
+    for cid, asset_ids in ordered:
         entry = kev_entries.get(cid, {})
-        response = client.get('nvd', NVD + '?cveId=' + cid, required='vulnerabilities') if index < limit else None
-        if index >= limit:
-            gaps.append(f'nvd: query budget exhausted for {cid}')
+        response = client.get('nvd', NVD + '?cveId=' + cid, required='vulnerabilities')
         cve = next((v['cve'] for v in (response or {}).get('vulnerabilities', []) if v.get('cve', {}).get('id') == cid), {})
         if cve:
             stats['nvd'] += 1
