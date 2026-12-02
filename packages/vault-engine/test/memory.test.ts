@@ -6,7 +6,7 @@ import { describe, expect } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 
 import { Vault } from "../src/engine.ts";
-import { recallClaims, recallPassages, reindexMemory } from "../src/recall.ts";
+import { indexTranscripts, recallClaims, recallPassages, reindexMemory } from "../src/recall.ts";
 import { TOPIC, test, write } from "./tools.ts";
 
 const memoryDir = (root: string) => path.join(root, "notes", "memory");
@@ -92,6 +92,27 @@ describe("memory read in place", () => {
 			});
 
 			expect(yield* recallPassages("pkill", { tiers: ["shared"] })).toEqual([]);
+
+			yield* indexTranscripts([
+				{
+					tier: "personal",
+					source: {
+						id: "episode",
+						kind: "transcript",
+						sourceType: "PRIMARY",
+						status: "active",
+						title: "Episode",
+						captured: "2026-11-01T00:00:00Z",
+						agent: "janet",
+						passages: { t1: "pkill pkill pkill" },
+					},
+				},
+			]);
+
+			expect((yield* recallPassages("pkill")).map((row) => row.kind)).toEqual([
+				"memory",
+				"transcript",
+			]);
 
 			// The vault repo never sees the checkout, and a write beside it still commits.
 			yield* topic;

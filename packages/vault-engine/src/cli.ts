@@ -15,6 +15,7 @@ import { Vault } from "./engine.ts";
 import { CaptureFailed, ScannerUnavailable, SecretFound, WriteRejected } from "./errors.ts";
 import { ManifestEntry, migrate } from "./migrate.ts";
 import { loadOutboundScanner } from "./outbound-scan.ts";
+import { RecallCases, evaluateRecall } from "./recall-eval.ts";
 import {
 	indexBuilt,
 	indexPath,
@@ -65,6 +66,26 @@ const indexName = (flags: { transcripts: boolean; memory: boolean }) =>
 	flags.memory ? "memory" : flags.transcripts ? "transcripts" : "claims";
 
 const commands = [
+	Command.make(
+		"recall-eval",
+		{ file: Argument.String("cases"), k: Flag.Int("k").pipe(Flag.withDefault(8)) },
+		Effect.fnUntraced(function* ({ file, k }) {
+			if (k < 1) {
+				return yield* Effect.fail("Expected a positive k");
+			}
+
+			const fs = yield* FileSystem.FileSystem;
+			const cases = Schema.decodeOption(Schema.fromJsonString(RecallCases))(
+				yield* fs.readFileString(file),
+			);
+
+			if (Option.isNone(cases)) {
+				return yield* Effect.fail("Invalid private recall cases file");
+			}
+
+			yield* print(yield* evaluateRecall(cases.value, k));
+		}),
+	),
 	Command.make(
 		"recall",
 		{

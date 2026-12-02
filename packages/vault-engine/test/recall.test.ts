@@ -3,10 +3,34 @@ import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 
 import { Vault } from "../src/engine.ts";
+import { evaluateRecall } from "../src/recall-eval.ts";
 import { logRecall, recallClaims, reindex, renderCard } from "../src/recall.ts";
 import { SOURCE, TOPIC, claimInput, readText, seed, test, write } from "./tools.ts";
 
 describe("recall", () => {
+	test("grades first relevant rank and counts a miss in the denominator", () =>
+		Effect.gen(function* () {
+			const claim = yield* write("shared", (tx) =>
+				seed(tx).pipe(Effect.andThen(tx.addClaim(claimInput("Sandstone.")))),
+			);
+
+			yield* write("shared", (tx) => tx.addClaim(claimInput("Sandstone and obsidian.")));
+			yield* reindex;
+
+			const cases = [
+				{ query: "sandstone obsidian", list: "claims", answers: [claim.id] },
+				{ query: "xylophone", list: "claims", answers: [claim.id] },
+			] as const;
+
+			expect(yield* evaluateRecall(cases, 2)).toEqual({
+				questions: 2,
+				k: 2,
+				recallAt1: 0,
+				recallAtK: 0.5,
+				mrrAtK: 0.25,
+			});
+		}));
+
 	test("finds a claim by its note title and heading, not only its own words", () =>
 		Effect.gen(function* () {
 			const claim = yield* write("shared", (tx) =>

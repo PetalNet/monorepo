@@ -96,6 +96,7 @@ runs the same operations, decoding its flags with each operation's input schema.
 | Command                                                                     | Behavior                                                                           |
 | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `recall <query> [--k N] [--passages] [--json]`                              | Claims matching the query, each with its sources and freshness.                    |
+| `recall-eval <cases.json> [--k N]`                                          | Score private known-answer cases without logging queries.                          |
 | `remember --topic T [--source REF] [--direct W --quote Q] <text>`           | Store one sourced claim; an unsaved reference is captured first.                   |
 | `research-check <question>`                                                 | What the vault holds on a question, and which sources to re-check.                 |
 | `research-run [file]`                                                       | Write a research run tree from JSON (a file or stdin); prints the run note.        |
@@ -175,6 +176,14 @@ flags claims in other tiers. Old passages stay intact. Reverting to an older tex
 version. A refused replacement leaves the previous source active. Changes to the capture timestamp
 alone do not create a version. A retracted, broken, cyclic or foreign replacement chain is excluded.
 An emptied existing document gets a version with no passages; a new empty document is excluded.
+
+`recall-eval` reads a JSON array in the vault, outside Git. Each case has a `query`, a `list`
+(`claims` or `passages`), and `answers`: alternative citations for one right answer. Use a claim ID,
+a source ID for a whole note, or `source#^passage` for an exact passage. Rank is one-based within
+the requested list, just as recall returns it. The report contains only aggregate recall@1,
+recall@k and mean reciprocal rank truncated at k (a miss counts as zero). Run the baseline and
+candidate against the same index snapshots and cases; keep a separate file for held-out questions.
+Passage `score` includes the memory index weight; it is not raw BM25 or a probability.
 
 ## Transcripts
 
