@@ -13,7 +13,6 @@ import { loopbackOnly, operations, refresh, vaultApi } from "./api.ts";
 import { CollectSpec, collect } from "./collect.ts";
 import { Vault } from "./engine.ts";
 import { CaptureFailed, ScannerUnavailable, SecretFound, WriteRejected } from "./errors.ts";
-import { importLoro, verifyImport } from "./import-loro.ts";
 import { ManifestEntry, migrate } from "./migrate.ts";
 import { loadOutboundScanner } from "./outbound-scan.ts";
 import {
@@ -206,39 +205,6 @@ const commands = [
 	Command.make("index-built", { transcripts, memory }, (flags) =>
 		Effect.flatMap(indexBuilt(indexName(flags)), (built) => print(built ?? "")),
 	).pipe(Command.withDescription("When an index was last built; empty when there is none.")),
-	Command.make("import-loro", { docs: Argument.String("docs-dir") }, ({ docs }) =>
-		importLoro(docs).pipe(
-			Effect.tap(() => refresh),
-			Effect.tap(() => reindexTranscripts),
-			Effect.flatMap(print),
-		),
-	).pipe(
-		Command.withDescription(
-			"Copy every tier's Loro history into an empty vault repo, one commit per change. Only reads the .loro files.",
-		),
-	),
-	Command.make(
-		"verify-import",
-		{
-			docs: Argument.String("docs-dir"),
-			old: Argument.String("old-root"),
-			queries: Argument.String("queries"),
-		},
-		({ docs, old, queries }) =>
-			Effect.gen(function* () {
-				const result = yield* verifyImport(docs, old, queries);
-
-				yield* print(result);
-
-				if (result.problems.length > 0) {
-					process.exitCode = 1;
-				}
-			}),
-	).pipe(
-		Command.withDescription(
-			"Compare the vault with the Loro files and old index it was imported from: records, counts, history and recall.",
-		),
-	),
 	Command.make(
 		"migrate",
 		{

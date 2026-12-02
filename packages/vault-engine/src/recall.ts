@@ -373,7 +373,7 @@ export const reindex = Effect.gen(function* () {
 });
 
 /** Turns free text into an FTS5 query: each word quoted, any may match, ranking sorts it out. */
-export function ftsQuery(text: string): string {
+function ftsQuery(text: string): string {
 	const words = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu))];
 
 	return words.map((word) => `"${word}"`).join(" OR ");

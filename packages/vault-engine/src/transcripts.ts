@@ -612,7 +612,11 @@ const transcriptDir = (root: string, tier: Tier) => path.join(root, "transcripts
 const transcriptFile = (root: string, tier: Tier, id: string) =>
 	path.join(transcriptDir(root, tier), `${id}.md`);
 
-/** Writes one transcript note whole: to a temporary file, then renamed into place. */
+/**
+ * Writes one transcript note whole: to a temporary file, then renamed into place.
+ *
+ * @internal Exported for its tests.
+ */
 export const writeTranscript = Effect.fnUntraced(function* (
 	root: string,
 	tier: Tier,
@@ -661,7 +665,7 @@ const indexedTranscripts = Effect.gen(function* () {
 });
 
 /** Every transcript source in the store, with its tier. */
-export const readTranscripts = Effect.gen(function* () {
+const readTranscripts = Effect.gen(function* () {
 	const vault = yield* Vault;
 	const fs = yield* FileSystem.FileSystem;
 	const found: { tier: Tier; source: Source }[] = [];
