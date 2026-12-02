@@ -2,9 +2,11 @@
 //
 // Requests served by a linked Claude or ChatGPT subscription count against that subscription's
 // windows, which the claude and codex sources read. So only the "From" table's `Amp` row counts here:
-// summing the table would count linked-subscription usage twice.
-import { fmtInt } from "./shared.ts";
-import type { ServiceReport, SourceConfig, SourceDeps } from "./types.ts";
+// summing the table would count linked-subscription usage twice. For the same reason the only
+// subscription window read here is the legacy ChatGPT one, which no other source reads: the Claude
+// and current ChatGPT lines are the claude and codex sources' 7d windows.
+import { bucketWindowId, fmtInt } from "./shared.ts";
+import type { QuotaLimit, ServiceReport, SourceConfig, SourceDeps } from "./types.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -66,6 +68,43 @@ function parseFromTable(text: string): { source: string; tokens: number; usd: nu
 }
 
 /**
+ * The legacy ChatGPT subscription's weekly window, from a line such as `**ChatGPT Subscription
+ * (Legacy) "…":** weekly limit 97% remaining, resets in 6 days (2026-12-09T05:11Z)`. A subscription
+ * Amp paused at its limit (`paused by Amp after reaching a usage limit, resumes in 5 days (…)`) is
+ * fully used until it resumes.
+ */
+function parseLegacyChatGpt(text: string): QuotaLimit | undefined {
+	const line = /^\*\*ChatGPT Subscription \(Legacy\)[^\n]*?:\*\*(.*)$/mu.exec(text)?.[1] ?? "";
+	const active =
+		/weekly limit (\d+(?:\.\d+)?)% remaining, resets in [^(]{0,64}\(([^)]{1,40})\)/u.exec(line);
+	const paused = active
+		? null
+		: /paused by Amp after reaching a usage limit, resumes in [^(]{0,64}\(([^)]{1,40})\)/u.exec(
+				line,
+			);
+	const usedPct =
+		active?.[1] === undefined
+			? paused
+				? 100
+				: undefined
+			: Math.round((100 - Number(active[1])) * 10) / 10;
+	const resetAtMs = Date.parse(active?.[2] ?? paused?.[1] ?? "");
+
+	if (usedPct === undefined || !Number.isFinite(resetAtMs)) {
+		return undefined;
+	}
+
+	return {
+		id: "amp:chatgpt-legacy:7d",
+		label: "Amp's legacy ChatGPT subscription (weekly)",
+		usedPct,
+		windowId: bucketWindowId(resetAtMs),
+		resetAtMs,
+		...(paused ? { detail: "paused by Amp at its limit" } : {}),
+	};
+}
+
+/**
  * Parses `amp usage --details`: the credit balance, such as "**Individual credits:** $6.72
  * remaining", and what Amp itself billed over the report's range, from the "From" table's `Amp` row
  * only.
@@ -103,6 +142,12 @@ export function parseAmpUsage(text: string): ServiceReport {
 		);
 	}
 
+	const legacy = parseLegacyChatGpt(text);
+
+	if (legacy !== undefined) {
+		parts.push(`legacy ChatGPT ${legacy.detail ?? `${String(legacy.usedPct)}% used`}`);
+	}
+
 	if (sources.some((row) => row.source !== "Amp")) {
 		parts.push("linked subscriptions not counted here");
 	}
@@ -112,13 +157,13 @@ export function parseAmpUsage(text: string): ServiceReport {
 		status: "ok",
 		summary: parts.join(" · "),
 		// Credits are a balance, not a percentage window.
-		limits: [],
+		limits: legacy === undefined ? [] : [legacy],
 		plan: "credits",
 		billed,
 	};
 }
 
-/** Reads the Amp credit balance and what Amp billed. Amp reports no subscription quota. */
+/** Reads the Amp credit balance, what Amp billed, and the legacy ChatGPT subscription's window. */
 export async function readAmp(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
 	const result = await deps.exec(config.ampCmd, ["usage", "--details"], 20_000);
 
