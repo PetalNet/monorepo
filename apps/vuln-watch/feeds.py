@@ -14,7 +14,7 @@ Config (all keys optional):
           allowed_hosts: [host], max_messages: 50}
     Dedicated inbox only; readonly IMAP TLS, BODY.PEEK; only IDs leave memory.
   timeout: seconds (1..30, default 15), cache_ttl: seconds (default 3600),
-  nvd_cache_ttl: seconds (default 86400; NVD CVE records change rarely),
+  nvd_cache_ttl: seconds (default 86400; each record expires after 0.5-1x of it),
   max_pages: default 10 (1..20).
   max_nvd_queries: default 50 (0..200), max_osv_queries: default 200,
     max_github_queries: default 50 (network budgets per ingestion; cached
@@ -101,7 +101,10 @@ class _Client:
             cached = json.loads(path.read_text())
             if not _valid_response(source, cached, shape, required):
                 cached = None
-            if cached is not None and time.time() - path.stat().st_mtime < self.ttl[source]:
+            # NVD records are fetched in budget-sized cohorts; spreading each one's expiry over
+            # 0.5-1x the TTL keeps a cohort from expiring at once and overrunning the next run's budget.
+            ttl = self.ttl[source] * (0.5 + int(key[:8], 16) / 2 ** 33 if source == 'nvd' else 1)
+            if cached is not None and time.time() - path.stat().st_mtime < ttl:
                 self.last_fresh = True
                 return cached
         except (OSError, ValueError):
@@ -576,6 +579,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
     for cid, asset_ids in ordered:
         entry = kev_entries.get(cid, {})
         response = client.get('nvd', NVD + '?cveId=' + cid, required='vulnerabilities')
+        if response is None:
+            gaps.append(f'nvd: query unavailable for {cid}')
         cve = next((v['cve'] for v in (response or {}).get('vulnerabilities', []) if v.get('cve', {}).get('id') == cid), {})
         if cve:
             stats['nvd'] += 1
@@ -597,7 +602,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
             verdict = evaluate_nvd(cve, asset, assets) if cve and client.last_fresh else 'unknown'
             record['affected'].append(dict(asset_id=asset['id'], verdict=verdict,
                 source_fresh=bool(cve) and client.last_fresh,
-                evidence='NVD complete CPE configuration evaluation' if cve else 'Candidate only; NVD unavailable or not evaluated'))
+                evidence='NVD complete CPE configuration evaluation' if cve and client.last_fresh
+                    else 'Candidate only; NVD unavailable or not evaluated'))
         records.append(record)
     merged = []
     for record in records:

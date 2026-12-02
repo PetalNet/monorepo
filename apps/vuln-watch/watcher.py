@@ -15,7 +15,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-RUN_RETENTION_DAYS = 30
+RUN_RETENTION_DAYS = 7
 
 
 def now() -> str:
