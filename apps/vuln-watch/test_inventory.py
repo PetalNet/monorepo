@@ -42,7 +42,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_truenas_key_is_never_sent_without_tls(self):
         # TrueNAS revokes an API key that arrives over plain HTTP.
-        with patch.object(inventory.socket, 'create_connection', side_effect=AssertionError('connected')):
+        with patch.object(inventory, 'connect', side_effect=AssertionError('connected')):
             for url in ('http://10.10.10.12/api/current', 'ws://10.10.10.12/api/current'):
                 with self.assertRaises(ValueError):
                     inventory.jsonrpc(url, 'key', 'system.info')

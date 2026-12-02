@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """Collect a read-only inventory. Optional config.inventory keys: docker_ssh,
-minecraft_ssh, ha_ssh, truenas_ssh and proxmox_ssh. SSH aliases are accepted.
+minecraft_ssh, ha_ssh and proxmox_ssh (SSH aliases are accepted), and truenas_url
+and truenas_key_command for the TrueNAS JSON-RPC API.
 The CLI retains the previous output when a source cannot be refreshed.
 """
 import argparse
-import base64
 import datetime
 import json
 import os
 import re
 import shlex
-import socket
 import subprocess
 import tempfile
 import ssl
 import urllib.request
 import urllib.parse
 from pathlib import Path
+
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import connect
 
 import droplet
 
@@ -36,64 +38,14 @@ def jsonrpc(url, api_key, method, verify=True, params=()):
 
     Only wss:// is accepted: TrueNAS revokes an API key that arrives over plain HTTP.
     """
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme != 'wss':
+    if urllib.parse.urlsplit(url).scheme != 'wss':
         raise ValueError('TrueNAS API keys are only sent over wss://')
     context = ssl.create_default_context() if verify else ssl._create_unverified_context()
-    with socket.create_connection((parts.hostname, parts.port or 443), timeout=20) as raw, \
-            context.wrap_socket(raw, server_hostname=parts.hostname) as sock:
-        nonce = base64.b64encode(os.urandom(16)).decode()
-        sock.sendall((f'GET {parts.path or "/"} HTTP/1.1\r\nHost: {parts.netloc}\r\nUpgrade: websocket\r\n'
-                      f'Connection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
-        stream = sock.makefile('rb')
-        status = stream.readline().decode('latin-1').strip()
-        if status.split(' ')[1:2] != ['101']:
-            raise OSError('TrueNAS websocket handshake: ' + status)
-        while stream.readline() not in (b'\r\n', b''):
-            pass
-
-        def send(opcode, payload):
-            mask = os.urandom(4)
-            size = len(payload)
-            header = bytes([0x80 | opcode])
-            if size < 126:
-                header += bytes([0x80 | size])
-            elif size < 1 << 16:
-                header += bytes([0x80 | 126]) + size.to_bytes(2, 'big')
-            else:
-                header += bytes([0x80 | 127]) + size.to_bytes(8, 'big')
-            sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
-
-        def read(size):
-            data = stream.read(size)
-            if len(data) != size:
-                raise OSError('TrueNAS websocket closed')
-            return data
-
-        def receive():
-            message = b''
-            while True:
-                first, second = read(2)
-                size = second & 0x7f
-                if size == 126:
-                    size = int.from_bytes(read(2), 'big')
-                elif size == 127:
-                    size = int.from_bytes(read(8), 'big')
-                payload = read(size)
-                opcode = first & 0x0f
-                if opcode == 0x8:
-                    raise OSError('TrueNAS websocket closed')
-                if opcode == 0x9:
-                    send(0xa, payload)
-                elif opcode in (0x0, 0x1):
-                    message += payload
-                    if first & 0x80:
-                        return json.loads(message)
-
+    with connect(url, ssl=context, open_timeout=20) as websocket:
         def call(request_id, name, arguments):
-            send(0x1, json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': name, 'params': list(arguments)}).encode())
+            websocket.send(json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': name, 'params': list(arguments)}))
             while True:
-                response = receive()
+                response = json.loads(websocket.recv(timeout=20))
                 if response.get('id') == request_id:
                     if 'error' in response:
                         raise OSError(f'TrueNAS {name}: ' + json.dumps(response['error'])[:300])
@@ -101,9 +53,7 @@ def jsonrpc(url, api_key, method, verify=True, params=()):
 
         if call(1, 'auth.login_with_api_key', [api_key]) is not True:
             raise OSError('TrueNAS rejected the API key')
-        result = call(2, method, params)
-        send(0x8, (1000).to_bytes(2, 'big'))
-        return result
+        return call(2, method, params)
 
 
 def asset(host, service, product, version=None, **kwargs):
@@ -157,7 +107,7 @@ def collect(config):
     def source(host, fn):
         try:
             assets.extend(fn())
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, WebSocketException) as exc:
             failed.add(host)
             detail = f'collection failed: {type(exc).__name__}'
             if isinstance(exc, subprocess.CalledProcessError):
