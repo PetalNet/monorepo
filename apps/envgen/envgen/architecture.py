@@ -6,6 +6,7 @@ The inventory labels those choices as priors rather than implying a surveyed rec
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from itertools import pairwise
 
@@ -17,7 +18,7 @@ from shapely.ops import split
 
 from .site import Tile
 
-VERSION = 9
+VERSION = 10
 HOUSE_MAX_M2 = 320.0
 INSTITUTION_MIN_M2 = 900.0
 RECTANGULAR_SHARE = 0.96
@@ -26,6 +27,7 @@ MAX_ROOF_RISE_M = 2.4
 GRANDSTAND_CLAIM_SHARE = 0.25
 PRIORS = [
     "prior: facade materials, window bays, entrances, trim and rooftop equipment are modular building-type approximations",
+    "prior: residential finish families sample the renderable subset of NREL/DOE ResStock US exterior finishes; hues are illustrative, not observed",
     "prior: untagged buildings use footprint size and roof reflectance to choose a plausible type and roof shape",
     "prior: rectangular residential roofs have a 0.38 rise/run pitch, capped at 2.4 m rise; lidar median remains the roof's mid-height",
     "prior: grandstand seating, railings and press boxes use the tagged footprint and measured height; individual rows are not surveyed",
@@ -191,6 +193,18 @@ def describe(record: dict, tags: dict, opposite_stand: tuple[float, float] | Non
     facade = "siding" if role == "residential" else "concrete" if role in {"utility", "grandstand"} else "brick"
     # Linear reflectance, not sRGB; no ortho sees these vertical surfaces.
     colour = {"brick": [0.27, 0.115, 0.065], "siding": [0.48, 0.43, 0.34], "concrete": [0.40, 0.39, 0.35]}[facade]
+    if role == "residential" and record.get("id") is not None:
+        # Conditional on the three common finishes represented by the existing brick/siding kit.
+        # National ResStock stock saturations: light vinyl 24%, medium/dark wood 21%, medium/dark brick 19%.
+        seed = hashlib.sha256(str(record["id"]).encode()).digest()
+        family = seed[0] % 64
+        if family < 24:
+            colour = [[0.52, 0.53, 0.51], [0.48, 0.43, 0.34], [0.38, 0.44, 0.48]][seed[1] % 3]
+        elif family < 45:
+            colour = [[0.23, 0.17, 0.12], [0.23, 0.28, 0.22], [0.18, 0.23, 0.26]][seed[1] % 3]
+        else:
+            facade = "brick"
+            colour = [[0.27, 0.115, 0.065], [0.20, 0.105, 0.08], [0.29, 0.17, 0.10]][seed[1] % 3]
     rectangular = not polygon.interiors and polygon.area / rectangle.area >= RECTANGULAR_SHARE
     tagged_shape = str(tags.get("roof:shape") or "")
     pitched = (

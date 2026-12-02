@@ -751,6 +751,8 @@ def test_paved_tint_follows_the_photo_relative_to_its_median(tmp_path):
     # green; columns run east, rows run south, so the photo's east half is columns 126 upward.
     photo[0, :, 136:] = 0.2
     photo[1, :, 136:] = 0.15
+    # No observed paving at the west end; it keeps neutral tint without skewing the median.
+    photo[:, :, :118] = np.nan
     build_inventory(path, tile, tmp_path / "out", photo=photo)
     payload = json.loads((tmp_path / "out" / "streetscape.json").read_text())
     pairs = [(v, t) for m in payload["meshes"] for v, t in zip(m["vertices"], m["tint"], strict=True)]

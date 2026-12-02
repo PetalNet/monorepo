@@ -576,16 +576,20 @@ def _tint(meshes: list[dict], photo: np.ndarray, tile: Tile) -> dict:
     half = tile.size_m / 2
     summary = {}
     for material in TINT_MATERIALS:
-        group = [m for m in meshes if m["material"] == material]
+        group = [m for m in meshes if m["material"] == material and "anchor_m" not in m]
         if not group:
             continue
         points = np.array([v[:2] for m in group for v in m["vertices"]], dtype=float)
         col = np.clip(np.floor((points[:, 0] + half) / tile.size_m * pixels).astype(int), 0, pixels - 1)
         row = np.clip(np.floor((half - points[:, 1]) / tile.size_m * pixels).astype(int), 0, pixels - 1)
         colour = photo[:, row, col].T
-        median = np.median(colour, axis=0)
+        visible = np.isfinite(colour).all(axis=1)
+        if not visible.any():
+            continue
+        median = np.median(colour[visible], axis=0)
         if not np.all(median > 0):
             continue
+        colour[~visible] = median
         tint = np.round(np.clip(colour / median, *TINT_RANGE), 3)
         start = 0
         for mesh in group:
@@ -722,7 +726,7 @@ def build_inventory(
     tint = _tint(meshes, photo, tile) if photo is not None else {}
     if tint:
         priors.append(
-            f"{', '.join(tint)}: per-vertex tint is the photo over its tile median, clamped to {TINT_RANGE}; the finish albedo stays the average"
+            f"{', '.join(tint)}: per-vertex tint is visible paving over its material median, clamped to {TINT_RANGE}; masked vertices keep the base finish"
         )
     counts = dict(sorted(Counter(f["type"] for f in features).items()))
     payload = {
