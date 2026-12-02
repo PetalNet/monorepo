@@ -477,11 +477,11 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 		// Once it resumes, the legacy subscription reports its own remaining share.
 		const resumed = details.replace(
 			/usage unavailable right now; paused by Amp after reaching a usage limit, resumes in 5 days/u,
-			"weekly limit 88% remaining, resets in 5 days",
+			"weekly limit 87.9% remaining, resets in 5 days",
 		);
 
 		expect(parseAmpUsage(resumed).limits).toEqual([
-			expect.objectContaining({ usedPct: 12, resetAtMs: Date.parse("2026-12-08T04:34:00Z") }),
+			expect.objectContaining({ usedPct: 12.1, resetAtMs: Date.parse("2026-12-08T04:34:00Z") }),
 		]);
 
 		expect(report.summary).not.toContain("1,794,286,917");
