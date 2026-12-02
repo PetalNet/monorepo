@@ -156,6 +156,40 @@ const fork = [
 const decode = Schema.decodeEffect(Schema.Array(Schema.fromJsonString(TranscriptSource)));
 
 describe("transcripts", () => {
+	test("collects Codex response items once and filters calls, results and turn directories", () =>
+		Effect.gen(function* () {
+			const dir = yield* tempDir;
+			const out = path.join(dir, "manifest");
+			const row = (type: string, payload: object) =>
+				line({ timestamp: "2026-11-28T12:10:00.000Z", type, payload });
+			const message = (text: string) =>
+				row("response_item", {
+					type: "message",
+					role: "user",
+					content: [{ type: "input_text", text }],
+				});
+			yield* writeText(
+				path.join(dir, "rollout-example.jsonl"),
+				[
+					row("session_meta", { cwd: "/zebra" }),
+					message("hidden"),
+					row("turn_context", { cwd: "/lab" }),
+					message("usable"),
+					row("event_msg", { type: "user_message", message: "usable" }),
+					row("response_item", {
+						type: "function_call",
+						name: "lookup",
+						arguments: TOKEN,
+						call_id: "a",
+					}),
+					row("response_item", { type: "function_call_output", output: "unmarked", call_id: "a" }),
+				].join("\n"),
+			);
+			const report = yield* collectTranscripts([dir], out, ["zebra"], { today: "2026-11-29" });
+			expect(report).toMatchObject({ denied: 1, refused: 2, sources: 1 });
+			const [source] = yield* decode([(yield* readText(out)).trim()]);
+			expect(Object.values(source!.passages)).toEqual(["12:10:00 user: usable"]);
+		}));
 	test("collects redacted, deduplicated passages and ingests them once into a private tier", () =>
 		Effect.gen(function* () {
 			const dir = yield* tempDir;
