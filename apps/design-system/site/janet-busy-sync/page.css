@@ -1,0 +1,15 @@
+:root {
+	color-scheme: light dark;
+	font:
+		112.5%/1.6 system-ui,
+		sans-serif;
+}
+main {
+	max-width: 62ch;
+	margin: clamp(2rem, 9vh, 6rem) auto;
+	padding: 0 1rem;
+}
+h1 {
+	line-height: 1.15;
+	letter-spacing: -0.03em;
+}
