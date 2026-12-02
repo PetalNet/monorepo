@@ -75,10 +75,13 @@ function parseFromTable(text: string): { source: string; tokens: number; usd: nu
  */
 function parseLegacyChatGpt(text: string): QuotaLimit | undefined {
 	const line = /^\*\*ChatGPT Subscription \(Legacy\)[^\n]*?:\*\*(.*)$/mu.exec(text)?.[1] ?? "";
-	const active = /weekly limit (\d+(?:\.\d+)?)% remaining, resets in [^(]*\(([^)]+)\)/u.exec(line);
+	const active =
+		/weekly limit (\d+(?:\.\d+)?)% remaining, resets in [^(]{0,64}\(([^)]{1,40})\)/u.exec(line);
 	const paused = active
 		? null
-		: /paused by Amp after reaching a usage limit, resumes in [^(]*\(([^)]+)\)/u.exec(line);
+		: /paused by Amp after reaching a usage limit, resumes in [^(]{0,64}\(([^)]{1,40})\)/u.exec(
+				line,
+			);
 	const usedPct =
 		active?.[1] === undefined
 			? paused
