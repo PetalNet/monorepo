@@ -194,7 +194,7 @@ known secrets, below) flags is dropped whole: never redacted, because what a pat
 secret it half-matched would survive. A deny-list keyword in the file's path, the message's working
 directory or the line drops the line. Either way the result of a dropped tool call goes too: a
 denied Read's result need not name the denied subject, and a refused `vault get`'s result is the
-secret. `--deny` is required, and collection exits 2 when the scanner is unavailable. A message
+secret. `--deny` is required, and collection exits 2 when the scanner is unavailable. A Claude Code message
 copied into a later file (forks and resumed sessions copy their parent's) is kept only in the
 oldest file, so always collect the same roots: a source is named by its file, and a fork whose
 parent is no longer read would emit that history again under new names. A day that has not ended in
