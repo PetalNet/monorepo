@@ -22,7 +22,7 @@ DESCRIPTIONS = {
     "objectives": "Read the lab's open objectives. Missing data is reported as unavailable.",
     "usage": "Read current Claude and Codex quota numbers through the router readers. Sources are provider snapshots; missing numbers are unavailable.",
     "health": "Read this host's load, memory pressure and disk space. Does not run health watchers or send alerts.",
-    "pull_requests": "List open PRs in PetalNet/monorepo and PetalNet/janet-nix, with titles, draft state and URLs.",
+    "pull_requests": "List open PRs in PetalNet/monorepo and PetalNet/petalnet-infra, with titles, draft state and URLs.",
 }
 NAMES = tuple(f"mcp__{SERVER}__{name}" for name in DESCRIPTIONS)
 # Parse the Claude snapshot directly: the usage CLI refreshes it by writing when stale.
@@ -177,7 +177,7 @@ def lookup(name: str, arguments: dict) -> str:
         return run(["uptime"], deadline) + "\n" + run(["free", "-m"], deadline) + "\n" + run(["df", "-h", "/"], deadline)
     return "\n".join(repo + ": " + run([
         "gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "10", "--json", "number,title,isDraft,url",
-    ], deadline) for repo in ("PetalNet/monorepo", "PetalNet/janet-nix"))
+    ], deadline) for repo in ("PetalNet/monorepo", "PetalNet/petalnet-infra"))
 
 
 def respond(request: dict) -> dict | None:

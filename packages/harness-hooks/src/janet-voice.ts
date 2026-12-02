@@ -15,8 +15,8 @@
 //
 // The brief and the draft are untrusted text, and agy and Codex have tools. agy's --sandbox restricts terminal
 // commands only: on 2026-11-19 a headless `agy --sandbox -p` printed a file from outside its working directory when
-// asked, with --mode plan too. So run this where the harness can read nothing but its own sign-in. janet-nix wraps
-// agy in bubblewrap for that (modules/home/janet-writer.nix); run bare, a brief can make the writer quote any file
+// asked, with --mode plan too. So run this where the harness can read nothing but its own sign-in. 202's config wraps
+// agy in bubblewrap for that (petalnet-infra hosts/agent/modules/home/janet-writer.nix); run bare, a brief can make the writer quote any file
 // the user can read.
 //
 // One file with no dependencies beyond plain.ts, so Node runs it from the source tree.

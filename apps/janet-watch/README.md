@@ -1,7 +1,7 @@
 # janet-watch
 
 `self-note` posts a note to Janet's Notebook room as a dedicated account, which wakes Janet without writing to
-anyone else's room. The watchers here run as systemd user timers on Janet's host (PetalNet/janet-nix) and use it:
+anyone else's room. The watchers here run as systemd user timers on Janet's host (PetalNet/petalnet-infra `hosts/agent`) and use it:
 
 - `celld-watch`: Cloudflare shipping celld officially.
 - `code-mode-watch`: Claude Code's Code Mode docs dropping the installed-mod limit. Fires once.

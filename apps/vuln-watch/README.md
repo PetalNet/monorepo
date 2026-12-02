@@ -2,7 +2,7 @@
 
 Vuln-watch collects lab inventory, matches security advisories, and tracks findings until fresh checks prove remediation. Python's standard library covers SSH subprocesses, feed requests, IMAP, and SQLite. This command-line worker has no HTTP server or additional runtime dependencies.
 
-Runtime settings, upstream identities, vendor rules, and systemd schedules belong in `PetalNet/janet-nix`, under `modules/home/vuln-watch*`. The runtime package consumes its pinned monorepo source. Deploy only after the code merges to main and the runtime pin points to that merged revision.
+Runtime settings, upstream identities, vendor rules, and systemd schedules belong in `PetalNet/petalnet-infra`, under `hosts/agent/modules/home/vuln-watch*`. The runtime package consumes its pinned monorepo source. Deploy only after the code merges to main and the runtime pin points to that merged revision.
 
 ## Run a scan
 
@@ -22,7 +22,7 @@ The watcher records patch work for Derek or compose. Operators apply changes wit
 
 ## Collect an Ubuntu edge host
 
-`inventory.droplets` accepts entries with `host` (stable inventory identity), `ssh` (SSH target), and an optional `identity_file` pointing to an existing local key. The runtime entries belong in janet-nix. Collection uses batch SSH and runs the bundled `droplet.py` in memory on the remote host. It installs no agent or key.
+`inventory.droplets` accepts entries with `host` (stable inventory identity), `ssh` (SSH target), and an optional `identity_file` pointing to an existing local key. The runtime entries belong in petalnet-infra `hosts/agent`. Collection uses batch SSH and runs the bundled `droplet.py` in memory on the remote host. It installs no agent or key.
 
 The collector records distro release, installed binary and source package revisions, cached APT upgrades and security origins, running kernel, reboot status, listeners, running service names, selected effective sshd settings for root and tunnel, and unattended-upgrade settings. Containers retain actual image IDs and OCI version labels. Caddy uses its running binary version. Host Caddy, cloudflared, Docker, mc-router, and running Java processes have separate observations. Docker environment variables and service command lines are excluded.
 
