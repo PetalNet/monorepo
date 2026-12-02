@@ -239,7 +239,7 @@ use the existing `~/.local/state/objectives-index-pkg/bin/sessionstart-objective
 and return only its bounded index entries, with no hook instructions or background-output paths.
 The ledger is opened without following symlinks and passed as stdin, so pathname replacement cannot change the approved source. Health uses `uptime`, `free -m`,
 and `df -h /`; it does not invoke the health watcher, which writes state and can send alerts.
-PRs use fixed `gh pr list --repo` commands for `PetalNet/monorepo` and `PetalNet/janet-nix`; the
+PRs use fixed `gh pr list --repo` commands for `PetalNet/monorepo` and `PetalNet/petalnet-infra`; the
 host needs existing GitHub CLI authentication, otherwise this lookup reports unavailable.
 Messages, recall, calendar, arbitrary files, secret tools and write commands are not exposed. The
 `usage` tool reads the router's quota snapshots. `matrix_recent`, which read janet-dm through the Hermes hub, is gone
