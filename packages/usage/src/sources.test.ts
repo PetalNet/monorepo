@@ -416,6 +416,9 @@ describe("token safety and reader behavior", () => {
 		const details = `# Usage
 
 **Individual credits:** $6.72 remaining (set up auto-reload to avoid running out)
+**Claude Subscription:** weekly limit 70% remaining, resets in 5 days (2026-12-08T10:00Z); last seen 20 seconds ago while Amp used it - https://ampcode.com/settings/model-routing
+**ChatGPT Subscription (Legacy) "someone's subscription":** usage unavailable right now; paused by Amp after reaching a usage limit, resumes in 5 days (2026-12-08T04:34Z) - https://ampcode.com/settings/model-routing
+**ChatGPT Subscription "ChatGPT":** weekly limit 97% remaining, resets in 6 days (2026-12-09T05:11Z) - https://ampcode.com/settings/model-routing
 
 Range: 2026-11-23T20:04:11.138Z to 2026-11-30T20:04:11.138Z (end exclusive; trailing 7 days)
 Total tokens: 1,802,125,835
@@ -451,16 +454,34 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 
 		expect(calls).toEqual([["amp", "usage", "--details"]]);
 
-		// The Amp row alone; a sum of the table would be 1,802,125,835 tokens.
+		// The Amp row alone; a sum of the table would be 1,802,125,835 tokens. Of the subscription
+		// windows only the legacy ChatGPT one: the others are the claude and codex sources' own.
 		expect(report).toMatchObject({
 			status: "ok",
-			limits: [],
+			limits: [
+				{
+					id: "amp:chatgpt-legacy:7d",
+					usedPct: 100,
+					resetAtMs: Date.parse("2026-12-08T04:34:00Z"),
+				},
+			],
 			billed: { rangeDays: 7, usd: 3.28, tokens: 7_838_918 },
 		});
 
 		expect(report.summary).toBe(
-			"individual credits $6.72 · Amp-billed 7d $3.28 (7,838,918 tokens) · linked subscriptions not counted here",
+			"individual credits $6.72 · Amp-billed 7d $3.28 (7,838,918 tokens) · legacy ChatGPT paused by Amp at its limit · linked subscriptions not counted here",
 		);
+		expect(report.limits).toHaveLength(1);
+
+		// Once it resumes, the legacy subscription reports its own remaining share.
+		const resumed = details.replace(
+			/usage unavailable right now; paused by Amp after reaching a usage limit, resumes in 5 days/u,
+			"weekly limit 88% remaining, resets in 5 days",
+		);
+
+		expect(parseAmpUsage(resumed).limits).toEqual([
+			expect.objectContaining({ usedPct: 12, resetAtMs: Date.parse("2026-12-08T04:34:00Z") }),
+		]);
 
 		expect(report.summary).not.toContain("1,794,286,917");
 		expect(report.summary).not.toContain("1,802,125,835");
