@@ -26,7 +26,7 @@ from .acquire import sha256_file
 from .site import Tile
 
 SETTINGS = {
-    "version": 6,
+    "version": 7,
     "boundary_tolerance_m": frame.BOUNDARY_TOLERANCE_M,
     "canopy_cell_m": 32.0,
     "support_cell_m": 8.0,
@@ -171,12 +171,15 @@ class _Ground:
         return heights
 
 
-def _wall_ring(ring, context):
-    """Split walls at every terrain triangle edge, as well as the wall length limit."""
+def _wall_ring(ring, context, *, buried=None):
+    """Split ground-contact edges at terrain triangles and the wall length limit."""
     spacing = np.asarray(context["scale"][:2][::-1]) / 100
     low = np.asarray(context["location_cm"][:2][::-1]) / 100
     points = []
-    for first, last in zip(ring, [*ring[1:], ring[0]], strict=True):
+    for i, (first, last) in enumerate(zip(ring, [*ring[1:], ring[0]], strict=True)):
+        if buried is not None and not (buried[i] and buried[(i + 1) % len(ring)]):
+            points.append(first)
+            continue
         first, last = np.asarray(first), np.asarray(last)
         a, b = (first - low) / spacing, (last - low) / spacing
         cuts = {0.0}
@@ -299,11 +302,12 @@ def _canopy_surface(rows, cols, heights, rise, transform, centre, ground, meshes
         west, north = transform * (c, r)
         size = transform.a
         ring = [(west, north), (west, north + transform.e), (west + size, north + transform.e), (west + size, north)]
-        ring = list(shapely.geometry.polygon.orient(Polygon(ring), 1).exterior.coords)[:-1]
-        ring = np.asarray(_wall_ring((np.asarray(ring) - centre).tolist(), ground.context))
+        corner = rise[r:r + 2, c:c + 2]
+        # NW, SW, SE, NE. Both cells sharing an edge make the same subdivision decision.
+        buried = corner[[0, 1, 1, 0], [0, 0, 1, 1]] < 0
+        ring = np.asarray(_wall_ring((np.asarray(ring) - centre).tolist(), ground.context, buried=buried))
         u = np.clip((ring[:, 0] + centre[0] - west) / size, 0, 1)
         v = np.clip((north - (ring[:, 1] + centre[1])) / -transform.e, 0, 1)
-        corner = rise[r:r + 2, c:c + 2]
         lift = (corner[0, 0] * (1 - u) * (1 - v) + corner[0, 1] * u * (1 - v)
                 + corner[1, 0] * (1 - u) * v + corner[1, 1] * u * v)
         middle = np.array([west + size / 2, north + transform.e / 2]) - centre

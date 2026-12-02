@@ -222,6 +222,7 @@ def test_imagery_gaps_survive_vehicle_removal_into_the_macro_colour_report(tmp_p
     assert manifest["macro_colour"]["filled_fraction"] == pytest.approx(20 / 127, abs=0.03)
     # The vehicle stage reports into the manifest; a uniform photo has no vehicles.
     assert manifest["vehicles"]["vehicle_share_of_paving"] == 0 and manifest["vehicles"]["priors"]
+    assert manifest["artifacts"]["imagery_clean.tif"] == acquire.sha256_file(tmp_path / "out" / "imagery_clean.tif")
 
 
 def test_dem_gaps_are_filled_and_reported(tmp_path):

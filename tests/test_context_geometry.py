@@ -398,9 +398,15 @@ def test_source_extent_partial_cells_do_not_become_canopy_support(scene):
 
 
 def test_canopy_open_boundaries_stay_below_nonplanar_exported_ground(scene):
-    sources = canopy(scene, np.full((64, 64), 12))
+    values = np.full((64, 64), 12)
+    values[4:8, 4:8] = 20  # one taller 8 m support cell inside the forest
+    sources = canopy(scene, values)
     _, payload = run(scene, sources)
     heights = np.asarray(Image.open(scene[2] / scene[1]["heightmap"]))
+    cloud = np.concatenate(list(triangles(payload, "canopy")))
+    for xy, rise in [((-52, 52), 20), ((-48, 48), 14), ((-44, 44), 12)]:
+        top = cloud[(cloud[:, :2] == xy).all(axis=1), 2]
+        assert top.size and np.allclose(top, frame.sample_heightmap(heights, scene[1], [xy]) + rise)
     # The canopy is continuous across batches, so its open edges are those of all canopy meshes together.
     edges = {}
     for mesh in payload["meshes"]:
