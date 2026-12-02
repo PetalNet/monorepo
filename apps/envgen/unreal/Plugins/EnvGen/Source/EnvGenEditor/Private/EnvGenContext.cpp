@@ -253,7 +253,10 @@ bool BuildEnvGenContext(UWorld* World, const FString& ManifestPath, UMaterialInt
 				Corners[J] = Description.CreateVertexInstance(Vertex);
 				Normals[Corners[J]] = Normal;
 				// Vertical faces have no aerial view; slopes transition to the registered image as they face up.
-				Colours[Corners[J]] = FVector4f(Batch.Colours[I].R, Batch.Colours[I].G, Batch.Colours[I].B, FMath::Clamp(Normal.Z, 0.f, 1.f));
+				// The mesh build stores vertex colour sRGB-encoded and the material reads those bytes as they are, so
+				// store the albedo decoded: what the material reads is then the linear albedo the manifest gives.
+				const FLinearColor Albedo = FLinearColor::FromSRGBColor(Batch.Colours[I].ToFColor(false));
+				Colours[Corners[J]] = FVector4f(Albedo.R, Albedo.G, Albedo.B, FMath::Clamp(Normal.Z, 0.f, 1.f));
 				// The exported image runs U north and V east from the southwest corner.
 				const FVector WorldM = (Batch.Origin + FVector(P[J])) / 100.0;
 				UVs.Set(Corners[J], 0, FVector2f((WorldM.X - Bounds[1]) / (Bounds[3] - Bounds[1]),

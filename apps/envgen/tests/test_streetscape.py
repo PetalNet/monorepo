@@ -739,3 +739,41 @@ def test_pipeline_decal_content_invalidates_cache_and_tracks_artifacts(tmp_path)
         with pytest.raises(SiteError, match="measured-1"):
             build_site(site, out)
         assert (out / "build.json").read_bytes() == saved_manifest
+
+
+def test_paved_tint_follows_the_photo_relative_to_its_median(tmp_path):
+    path = tmp_path / "inventory.json"
+    ring = [[-20, -2], [20, -2], [20, 2], [-20, 2]]
+    path.write_text(json.dumps(inventory([feature("surface", ring=ring, material="asphalt")])))
+    tile = Tile(10000, 20000, 1, 252)
+    photo = np.full((3, 252, 252), 0.1)
+    # A patch twice as bright as the rest of the road over the eastern quarter (east 10 to 20 m), redder than it is
+    # green; columns run east, rows run south, so the photo's east half is columns 126 upward.
+    photo[0, :, 136:] = 0.2
+    photo[1, :, 136:] = 0.15
+    build_inventory(path, tile, tmp_path / "out", photo=photo)
+    payload = json.loads((tmp_path / "out" / "streetscape.json").read_text())
+    pairs = [(v, t) for m in payload["meshes"] for v, t in zip(m["vertices"], m["tint"], strict=True)]
+    west = [t for v, t in pairs if v[0] < 5]
+    east = [t for v, t in pairs if v[0] > 11]
+    assert west and east
+    assert all(t == pytest.approx([1, 1, 1]) for t in west)
+    assert all(t == pytest.approx([2, 1.5, 1]) for t in east)
+
+
+def test_tint_is_clamped_and_absent_without_a_photo_or_on_paint(tmp_path):
+    path = tmp_path / "inventory.json"
+    fs = [
+        {**feature("surface", ring=[[-20, -2], [20, -2], [20, 2], [-20, 2]], material="concrete"), "id": "pad"},
+        {**feature("line", points=[[-20, 5], [20, 5]], material="paint_white", width_m=0.1), "id": "stripe"},
+    ]
+    path.write_text(json.dumps(inventory(fs)))
+    tile = Tile(10000, 20000, 1, 252)
+    photo = np.full((3, 252, 252), 0.1)
+    photo[:, :, 136:] = 5.0
+    build_inventory(path, tile, tmp_path / "a", photo=photo)
+    meshes = json.loads((tmp_path / "a" / "streetscape.json").read_text())["meshes"]
+    assert max(c for m in meshes if m["material"] == "concrete" for t in m["tint"] for c in t) == 2.0
+    assert all("tint" not in m for m in meshes if m["material"] == "paint_white")
+    build_inventory(path, tile, tmp_path / "b")
+    assert all("tint" not in m for m in json.loads((tmp_path / "b" / "streetscape.json").read_text())["meshes"])

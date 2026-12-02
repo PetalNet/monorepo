@@ -34,6 +34,7 @@ from . import (
     roof_survey,
     streetscape,
     surface,
+    vehicles,
     survey_light,
     trees,
     turf,
@@ -871,6 +872,50 @@ def read_weights(out: Path, layers: list[dict]) -> np.ndarray:
     """The class weights back from their files, north-up, as shares that sum to 1: (classes, rows, columns)."""
     weights = [np.swapaxes(np.asarray(Image.open(out / layer["file"])), 0, 1)[::-1] for layer in layers]
     return np.stack(weights).astype(np.float32) / 255
+
+
+def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, layers: list[dict], bands: list[int] | None) -> dict:
+    """The tile's photo with parked vehicles filled from the pavement around them, as `imagery_clean.tif`.
+
+    The macro colour, the detail ratio and the paving tint read this instead of the photo, so cars are not baked into
+    the ground as smudges. Vehicles are only looked for where the surface stage found paving.
+    """
+    pixels = DETAIL_PIXELS
+    spacing = tile.size_m / pixels
+    north_up = _warp(imagery, crs, tile.west + spacing / 2, tile.north - spacing / 2, spacing, pixels,
+                     Resampling.average, bands[:3] if bands else None)
+    if len(north_up) < 3:
+        north_up = np.repeat(north_up[:1], 3, axis=0)
+    # Gaps stay gaps in the clean raster, so later stages still see and report the source's coverage.
+    gaps = ~np.isfinite(north_up).all(axis=0)
+    photo = surface.to_linear(np.stack([_fill_gaps(band, "imagery")[0] for band in north_up]))
+    names = [layer["name"] for layer in layers]
+    paved = (
+        _sample_cells(read_weights(out, layers)[names.index(surface.PAVED)], pixels)
+        if surface.PAVED in names
+        else np.zeros((pixels, pixels), dtype=np.float32)
+    )
+    filled, mask = vehicles.remove(photo, paved, spacing)
+    encoded = surface.to_encoded(filled).astype(np.float32)
+    encoded[:, gaps] = np.nan
+    with rasterio.open(
+        out / "imagery_clean.tif", "w", driver="GTiff", width=pixels, height=pixels, count=3, dtype="float32",
+        crs=crs, transform=from_origin(tile.west, tile.north, spacing, spacing), nodata=np.nan, compress="deflate",
+        predictor=3,
+    ) as file:
+        file.write(encoded)
+    paved_cells = int((paved >= vehicles.MIN_PAVED_SHARE).sum())
+    return {
+        "file": "imagery_clean.tif",
+        "files": ["imagery_clean.tif"],
+        "pixels": pixels,
+        "vehicle_share_of_paving": float(mask.sum() / paved_cells) if paved_cells else 0.0,
+        "priors": [
+            f"prior: a parked vehicle or its shadow is {vehicles.MIN_STOPS:g} stops or more from the pavement around it, "
+            f"{vehicles.MIN_AREA_M2:g} to {vehicles.MAX_AREA_M2:g} m2, and wider than {vehicles.OPEN_M:g} m; paint is narrower",
+            "prior: under a vehicle the pavement is the average of the clean pavement around it",
+        ],
+    }
 
 
 def build_macro_colour(
@@ -1714,13 +1759,31 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         lambda: build_surface(site, imagery, out, covering, reflectance, roofs, ortho),
     )
     classes = stages["surface"]
+    stages["vehicles"] = _cached(
+        out,
+        "vehicles",
+        _stage_key(
+            "vehicles-2",
+            grid,
+            site.crs,
+            sources["imagery"]["sha256"],
+            imagery_bands(site.imagery)[0],
+            [sha256_file(out / name) for name in classes["files"]],
+            DETAIL_PIXELS,
+            vehicles.VERSION,
+            [vehicles.BACKGROUND_M, vehicles.MIN_STOPS, vehicles.OPEN_M, vehicles.MIN_AREA_M2, vehicles.MAX_AREA_M2,
+             vehicles.GROW_M, vehicles.MIN_PAVED_SHARE],
+        ),
+        lambda: build_vehicles(tile, site.crs, imagery, out, classes["layers"], imagery_bands(site.imagery)[0]),
+    )
+    clean = out / stages["vehicles"]["file"]
     stages["macro_colour"] = _cached(
         out,
         "macro_colour",
         _stage_key(
             grid,
             site.crs,
-            sources["imagery"]["sha256"],
+            sha256_file(clean),
             cover_hashes,
             [sha256_file(out / name) for name in classes["files"]],
             MACRO_PIXELS,
@@ -1740,11 +1803,11 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         lambda: build_macro_colour(
             tile,
             site.crs,
-            imagery,
+            clean,
             out,
             covering,
             classes["layers"],
-            imagery_bands(site.imagery)[0],
+            None,
             classes["albedo"].get("curves"),
             reflectance,
             [site.reflectance.band(name) for name in ("red", "green", "blue")] if reflectance else None,
@@ -1757,7 +1820,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         _stage_key(
             grid,
             site.crs,
-            sources["imagery"]["sha256"],
+            sha256_file(clean),
             cover_hashes,
             [sha256_file(out / name) for name in classes["files"]],
             DETAIL_PIXELS,
@@ -1781,11 +1844,11 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         lambda: build_detail(
             tile,
             site.crs,
-            imagery,
+            clean,
             out,
             covering,
             classes["layers"],
-            imagery_bands(site.imagery)[0],
+            None,
             roofs,
         ),
     )
@@ -2030,12 +2093,21 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             "sha256": sha256_file(Path(site.streetscape.location)),
             "bytes_fetched": 0,
         }
+        def street_photo() -> np.ndarray:
+            # About 1 m pixels: finer than the 2 m paving mesh edges, coarse enough to average a car into its lot.
+            pixels = round(tile.size_m)
+            spacing = tile.size_m / pixels
+            north_up = _warp(clean, site.crs, tile.west + spacing / 2, tile.north - spacing / 2, spacing, pixels,
+                             Resampling.average)
+            return surface.to_linear(np.stack([_fill_gaps(band, "imagery")[0] for band in north_up]))
+
         stages["streetscape"] = _cached(
             out,
             "streetscape",
             _stage_key(
-                "streetscape-4",
+                "streetscape-5",
                 grid,
+                sha256_file(clean),
                 sources["streetscape"]["sha256"],
                 sorted(streetscape_inventory.images),
                 streetscape.SETTINGS,
@@ -2049,6 +2121,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 out,
                 json.loads((out / housing["file"]).read_text())["buildings"] if housing else (),
                 inventory=streetscape_inventory,
+                photo=street_photo(),
             ),
         )
     for name, source in vars(site).items():
@@ -2080,6 +2153,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             for key in ("file", "pixels", "low_pass_m", "filled_fraction", "hidden_fraction", "measured", "priors")
         },
         "detail": {key: value for key, value in detail.items() if key not in ("cached",)},
+        "vehicles": {key: value for key, value in stages["vehicles"].items() if key not in ("files", "cached")},
         "surface": {key: value for key, value in classes.items() if key not in ("files", "cached")},
         "lighting": light.lighting(
             site.target_date,

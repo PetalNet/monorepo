@@ -145,8 +145,7 @@ def test_canopy_extents_respect_road_hole_buildings_primary_crowns_and_nodata(sc
     forbidden = shapely.union_all([shapely.box(-16, -16, 16, 16), building,
                                    shapely.box(32, -64, 40, 64), shapely.box(-48, 40, -40, 48),
                                    shapely.box(-48, -40, -40, -32), shapely.Point(20, -30).buffer(10)])
-    shapes = set(cluster["shape"] for cluster in support["clusters"])
-    assert shapes == {"rounded", "support-shaped"}
+    assert set(cluster["shape"] for cluster in support["clusters"]) == {"canopy-surface"}
     for tri in triangles(payload, "canopy"):
         assert Polygon(tri[:, :2]).intersection(forbidden).area < 1e-7
     assert all(cluster["height_m"] == 12 for cluster in support["clusters"])
@@ -190,11 +189,19 @@ def test_source_colours_use_declared_bands_and_single_albedo_scale(scene):
     h.write_raster(out / "photo.tif", photo, h.WEST - 64, h.SOUTH + 64, 2)
     site.imagery.bands = (("blue", 2), ("green", 3), ("nir", 1), ("red", 4))
     sources = canopy(scene, np.full((64, 64), 10))
+    # A building, too, takes the photo's colour rather than the flat wall prior.
+    sources |= footprints(scene, [(shapely.box(-50, -50, -40, -40), {"height_m": 5})])
     sources["context_imagery"] = {"path": str(out / "photo.tif"), "sha256": sha256_file(out / "photo.tif")}
-    _, payload = run(scene, sources, classes={"albedo": {"scale": 0.5}})
-    expected = cg.surface.to_linear(np.array([200, 120, 60])) * 0.5
-    colours = [colour for mesh in payload["meshes"] for colour in mesh["colours"]]
-    assert colours and np.asarray(colours) == pytest.approx(np.tile(expected, (len(colours), 1)))
+    # Buildings map the photo to albedo by the paved curve, as the primary's roofs do; canopy keeps the global scale.
+    paved = {"gain": [0.2, 0.3, 0.4], "gamma": [0.5, 1.0, 2.0], "range": [[0.0, 0.1], [0.0, 1.0], [0.05, 1.0]]}
+    _, payload = run(scene, sources, classes={"albedo": {"scale": 0.5, "curves": {"paved": paved}}})
+    linear = cg.surface.to_linear(np.array([200, 120, 60]))
+    # Red 0.2 * 0.578 ** 0.5 = 0.152 clamps to 0.1; blue 0.4 * 0.0452 ** 2 = 0.0008 clamps up to 0.05.
+    expected = {"building": [0.1, 0.3 * linear[1], 0.05], "canopy": linear * 0.5}
+    assert {mesh["kind"] for mesh in payload["meshes"]} == set(expected)
+    for mesh in payload["meshes"]:
+        assert np.asarray(mesh["colours"]) == pytest.approx(np.tile(expected[mesh["kind"]], (len(mesh["colours"]), 1)))
+    assert payload["sources"]["buildings"]["colour_from"] == {"source: context imagery over the footprint": 1}
 
 
 def test_context_image_landmarks_register_to_exported_roof_corners_within_one_cm(scene):
@@ -394,20 +401,22 @@ def test_canopy_open_boundaries_stay_below_nonplanar_exported_ground(scene):
     sources = canopy(scene, np.full((64, 64), 12))
     _, payload = run(scene, sources)
     heights = np.asarray(Image.open(scene[2] / scene[1]["heightmap"]))
-    boundary_edges = 0
+    # The canopy is continuous across batches, so its open edges are those of all canopy meshes together.
+    edges = {}
     for mesh in payload["meshes"]:
         if mesh["kind"] != "canopy":
             continue
         vertices = np.asarray(mesh["vertices"]) + mesh["origin_enu_m"]
-        edges = {}
         for tri in mesh["triangles"]:
             for a, b in zip(tri, [*tri[1:], tri[0]], strict=True):
-                key = tuple(sorted((a, b)))
-                edges[key] = edges.get(key, 0) + 1
-        for (a, b), count in edges.items():
-            if count == 1:
-                samples = vertices[a] + np.linspace(0, 1, 9)[:, None] * (vertices[b] - vertices[a])
-                ground = frame.sample_heightmap(heights, scene[1], samples[:, :2])
-                assert np.all(samples[:, 2] <= ground + 1e-6)
-                boundary_edges += 1
+                ends = sorted((tuple(np.round(vertices[a], 6)), tuple(np.round(vertices[b], 6))))
+                edges.setdefault(tuple(ends), []).append(0)
+    boundary_edges = 0
+    for (a, b), uses in edges.items():
+        if len(uses) == 1:
+            a, b = np.asarray(a), np.asarray(b)
+            samples = a + np.linspace(0, 1, 9)[:, None] * (b - a)
+            ground = frame.sample_heightmap(heights, scene[1], samples[:, :2])
+            assert np.all(samples[:, 2] <= ground + 1e-6)
+            boundary_edges += 1
     assert boundary_edges > 0

@@ -26,7 +26,7 @@ from .acquire import sha256_file
 from .site import Tile
 
 SETTINGS = {
-    "version": 3,
+    "version": 6,
     "boundary_tolerance_m": frame.BOUNDARY_TOLERANCE_M,
     "canopy_cell_m": 32.0,
     "support_cell_m": 8.0,
@@ -42,12 +42,11 @@ SETTINGS = {
     "height_prior_m": 6.0,
     "floor_m": buildings.FLOOR_M,
     "footprint_settings": buildings.SETTINGS,
-    "wall_albedo_prior": 0.25,
+    "wall_albedo_prior": 0.25,  # only where the context imagery does not cover a footprint
     "canopy_albedo_prior": [0.08, 0.16, 0.06],
-    "canopy_shape": "inscribed 12-sided rounded mass, else support-shaped dome",
-    "canopy_height": "median above-cutoff conservative support cells",
-    "canopy_base": "rounded base below minimum boundary terrain; support dome edges follow terrain triangles",
-    "ellipse_min_area_fraction": 0.65,
+    "canopy_shape": "continuous surface over support cells: each cell's centre at its own height, interior corners the mean of their cells",
+    "canopy_height": "conservative (minimum) CHM per support cell",
+    "canopy_base": "forest-edge corners buried below terrain; edges follow terrain triangles",
 }
 
 
@@ -100,7 +99,7 @@ def _photo(site, sources):
                               "sha256": source["sha256"], "valid_fraction": float(valid.mean())}
 
 
-def _canopy_colour(polygon, photo, transform, classes):
+def _photo_colour(polygon, photo, transform, classes, prior, what, curve=None):
     if photo is not None:
         west, south, east, north = polygon.bounds
         col0 = max(0, math.floor((west - transform.c) / transform.a))
@@ -114,10 +113,9 @@ def _canopy_colour(polygon, photo, transform, classes):
             mask &= np.isfinite(local).all(axis=0)
             if mask.any():
                 encoded = np.median(local[:, mask], axis=1)
-                albedo = classes.get("albedo", {})
-                rgb = surface.to_linear(encoded) * albedo.get("scale", 1.0)
-                return np.clip(rgb, 0, 1).tolist(), "source: context imagery over support"
-    return SETTINGS["canopy_albedo_prior"], "prior: no usable context imagery over support"
+                rgb = buildings.roof_albedo(encoded, curve, classes.get("albedo", {}).get("scale", 1.0))
+                return np.clip(rgb, 0, 1).tolist(), f"source: context imagery over {what}"
+    return prior, f"prior: no usable context imagery over {what}"
 
 
 class _Meshes:
@@ -199,7 +197,7 @@ def _wall_ring(ring, context):
     return points
 
 
-def _building(polygon, height, centre, ground, meshes):
+def _building(polygon, height, centre, ground, meshes, colour):
     rings, triangles = buildings.triangulate(polygon)
     relative = [[[x - centre[0], y - centre[1]] for x, y in ring] for ring in rings]
     walls = [_wall_ring(ring, ground.context) for ring in relative]
@@ -226,7 +224,7 @@ def _building(polygon, height, centre, ground, meshes):
         if np.cross(np.asarray(vertices[b]) - vertices[a], np.asarray(vertices[c]) - vertices[a])[2] < 0:
             b, c = c, b
         roof_triangles.append([a, b, c])
-    meshes.add("building", vertices, roof_triangles, [SETTINGS["wall_albedo_prior"]] * 3)
+    meshes.add("building", vertices, roof_triangles, colour)
     for ring, heights in zip(walls, wall_heights, strict=True):
         vertices, triangles = [], []
         for i, point in enumerate(ring):
@@ -234,7 +232,7 @@ def _building(polygon, height, centre, ground, meshes):
         for i in range(len(ring)):
             a, b = 2 * i, 2 * ((i + 1) % len(ring))
             triangles.extend([[a, b, b + 1], [a, b + 1, a + 1]])
-        meshes.add("building", vertices, triangles, [SETTINGS["wall_albedo_prior"]] * 3)
+        meshes.add("building", vertices, triangles, colour)
 
 
 def _canopy_support(site, sources, exclusion, cutoff):
@@ -282,56 +280,37 @@ def _canopy_support(site, sources, exclusion, cutoff):
     return support, heights, transform, report
 
 
-def _canopy_mesh(polygon, cells, height, centre, ground, meshes, colour):
-    candidates = [polygon.representative_point(), polygon.centroid, *(cell.centroid for cell in cells)]
-    anchor = max((point for point in candidates if polygon.covers(point)),
-                 key=lambda point: point.distance(polygon.boundary))
-    radius = anchor.distance(polygon.boundary)
-    ellipse = Point(anchor.x, anchor.y).buffer(radius, quad_segs=3)
-    # A centred disk can be too large even in a full square; shrink until it fits.
-    while radius > 0.1 and not polygon.covers(ellipse):
-        radius *= 0.95
-        ellipse = Point(anchor.x, anchor.y).buffer(radius, quad_segs=3)
-    if ellipse.area >= polygon.area * SETTINGS["ellipse_min_area_fraction"]:
-        ring = np.asarray(ellipse.exterior.coords[:-1]) - centre
-        anchor_xy = np.array([anchor.x, anchor.y]) - centre
-        vertices = []
-        base = float(ground.sample(_wall_ring(ring.tolist(), ground.context)).min()) - SETTINGS["bury_m"]
-        for scale, rise in ((1.0, -SETTINGS["bury_m"]), (0.92, height * 0.5), (0.55, height * 0.85)):
-            xy = anchor_xy + (ring - anchor_xy) * scale
-            z = np.full(len(xy), base) if scale == 1.0 else ground.sample(xy) + rise
-            vertices.extend(np.column_stack((xy, z)).tolist())
-        vertices.append([*anchor_xy, float(ground.sample([anchor_xy])[0]) + height])
-        n = len(ring)
-        triangles = []
-        for layer in range(2):
-            for i in range(n):
-                a, b = layer * n + i, layer * n + (i + 1) % n
-                triangles.extend([[a, b, b + n], [a, b + n, a + n]])
-        triangles.extend([[2 * n + i, 2 * n + (i + 1) % n, 3 * n] for i in range(n)])
-        # Shapely's buffer ring is clockwise; reverse to outward ENU winding.
-        meshes.add("canopy", vertices, [t[::-1] for t in triangles], colour)
-        return "rounded", ellipse.area
-    # Every fan stays inside one observed cell. Distance to the patch boundary makes
-    # an irregular dome with open holes, rather than a flat extruded forest slab.
-    points, triangles = [], []
-    for cell in cells:
-        ring = list(cell.exterior.coords)[:-1]
+def _corner_rise(support, heights):
+    """Canopy height at each support-cell corner, (rows + 1, cols + 1): the mean of the four cells around an interior
+    corner, and buried below ground where any of the four is open, so a forest's edge meets the terrain."""
+    padded = np.pad(np.where(support, heights, np.nan), 1, constant_values=np.nan)
+    around = np.stack([padded[:-1, :-1], padded[:-1, 1:], padded[1:, :-1], padded[1:, 1:]])
+    inside = np.all(np.isfinite(around), axis=0)
+    return np.where(inside, np.nanmean(np.where(inside, around, 0), axis=0), -SETTINGS["bury_m"])
+
+
+def _canopy_surface(rows, cols, heights, rise, transform, centre, ground, meshes, colour):
+    """One fan per support cell: the centre at the cell's own height, the ring bilinear between corner heights.
+
+    Adjacent cells share corners, so a forest is one continuous canopy that follows the measured heights at the
+    support resolution, instead of a dome per cell block.
+    """
+    for r, c in zip(rows, cols, strict=True):
+        west, north = transform * (c, r)
+        size = transform.a
+        ring = [(west, north), (west, north + transform.e), (west + size, north + transform.e), (west + size, north)]
         ring = list(shapely.geometry.polygon.orient(Polygon(ring), 1).exterior.coords)[:-1]
-        ring = (np.asarray(_wall_ring((np.asarray(ring) - centre).tolist(), ground.context)) + centre).tolist()
-        start = len(points)
-        points.extend(ring)
-        points.append((cell.centroid.x, cell.centroid.y))
-        triangles.extend([[start + i, start + (i + 1) % len(ring), start + len(ring)] for i in range(len(ring))])
-    xy = np.asarray(points)
-    distance = shapely.distance(shapely.points(xy), polygon.boundary)
-    reach = max(float(distance.max()), 0.01)
-    fraction = np.clip(distance / reach, 0, 1)
-    rise = height * np.sqrt(1 - (1 - fraction) ** 2) - SETTINGS["bury_m"] * (1 - fraction)
-    relative = xy - centre
-    vertices = np.column_stack((relative, ground.sample(relative) + rise))
-    meshes.add("canopy", vertices, triangles, colour)
-    return "support-shaped", polygon.area
+        ring = np.asarray(_wall_ring((np.asarray(ring) - centre).tolist(), ground.context))
+        u = np.clip((ring[:, 0] + centre[0] - west) / size, 0, 1)
+        v = np.clip((north - (ring[:, 1] + centre[1])) / -transform.e, 0, 1)
+        corner = rise[r:r + 2, c:c + 2]
+        lift = (corner[0, 0] * (1 - u) * (1 - v) + corner[0, 1] * u * (1 - v)
+                + corner[1, 0] * (1 - u) * v + corner[1, 1] * u * v)
+        middle = np.array([west + size / 2, north + transform.e / 2]) - centre
+        xy = np.vstack([ring, middle])
+        z = ground.sample(xy) + np.append(lift, float(heights[r, c]))
+        n = len(ring)
+        meshes.add("canopy", np.column_stack((xy, z)), [[i, (i + 1) % n, n] for i in range(n)], colour)
 
 
 def validate(payload):
@@ -403,7 +382,8 @@ def build(site, sources, context, primary_buildings, primary_trees, classes, out
               "sha256": source["sha256"] if source else None, "requested": len(footprints),
               "duplicates": 0, "primary_crossing": 0, "omitted_crossing_area_m2": 0.0,
               "outer_boundary_parts": 0, "records": []}
-    height_from, seen = Counter(), set()
+    height_from, colours_from, seen = Counter(), Counter(), set()
+    roof_curve = classes.get("albedo", {}).get("curves", {}).get(surface.PAVED)
     outer = shapely.box(*tile.bounds()).boundary
     for item in footprints:
         polygon, tags = item["polygon"], item["tags"]
@@ -426,35 +406,45 @@ def build(site, sources, context, primary_buildings, primary_trees, classes, out
             provenance = f"prior: explicit {height:g} m height"
         if not math.isfinite(height):
             raise ValueError("nonfinite context building height")
-        _building(polygon, height, centre, ground, meshes)
+        # Roof and walls take the photo's colour over the roof, as albedo by the same paved curve as the primary's
+        # roofs: a flat grey prior, or the photo's raw sunlit brightness, reads as white boxes at a distance.
+        colour, colour_from = _photo_colour(polygon, photo, photo_transform, classes,
+                                            [SETTINGS["wall_albedo_prior"]] * 3, "the footprint", roof_curve)
+        _building(polygon, height, centre, ground, meshes, colour)
+        colours_from[colour_from] += 1
         height_from[provenance] += 1
         report["records"].append({"id": tags.get("id"), "area_m2": polygon.area, "height_m": height,
                                   "height_from": provenance})
     report["eligible"] = report["placed"] = len(report["records"])
     report["height_from"] = dict(height_from)
+    report["colour_from"] = dict(colours_from)
     all_footprints = shapely.union_all([item["polygon"] for item in footprints])
     exclusion = shapely.union_all([crown_exclusion, all_footprints])
     support, heights, transform, canopy = _canopy_support(site, sources, exclusion, cutoff_m)
     if support is not None:
         block = round(SETTINGS["canopy_cell_m"] / SETTINGS["support_cell_m"])
+        rise = _corner_rise(support, heights)
         represented = 0.0
+        # Colour and the report stay per block of cells; the surface itself is continuous across blocks.
         for row in range(0, support.shape[0], block):
             for col in range(0, support.shape[1], block):
                 window = support[row:row + block, col:col + block]
                 labels, count = ndimage.label(window)
                 for label in range(1, count + 1):
                     rs, cs = np.where(labels == label)
+                    rs, cs = rs + row, cs + col
                     cells = []
-                    for r, c in zip(rs + row, cs + col, strict=True):
+                    for r, c in zip(rs, cs, strict=True):
                         west, north = transform * (c, r)
                         cells.append(shapely.box(west, north + transform.e, west + transform.a, north))
                     polygon = shapely.union_all(cells)
-                    height = float(np.median(heights[rs + row, cs + col]))
-                    colour, provenance = _canopy_colour(polygon, photo, photo_transform, classes)
-                    kind, area = _canopy_mesh(polygon, cells, height, centre, ground, meshes, colour)
-                    represented += area
-                    canopy["clusters"].append({"cell": [row // block, col // block], "shape": kind,
-                                               "support_area_m2": polygon.area, "represented_area_m2": area,
+                    height = float(np.median(heights[rs, cs]))
+                    colour, provenance = _photo_colour(polygon, photo, photo_transform, classes,
+                                                       SETTINGS["canopy_albedo_prior"], "support")
+                    _canopy_surface(rs, cs, heights, rise, transform, centre, ground, meshes, colour)
+                    represented += polygon.area
+                    canopy["clusters"].append({"cell": [row // block, col // block], "shape": "canopy-surface",
+                                               "support_area_m2": polygon.area, "represented_area_m2": polygon.area,
                                                "height_m": height, "colour_from": provenance})
         canopy["represented_area_m2"] = represented
         canopy["omitted_support_area_m2"] = canopy["eligible_support_area_m2"] - represented

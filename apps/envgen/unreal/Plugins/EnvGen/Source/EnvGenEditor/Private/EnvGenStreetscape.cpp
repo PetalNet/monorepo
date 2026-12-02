@@ -98,6 +98,12 @@ namespace
 		{TEXT("chainlink"), {FLinearColor(.26f, .28f, .29f), .6f, .8f, 0}},
 	};
 
+	// Paved finishes whose meshes may carry a per-vertex photo tint (streetscape.py TINT_MATERIALS).
+	bool IsTinted(const FString& Name)
+	{
+		return Name == TEXT("asphalt") || Name == TEXT("concrete");
+	}
+
 	UMaterial* MakeMaterial(const FString& Name, const FFinish& Finish, TArray<UPackage*>& Packages, UTexture2D* PaintImage = nullptr)
 	{
 		UMaterial* Material = Asset<UMaterial>(TEXT("M_Streetscape_") + Name, Packages);
@@ -163,10 +169,25 @@ Coverage*=PaintAlpha;
 float fade=.84+.12*grain;
 colour=lerp(float3(.065,.08,.0375)*modulation,colour,fade);
 #endif
+#if %d
+colour*=float3(TintRG.x,TintRG.y,TintB.x);
+#endif
 return float4(colour,saturate(%.5f+.08*(wear-.5)+.08*crack));
 )HLSL"), Finish.Pattern, Finish.Pattern, Finish.Pattern, Finish.Pattern, Finish.Pattern,
 			PaintImage ? 1 : 0, Finish.Albedo.R, Finish.Albedo.G, Finish.Albedo.B,
-			Name.StartsWith(TEXT("grass_paint_")) ? 1 : 0, PaintImage ? 1 : 0, Finish.Roughness);
+			Name.StartsWith(TEXT("grass_paint_")) ? 1 : 0, PaintImage ? 1 : 0, IsTinted(Name) ? 1 : 0, Finish.Roughness);
+		if (IsTinted(Name))
+		{
+			// The per-vertex photo tint rides in UV channels 1 and 2: vertex colours would be stored sRGB-encoded.
+			for (int32 Channel = 1; Channel <= 2; ++Channel)
+			{
+				auto* Coordinates = CastChecked<UMaterialExpressionTextureCoordinate>(UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionTextureCoordinate::StaticClass()));
+				Coordinates->CoordinateIndex = Channel;
+				FCustomInput& TintInput = Pattern->Inputs.AddDefaulted_GetRef();
+				TintInput.InputName = Channel == 1 ? TEXT("TintRG") : TEXT("TintB");
+				TintInput.Input.Connect(0, Coordinates);
+			}
+		}
 		if (PaintImage)
 		{
 			auto* Sample = CastChecked<UMaterialExpressionTextureSample>(UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionTextureSample::StaticClass()));
@@ -1572,13 +1593,35 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 			Vertices.Add(Position);
 			PreciseVertices.Add(FVector(North, East, Ground + P[2] * 100));
 		}
+		const bool bTinted = IsTinted(Name);
+		TArray<FVector3f> Tints;
+		Tints.Init(FVector3f::OneVector, Vertices.Num());
+		if (Row->HasField(TEXT("tint")))
+		{
+			const TArray<TSharedPtr<FJsonValue>>* TintRows = nullptr;
+			if (!bTinted || !Row->TryGetArrayField(TEXT("tint"), TintRows) || TintRows->Num() != Vertices.Num())
+			{
+				Error = FString::Printf(TEXT("streetscape mesh %d: tint needs a paved finish and one entry per vertex"), Index);
+				return false;
+			}
+			for (int32 I = 0; I < TintRows->Num(); ++I)
+			{
+				TArray<double> T;
+				if (!Numbers((*TintRows)[I], 3, T) || T.ContainsByPredicate([](double V) { return !(V > 0 && V <= 4); }))
+				{
+					Error = FString::Printf(TEXT("invalid tint in streetscape mesh %d"), Index);
+					return false;
+				}
+				Tints[I] = FVector3f(T[0], T[1], T[2]);
+			}
+		}
 		FMeshDescription Description;
 		FStaticMeshAttributes Attributes(Description);
 		Attributes.Register();
 		auto Positions = Attributes.GetVertexPositions();
 		auto Normals = Attributes.GetVertexInstanceNormals();
 		auto UVs = Attributes.GetVertexInstanceUVs();
-		UVs.SetNumChannels(1);
+		UVs.SetNumChannels(bTinted ? 3 : 1);
 		const FPolygonGroupID Group = Description.CreatePolygonGroup();
 		Attributes.GetPolygonGroupMaterialSlotNames()[Group] = FName(*Name);
 		for (const auto& Triangle : *Triangles)
@@ -1638,6 +1681,12 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 					UV = FVector2f(FMath::Abs(Normal.X) > FMath::Abs(Normal.Y) ? P[I].Y : P[I].X, P[I].Z);
 				}
 				UVs.Set(Corners[I], 0, bRegistered ? UV : UV * .01f);
+				if (bTinted)
+				{
+					const FVector3f& Tint = Tints[int32(T[I])];
+					UVs.Set(Corners[I], 1, FVector2f(Tint.X, Tint.Y));
+					UVs.Set(Corners[I], 2, FVector2f(Tint.Z, 1));
+				}
 			}
 			Description.CreatePolygon(Group, {Corners[0], Corners[1], Corners[2]});
 		}
@@ -1691,6 +1740,12 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 		Mesh->GetNaniteSettings().bEnabled = Name != TEXT("chainlink") && Name != TEXT("net") && (bCollision || bAnchored);
 		Mesh->GetNaniteSettings().FallbackPercentTriangles = 1;
 		Mesh->GetNaniteSettings().FallbackRelativeError = 0;
+		if (IsTinted(Name))
+		{
+			// The default build writes generated lightmap UVs to channel 1, over the photo tint.
+			Mesh->SetNumSourceModels(1);
+			Mesh->GetSourceModel(0).BuildSettings.bGenerateLightmapUVs = false;
+		}
 		UStaticMesh::FBuildMeshDescriptionsParams Params;
 		Params.bFastBuild = false;
 		Params.bBuildSimpleCollision = false;

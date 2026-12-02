@@ -1,0 +1,232 @@
+"""OpenStreetMap highways as a streetscape inventory of paved surfaces, for sites without surveyed road outlines.
+
+Centrelines are mapped; widths mostly are not. A way's width is its `width` tag when it has one, otherwise lanes at
+3.5 m each, otherwise its class's default. Only the tag is a mapped value: the rest say "inferred" in their evidence and
+carry a low confidence.
+
+Parking aisles are left out and other service roads are cut out of `amenity=parking` areas. A lot's pavement is in
+the photo already, and its aisles drawn as roads read as a street grid.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import urllib.parse
+import urllib.request
+
+from pyproj import Transformer
+from shapely import union_all
+from shapely.geometry import LineString, Polygon, box
+from shapely.ops import polygonize, split
+
+from .site import Tile
+
+OVERPASS = "https://overpass-api.de/api/interpreter"
+LANE_M = 3.5
+# highway class: (width m, finish). Defaults for a two-lane road of each class, not measurements.
+CLASSES = {
+    "motorway": (11.0, "asphalt"),
+    "trunk": (11.0, "asphalt"),
+    "primary": (10.0, "asphalt"),
+    "secondary": (9.0, "asphalt"),
+    "tertiary": (8.0, "asphalt"),
+    "residential": (7.0, "asphalt"),
+    "unclassified": (6.5, "asphalt"),
+    "living_street": (6.0, "asphalt"),
+    "service": (4.5, "asphalt"),
+    "motorway_link": (5.0, "asphalt"),
+    "trunk_link": (5.0, "asphalt"),
+    "primary_link": (5.0, "asphalt"),
+    "secondary_link": (5.0, "asphalt"),
+    "tertiary_link": (5.0, "asphalt"),
+    "pedestrian": (4.0, "concrete"),
+    "track": (3.0, "gravel"),
+    "cycleway": (2.0, "concrete"),
+    "footway": (1.8, "concrete"),
+    "steps": (1.8, "concrete"),
+    "path": (1.5, "concrete"),
+}
+SERVICE_WIDTHS = {"driveway": 3.0, "alley": 3.5, "drive-through": 3.5}
+SURFACES = {
+    "asphalt": "asphalt",
+    "paved": "asphalt",
+    "concrete": "concrete",
+    "paving_stones": "concrete",
+    "gravel": "gravel",
+    "fine_gravel": "gravel",
+    "compacted": "gravel",
+    "unpaved": "gravel",
+    "dirt": "gravel",
+    "ground": "gravel",
+}
+UNITS_M = {"": 1.0, "m": 1.0, "meter": 1.0, "meters": 1.0, "metre": 1.0, "metres": 1.0, "ft": 0.3048, "feet": 0.3048,
+           "foot": 0.3048, "'": 0.3048}
+MIN_AREA_M2 = 1.0
+TAG_CONFIDENCE = 0.8
+INFERRED_CONFIDENCE = 0.4
+
+
+def overpass_query(tile: Tile, crs: str) -> str:
+    """Highways and parking areas over the tile, as Overpass QL."""
+    to_ll = Transformer.from_crs(crs, 4326, always_xy=True).transform
+    corners = [to_ll(x, y) for x in (tile.west, tile.east) for y in (tile.south, tile.north)]
+    south, north = min(c[1] for c in corners), max(c[1] for c in corners)
+    west, east = min(c[0] for c in corners), max(c[0] for c in corners)
+    bbox = f"{south:.6f},{west:.6f},{north:.6f},{east:.6f}"
+    return (f'[out:json][timeout:90];(way["highway"]({bbox});way["amenity"="parking"]({bbox});'
+            f'relation["amenity"="parking"]({bbox}););(._;>;);out body;')
+
+
+def fetch(tile: Tile, crs: str) -> dict:
+    data = urllib.parse.urlencode({"data": overpass_query(tile, crs)}).encode()
+    request = urllib.request.Request(OVERPASS, data, {"User-Agent": "envgen (simulation environment generator)"})
+    with urllib.request.urlopen(request, timeout=180) as response:
+        osm = json.load(response)
+    # Overpass reports a timeout or overload as HTTP 200 with partial or no elements and a remark.
+    if "runtime error" in osm.get("remark", ""):
+        raise ValueError(f"Overpass: {osm['remark']}")
+    return osm
+
+
+def _metres(text: str) -> float | None:
+    """An OSM length such as '7', '7.5 m' or '12 ft' in metres; None when it is not a positive length in known units."""
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([a-z']*)\s*", text.lower())
+    if not match or match[2] not in UNITS_M:
+        return None
+    value = float(match[1]) * UNITS_M[match[2]]
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _width(tags: dict) -> tuple[float, str]:
+    """A way's width and where it came from: 'tag', 'lanes', 'service' or 'class'."""
+    width = _metres(str(tags.get("width", "")))
+    if width is not None:
+        return width, "tag"
+    try:
+        lanes = float(tags["lanes"])
+        if lanes > 0 and math.isfinite(lanes):
+            return lanes * LANE_M, "lanes"
+    except (KeyError, ValueError):
+        pass
+    if tags["highway"] == "service" and tags.get("service") in SERVICE_WIDTHS:
+        return SERVICE_WIDTHS[tags["service"]], "service"
+    return CLASSES[tags["highway"]][0], "class"
+
+
+def _simple(polygon: Polygon) -> list[Polygon]:
+    """Polygons without holes covering the same ground: an inventory surface is a single ring."""
+    if not polygon.interiors:
+        return [polygon]
+    x = polygon.interiors[0].centroid.x
+    _, south, _, north = polygon.bounds
+    pieces = split(polygon, LineString([(x, south - 1), (x, north + 1)]))
+    return [part for piece in pieces.geoms for part in _simple(piece)]
+
+
+def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
+    """The streetscape inventory (tile-centred east/north metres) for an Overpass JSON response, and counts."""
+    to_site = Transformer.from_crs(4326, crs, always_xy=True).transform
+    cx, cy = tile.centre
+    half = tile.size_m / 2
+    nodes = {e["id"]: to_site(e["lon"], e["lat"]) for e in osm["elements"] if e["type"] == "node"}
+    ways = [e for e in osm["elements"] if e["type"] == "way"]
+
+    def local(way):
+        return [(nodes[n][0] - cx, nodes[n][1] - cy) for n in way["nodes"] if n in nodes]
+
+    by_id = {way["id"]: way for way in ways}
+
+    def lines(relation, role):
+        return [LineString(points) for m in relation["members"]
+                if m["type"] == "way" and (m.get("role") or "outer") == role and m["ref"] in by_id
+                and len(points := local(by_id[m["ref"]])) >= 2]
+
+    def surface_lot(element):
+        # An underground lot is not open ground: the service roads over it stay.
+        tags = element.get("tags", {})
+        return (tags.get("amenity") == "parking" and tags.get("parking") != "underground"
+                and tags.get("location") != "underground")
+
+    areas = [
+        Polygon(points).buffer(0)
+        for way in ways
+        if surface_lot(way) and len(points := local(way)) >= 4
+        and way["nodes"][0] == way["nodes"][-1]
+    ]
+    # Multipolygon lots: outer rings, which may be split over several ways, less their inner rings.
+    for relation in (e for e in osm["elements"] if e["type"] == "relation"):
+        if not surface_lot(relation):
+            continue
+        outer = union_all(list(polygonize(lines(relation, "outer"))))
+        inner = union_all(list(polygonize(lines(relation, "inner"))))
+        areas.append(outer.difference(inner))
+    lots = union_all(areas)
+    roads = [
+        w
+        for w in ways
+        if w.get("tags", {}).get("highway") in CLASSES
+        and w["tags"].get("area") != "yes"
+        and w["tags"].get("tunnel") != "yes"
+        and w["tags"].get("service") != "parking_aisle"
+    ]
+    order = list(CLASSES)
+    # Major ways first; each later surface gives up what earlier ones cover, so a junction is one material.
+    roads.sort(key=lambda w: (order.index(w["tags"]["highway"]), w["id"]))
+    taken = Polygon()
+    tile_box = box(-half, -half, half, half)
+    features, widths = [], {"tag": 0, "lanes": 0, "service": 0, "class": 0}
+    parking_aisles = sum(w.get("tags", {}).get("service") == "parking_aisle" for w in ways)
+    clipped = 0
+    for way in roads:
+        tags = way["tags"]
+        points = local(way)
+        if len(points) < 2:
+            continue
+        width, basis = _width(tags)
+        finish = SURFACES.get(tags.get("surface"), CLASSES[tags["highway"]][1])
+        shape = LineString(points).buffer(width / 2, cap_style="flat", join_style="mitre", mitre_limit=2.0)
+        shape = shape.intersection(tile_box)
+        if tags["highway"] == "service" and not lots.is_empty and shape.intersects(lots):
+            shape = shape.difference(lots)
+            clipped += 1
+        shape, taken = shape.difference(taken), taken.union(shape)
+        parts = [shape] if shape.geom_type == "Polygon" else [g for g in getattr(shape, "geoms", []) if g.geom_type == "Polygon"]
+        pieces = [p for part in parts for p in _simple(part) if p.area >= MIN_AREA_M2]
+        if not pieces:
+            continue
+        widths[basis] += 1
+        source = f"width {width:g} m " + {
+            "tag": "from its OSM width tag",
+            "lanes": f"inferred from lanes={tags.get('lanes')} at {LANE_M:g} m a lane",
+            "service": f"inferred from the service={tags.get('service')} default",
+            "class": f"inferred from the highway={tags['highway']} class default",
+        }[basis]
+        for index, piece in enumerate(pieces):
+            ring = [[round(min(max(x, -half), half), 3), round(min(max(y, -half), half), 3)]
+                    for x, y in list(piece.simplify(0.05).exterior.coords)[:-1]]
+            features.append(
+                {
+                    "id": f"osm-way-{way['id']}-{index}",
+                    "type": "surface",
+                    "material": finish,
+                    "ring": ring,
+                    "confidence": TAG_CONFIDENCE if basis == "tag" else INFERRED_CONFIDENCE,
+                    "evidence": f"OpenStreetMap way {way['id']} centreline, highway={tags['highway']}; {source}",
+                }
+            )
+    stamp = osm.get("osm3s", {}).get("timestamp_osm_base", "unknown")
+    summary = {"widths": widths, "parking_aisles_dropped": parking_aisles, "service_roads_cut_by_lots": clipped}
+    return {
+        "schema_version": 1,
+        "coordinate_frame": "tile_centred_east_north_m",
+        "source": {
+            "name": "OpenStreetMap highways. Centrelines are mapped; widths are OSM width tags where present, otherwise "
+            "inferred from lanes, service type or class defaults, not measured. Parking aisles left out; service "
+            "roads cut out of parking areas.",
+            "license": "ODbL 1.0, attribution OpenStreetMap contributors",
+            "date": f"database {stamp}",
+        },
+        "features": features,
+    }, summary
