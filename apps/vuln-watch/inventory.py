@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect a read-only inventory. Optional config.inventory keys: docker_ssh,
-minecraft_ssh, ha_ssh and proxmox_ssh (SSH aliases are accepted), and truenas_url
-and truenas_key_command for the TrueNAS JSON-RPC API.
+minecraft_ssh and ha_ssh (SSH aliases are accepted), and truenas_url and
+truenas_key_command for the TrueNAS JSON-RPC API.
 The CLI retains the previous output when a source cannot be refreshed.
 """
 import argparse
