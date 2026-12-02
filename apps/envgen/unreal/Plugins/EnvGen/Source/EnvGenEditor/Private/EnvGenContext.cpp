@@ -227,6 +227,23 @@ bool BuildEnvGenContext(UWorld* World, const FString& ManifestPath, UMaterialInt
 	if (Batches.IsEmpty()) return true;
 	if (!Material) { Error = TEXT("context geometry needs the registered imagery material"); return false; }
 	State.Material = Material;
+	// Include neighbours across batch boundaries. Buildings retain hard roof and wall edges.
+	TMap<FVector, FVector> CanopyNormals;
+	for (const FBatch& Batch : Batches)
+	{
+		if (Batch.Kind != TEXT("canopy")) continue;
+		for (const FIntVector& T : Batch.Triangles)
+		{
+			const FVector& A = Batch.Vertices[T.X];
+			const FVector& B = Batch.Vertices[T.Y];
+			const FVector& C = Batch.Vertices[T.Z];
+			const FVector AreaNormal = FVector::CrossProduct(C - A, B - A);
+			for (const int32 V : {T.X, T.Y, T.Z})
+			{
+				CanopyNormals.FindOrAdd(Batch.Origin + Batch.Vertices[V], FVector::ZeroVector) += AreaNormal;
+			}
+		}
+	}
 	for (int32 Index = 0; Index < Batches.Num(); ++Index)
 	{
 		const FBatch& Batch = Batches[Index];
@@ -244,13 +261,15 @@ bool BuildEnvGenContext(UWorld* World, const FString& ManifestPath, UMaterialInt
 		{
 			const FIntVector T = Batch.Triangles[I];
 			const FVector3f P[] = {FVector3f(Batch.Vertices[T.X]), FVector3f(Batch.Vertices[T.Y]), FVector3f(Batch.Vertices[T.Z])};
-			const FVector3f Normal = -FVector3f::CrossProduct(P[1]-P[0], P[2]-P[0]).GetSafeNormal();
+			const FVector3f FaceNormal = -FVector3f::CrossProduct(P[1]-P[0], P[2]-P[0]).GetSafeNormal();
 			FVertexInstanceID Corners[3];
 			for (int32 J = 0; J < 3; ++J)
 			{
 				const FVertexID Vertex = Description.CreateVertex();
 				Positions[Vertex] = P[J];
 				Corners[J] = Description.CreateVertexInstance(Vertex);
+				const FVector3f Normal = Batch.Kind == TEXT("canopy")
+					? FVector3f(CanopyNormals.FindChecked(Batch.Origin + Batch.Vertices[T[J]]).GetSafeNormal()) : FaceNormal;
 				Normals[Corners[J]] = Normal;
 				// Vertical faces have no aerial view; slopes transition to the registered image as they face up.
 				// The mesh build stores vertex colour sRGB-encoded and the material reads those bytes as they are, so
@@ -268,6 +287,7 @@ bool BuildEnvGenContext(UWorld* World, const FString& ManifestPath, UMaterialInt
 		Mesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Context")));
 		Mesh->GetNaniteSettings().bEnabled = false;
 		Mesh->SetNumSourceModels(1);
+		Mesh->GetSourceModel(0).BuildSettings.bRecomputeNormals = false;
 		Mesh->GetSourceModel(0).BuildSettings.DistanceFieldResolutionScale = 0;
 		UStaticMesh::FBuildMeshDescriptionsParams Params;
 		Params.bFastBuild = false;

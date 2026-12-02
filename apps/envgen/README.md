@@ -559,6 +559,10 @@ a height, a roof albedo, and where each came from.
   measured height as a prior. Suitable rectangular residential roofs get a ridge; irregular footprints and
   courtyards keep their triangulated flat roof. Gabled priors extend equally above and below the lidar median.
   An accepted roof survey replaces those profiles. Facades remain priors unless a reviewed facade observation exists.
+  Residential IDs select a stable illustrative finish from three families the kit can draw: light vinyl siding,
+  darker wood siding and darker brick. Their relative weights (24:21:19) are the published US stock shares for
+  those options in NREL/DOE's [ResStock exterior finishes](https://resstock.readthedocs.io/en/v3.4.0-331b7ab/workflow_inputs/characteristics.html#geometry-wall-exterior-finish),
+  normalized over just those families. Neither the mixture nor the palette measures a particular street or facade.
   Openings must fit below the lowest wall top across their full width; short walls use smaller prior windows.
   Horizontal trim, parapets and coping require a supported level wall span.
 - **Priors, with no source:** facade colour, brick or siding, window bays, doors, trim, parapets and HVAC are
@@ -594,7 +598,8 @@ grass from paving without storing site annotations in this repository. Where no 
 `envgen roads` writes one from OpenStreetMap: widths come from `width` tags, else lanes, service type or class
 defaults, and every width not from a tag is labelled inferred. Parking aisles are left out and service roads are cut
 out of `amenity=parking` areas, so lots keep their imagery. Asphalt and concrete take a per-vertex tint from the
-photo, relative to the material's median, so patching and wear show while the finish albedo stays the average. Parked
+photo, relative to the material's visible median. Ground hidden in the cover stage's shadow mask keeps neutral tint,
+and anchored props keep their own finish. Parked
 vehicles are taken out of the photo over paving before the macro colour, the detail ratio and that tint read it
 (`imagery_clean.tif`): blobs well off the local pavement tone, car-sized and wider than paint, filled from the clean
 pavement around them.

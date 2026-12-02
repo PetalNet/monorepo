@@ -2099,15 +2099,19 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             spacing = tile.size_m / pixels
             north_up = _warp(clean, site.crs, tile.west + spacing / 2, tile.north - spacing / 2, spacing, pixels,
                              Resampling.average)
-            return surface.to_linear(np.stack([_fill_gaps(band, "imagery")[0] for band in north_up]))
+            photo = surface.to_linear(north_up)
+            if covering:
+                photo[:, open_ground(out, covering, pixels) == 0] = np.nan
+            return photo
 
         stages["streetscape"] = _cached(
             out,
             "streetscape",
             _stage_key(
-                "streetscape-5",
+                "streetscape-6",
                 grid,
                 sha256_file(clean),
+                cover_hashes,
                 sources["streetscape"]["sha256"],
                 sorted(streetscape_inventory.images),
                 streetscape.SETTINGS,
@@ -2165,7 +2169,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         "stencil_classes": STENCIL_CLASSES | ({"prop": 8, "marking": 9} if site.streetscape else {}),
         "sources": sources,
     }
-    artifacts = [elevation["file"], macro["file"], detail["file"], *classes["files"]]
+    artifacts = [elevation["file"], macro["file"], detail["file"], *classes["files"], *stages["vehicles"]["files"]]
     manifest["internal_only"] = internal_build
     if survey_lighting:
         manifest["lighting"]["survey_fit"] = survey_lighting
