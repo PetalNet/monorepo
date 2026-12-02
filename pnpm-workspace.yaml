@@ -171,7 +171,7 @@ catalogs:
     leaflet: ^1.9.4
     leaflet-image: ^0.4.0
     leaflet.heat: ^1.0.0
-    leaflet.markercluster: ^1.5.3
+    leaflet.markercluster: ^2.0.0
     lucide: ^1.68.0
     nanoid: ^6.0.0
     opentype.js: ^2.0.0
