@@ -471,6 +471,7 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 		expect(report.summary).toBe(
 			"individual credits $6.72 · Amp-billed 7d $3.28 (7,838,918 tokens) · legacy ChatGPT paused by Amp at its limit · linked subscriptions not counted here",
 		);
+
 		expect(report.limits).toHaveLength(1);
 
 		// Once it resumes, the legacy subscription reports its own remaining share.
