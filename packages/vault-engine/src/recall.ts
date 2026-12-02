@@ -425,7 +425,13 @@ const search = <A extends { readonly rank: number }>(
 					}),
 			);
 
-			found.push(...(yield* Schema.decodeEffect(Schema.Array(row))(rows).pipe(Effect.orDie)));
+			const decoded = yield* Schema.decodeEffect(Schema.Array(row))(rows).pipe(Effect.orDie);
+
+			// BM25's term frequencies are local to each index. The small curated memory corpus
+			// otherwise loses even strong matches when merged with the much larger episode corpus.
+			found.push(
+				...(name === "memory" ? decoded.map((hit) => ({ ...hit, rank: hit.rank * 4 })) : decoded),
+			);
 		}
 
 		return found.toSorted((a, b) => a.rank - b.rank).slice(0, k);
