@@ -2,8 +2,11 @@
 import copy
 import imaplib
 import json
+import os
 import tempfile
+import time
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -210,6 +213,34 @@ class FeedTests(unittest.TestCase):
             client.get('nvd', feeds.NVD + '?cveId=' + CID)
             client.get('nvd', feeds.NVD + '?cveId=CVE-2026-99998')
         self.assertAlmostEqual(6.1, sleep.call_args_list[1].args[0])
+
+    def test_cached_nvd_records_do_not_consume_the_query_budget(self):
+        old, new = 'CVE-2026-11111', 'CVE-2026-22222'
+        catalog = dict(vulnerabilities=[
+            dict(cveID=cid, product='Widget', vendorProject='Vendor', dateAdded=added)
+            for cid, added in ((old, '2026-01-01'), (new, '2026-02-01'))])
+        def record(cid):
+            return {'vulnerabilities': [{'cve': dict(cve(dict(cpeMatch=[leaf(versionEndExcluding='2.0')])), id=cid)}]}
+        # The newest candidate was fetched two hours ago, inside the NVD cache window.
+        cached = self.path / (feeds.hashlib.sha256((feeds.NVD + '?cveId=' + new).encode()).hexdigest() + '.json')
+        cached.write_text(json.dumps(record(new)))
+        two_hours_ago = time.time() - 7200
+        os.utime(cached, (two_hours_ago, two_hours_ago))
+        fetched = []
+        def fetch(request, timeout):
+            fetched.append(request.full_url)
+            response = MagicMock()
+            response.__enter__.return_value.read.return_value = json.dumps(record(old)).encode()
+            return response
+        kev_path = self.path / (feeds.hashlib.sha256(feeds.KEV.encode()).hexdigest() + '.json')
+        kev_path.write_text(json.dumps(catalog))
+        with patch.object(urllib.request.OpenerDirector, 'open', side_effect=fetch), \
+             patch.object(feeds.time, 'sleep'):
+            result = feeds.ingest({'assets': [asset(version='3.0')]}, {'max_nvd_queries': 1}, self.path)
+        self.assertEqual([feeds.NVD + '?cveId=' + old], fetched)
+        verdicts = {r['id']: r['affected'][0]['verdict'] for r in result['advisories']}
+        self.assertEqual({old: 'unaffected', new: 'unaffected'}, verdicts)
+        self.assertEqual(2, result['stats']['nvd'])
 
     def test_network_endpoint_allowlist_including_redirects(self):
         for url in ('http://api.osv.dev/v1/query', 'https://evil.test/',
@@ -527,10 +558,13 @@ class FeedTests(unittest.TestCase):
         self.assertEqual('unknown', result['advisories'][0]['affected'][0]['verdict'])
 
     def test_query_budget_reports_unknown(self):
-        result, calls = self.run_ingest([asset()], catalog=kev(), config={'max_nvd_queries': 0})
-        self.assertNotIn('nvd', [x[0] for x in calls])
+        kev_path = self.path / (feeds.hashlib.sha256(feeds.KEV.encode()).hexdigest() + '.json')
+        kev_path.write_text(json.dumps(kev()))
+        with patch.object(urllib.request.OpenerDirector, 'open') as fetch:
+            result = feeds.ingest({'assets': [asset()]}, {'max_nvd_queries': 0}, self.path)
+        fetch.assert_not_called()
         self.assertEqual('unknown', result['advisories'][0]['affected'][0]['verdict'])
-        self.assertTrue(any('budget exhausted' in x for x in result['gaps']))
+        self.assertIn('nvd: network query budget exhausted; no cached data', result['gaps'])
 
     def test_nix_package_is_a_mapping_gap_not_an_empty_coverage_success(self):
         a = asset()

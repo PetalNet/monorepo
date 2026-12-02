@@ -15,6 +15,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+RUN_RETENTION_DAYS = 7
+
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -263,6 +265,9 @@ def reconcile(db: sqlite3.Connection, inventory: dict, ingestion: dict,
                    "advisories": len(merged), "filtered": filtered, "unknown": unknown,
                    "opened": opened, "closed": closed, "open": total, "gaps": gaps}
         db.execute("INSERT OR REPLACE INTO runs VALUES (?, ?)", (at, json.dumps(summary)))
+        # Each summary carries the full gap list (~0.5 MB); hourly runs would grow without bound.
+        db.execute("DELETE FROM runs WHERE at < ?",
+                   ((datetime.fromisoformat(at) - timedelta(days=RUN_RETENTION_DAYS)).isoformat(),))
         prefix = "[REPLAY: test inventory] " if replay else ""
         digest = (f"{prefix}vuln-watch daily {at[:10]}: {len(assets)} assets; "
                   f"ingested {json.dumps(summary['ingested'], sort_keys=True)}; "
@@ -368,8 +373,10 @@ def main() -> None:
         if options.action == "report":
             print(json.dumps(report(db), indent=2))
             return
+        # run and deliver are timer jobs: one compact journal line each. The full gap list is in
+        # ingestion.json, report.json and the runs table.
         if options.action == "deliver":
-            print(json.dumps({"receipts": deliver(db, config["poster"])}, indent=2))
+            print(json.dumps({"receipts": deliver(db, config["poster"])}, separators=(",", ":")))
             return
         if options.action == "replay" and (not options.inventory or not options.advisories):
             parser.error("replay requires explicit inventory and advisory fixtures")
@@ -395,7 +402,8 @@ def main() -> None:
         summary = reconcile(db, inventory, ingestion, replay=options.action == "replay", emit_digest=not options.no_digest)
         receipts = deliver(db, config["poster"]) if options.post else []
         write_json(state / "report.json", report(db))
-        print(json.dumps({"summary": summary, "receipts": receipts}, indent=2))
+        print(json.dumps({"summary": {**summary, "gaps": len(summary["gaps"])}, "receipts": receipts},
+                         separators=(",", ":")))
 
 
 if __name__ == "__main__":
