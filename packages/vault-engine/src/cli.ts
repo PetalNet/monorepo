@@ -70,14 +70,18 @@ const commands = [
 		"recall-eval",
 		{ file: Argument.String("cases"), k: Flag.Int("k").pipe(Flag.withDefault(8)) },
 		Effect.fnUntraced(function* ({ file, k }) {
-			if (k < 1) return yield* Effect.fail("Expected a positive k");
+			if (k < 1) {
+				return yield* Effect.fail("Expected a positive k");
+			}
 
 			const fs = yield* FileSystem.FileSystem;
-			const cases = Schema.decodeUnknownOption(Schema.fromJsonString(RecallCases))(
+			const cases = Schema.decodeOption(Schema.fromJsonString(RecallCases))(
 				yield* fs.readFileString(file),
 			);
 
-			if (Option.isNone(cases)) return yield* Effect.fail("Invalid private recall cases file");
+			if (Option.isNone(cases)) {
+				return yield* Effect.fail("Invalid private recall cases file");
+			}
 
 			yield* print(yield* evaluateRecall(cases.value, k));
 		}),

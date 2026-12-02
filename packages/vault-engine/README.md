@@ -93,24 +93,24 @@ the transcript index (below), as does any other reader such as a per-prompt reca
 serves them over MCP (Streamable HTTP at `/mcp`, bound to `127.0.0.1:7411` by default). The CLI
 runs the same operations, decoding its flags with each operation's input schema.
 
-| Command                                                                     | Behavior                                                                                 |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `recall <query> [--k N] [--passages] [--json]`                              | Claims matching the query, each with its sources and freshness.                          |
-| `recall-eval <cases.json> [--k N]`                                          | Score a private set of known answers against the local indexes, without logging queries. |
-| `remember --topic T [--source REF] [--direct W --quote Q] <text>`           | Store one sourced claim; an unsaved reference is captured first.                         |
-| `research-check <question>`                                                 | What the vault holds on a question, and which sources to re-check.                       |
-| `research-run [file]`                                                       | Write a research run tree from JSON (a file or stdin); prints the run note.              |
-| `source add\|replace\|retract`                                              | Capture a source through vault-cite; replace or retract one, flagging its claims.        |
-| `claim retract <id> --reason R`                                             | Retract a claim. Its ID stays.                                                           |
-| `reconcile`                                                                 | Flag claims whose sources were retired.                                                  |
-| `reindex [--transcripts]`                                                   | Rebuild the claim index, or the transcript index from the transcript store.              |
-| `history <tier>`, `at <tier> <time>`, `status`                              | The commit log, time travel and counts.                                                  |
-| `index [--transcripts]`, `index-built [--transcripts]`                      | An index on stdout, for a read replica; when it was built.                               |
-| `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations.       |
-| `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.             |
-| `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code transcripts into a scanned manifest, on the host that holds them.       |
-| `transcripts ingest <manifest.jsonl> [--tier personal\|agent]`              | Write a transcript manifest into a private tier; a rerun adds nothing.                   |
-| `serve [--host H] [--port P]`                                               | Serve the agent operations over MCP.                                                     |
+| Command                                                                     | Behavior                                                                           |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `recall <query> [--k N] [--passages] [--json]`                              | Claims matching the query, each with its sources and freshness.                    |
+| `recall-eval <cases.json> [--k N]`                                          | Score private known-answer cases without logging queries.                          |
+| `remember --topic T [--source REF] [--direct W --quote Q] <text>`           | Store one sourced claim; an unsaved reference is captured first.                   |
+| `research-check <question>`                                                 | What the vault holds on a question, and which sources to re-check.                 |
+| `research-run [file]`                                                       | Write a research run tree from JSON (a file or stdin); prints the run note.        |
+| `source add\|replace\|retract`                                              | Capture a source through vault-cite; replace or retract one, flagging its claims.  |
+| `claim retract <id> --reason R`                                             | Retract a claim. Its ID stays.                                                     |
+| `reconcile`                                                                 | Flag claims whose sources were retired.                                            |
+| `reindex [--transcripts]`                                                   | Rebuild the claim index, or the transcript index from the transcript store.        |
+| `history <tier>`, `at <tier> <time>`, `status`                              | The commit log, time travel and counts.                                            |
+| `index [--transcripts]`, `index-built [--transcripts]`                      | An index on stdout, for a read replica; when it was built.                         |
+| `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations. |
+| `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.       |
+| `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code transcripts into a scanned manifest, on the host that holds them. |
+| `transcripts ingest <manifest.jsonl> [--tier personal\|agent]`              | Write a transcript manifest into a private tier; a rerun adds nothing.             |
+| `serve [--host H] [--port P]`                                               | Serve the agent operations over MCP.                                               |
 
 Run `pnpm --filter @petalnet/vault-engine vault <command>`, or `node src/cli.ts`. Environment:
 
@@ -183,6 +183,7 @@ a source ID for a whole note, or `source#^passage` for an exact passage. Rank is
 the requested list, just as recall returns it. The report contains only aggregate recall@1,
 recall@k and mean reciprocal rank truncated at k (a miss counts as zero). Run the baseline and
 candidate against the same index snapshots and cases; keep a separate file for held-out questions.
+Passage `score` includes the memory index weight; it is not raw BM25 or a probability.
 
 ## Transcripts
 

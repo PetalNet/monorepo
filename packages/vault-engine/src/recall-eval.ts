@@ -34,7 +34,9 @@ export const evaluateRecall = Effect.fnUntraced(function* (
 			hits++;
 			reciprocal += 1 / (index + 1);
 
-			if (index === 0) first++;
+			if (index === 0) {
+				first++;
+			}
 		}
 	}
 
