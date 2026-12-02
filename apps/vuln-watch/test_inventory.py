@@ -40,6 +40,13 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('stale: latest collection failed', result['assets'][0]['evidence'])
         self.assertTrue(any(g['host'] == '10.10.10.14' for g in result['gaps']))
 
+    def test_truenas_key_is_never_sent_without_tls(self):
+        # TrueNAS revokes an API key that arrives over plain HTTP.
+        with patch.object(inventory, 'connect', side_effect=AssertionError('connected')):
+            for url in ('http://10.10.10.12/api/current', 'ws://10.10.10.12/api/current'):
+                with self.assertRaises(ValueError):
+                    inventory.jsonrpc(url, 'key', 'system.info')
+
 
 if __name__ == '__main__':
     unittest.main()

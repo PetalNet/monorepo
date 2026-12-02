@@ -316,7 +316,7 @@ rec {
   vuln-watch = pkgs.runCommand "vuln-watch" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
     mkdir -p "$out/lib"
     cp ${watcher}/{watcher,inventory,droplet,feeds,shawn_poster,ssh_poster}.py "$out/lib/"
-    makeWrapper ${pkgs.python3}/bin/python3 "$out/bin/vuln-watch" \
+    makeWrapper ${pkgs.python3.withPackages (ps: [ ps.websockets ])}/bin/python3 "$out/bin/vuln-watch" \
       --add-flags "$out/lib/watcher.py" --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.nix ]}
     makeWrapper ${pkgs.python3}/bin/python3 "$out/bin/vuln-watch-shawn" \
       --add-flags "$out/lib/ssh_poster.py" --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh ]}
