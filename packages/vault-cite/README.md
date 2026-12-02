@@ -2,8 +2,8 @@
 
 `@petalnet/vault-cite` provides the vault's EVIDENCE layer: saved bytes, SHA-256
 identity, acquisition metadata, extracted text, SQLite FTS5, and generated Obsidian
-source notes. It makes no model calls. Loro ingestion is later work; the episodes slice
-below covers transcript EPISODES.
+source notes. It makes no model calls. `@petalnet/vault-engine` stores the claims that cite these
+sources; the episodes slice below covers transcript EPISODES.
 
 ## Commands
 
@@ -139,8 +139,7 @@ just not a complete one, and its note says so alongside its `missing_assets`.
 SQLite `index-v2.sqlite` holds capture and derivation queues, an explicit
 `citations` status view, immutable source/receipt metadata and the FTS projection.
 Only captured originals enter source FTS. Metadata is searchable before page
-extraction completes. The schema-versioned sidecars support later Loro ingestion;
-SQLite is not the CRDT authority. Pre-review v1 `index.sqlite` and `sha256/` data
+extraction completes. Pre-review v1 `index.sqlite` and `sha256/` data
 are retained untouched and are not imported or relabelled as originals. Recapture
 those references with v2 to establish trustworthy original/derived provenance.
 

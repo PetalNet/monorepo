@@ -17,8 +17,7 @@
 	"dependencies": {
 		"@effect/platform-node": "catalog:",
 		"@petalnet/effect-api": "workspace:*",
-		"effect": "catalog:",
-		"loro-crdt": "catalog:"
+		"effect": "catalog:"
 	},
 	"devDependencies": {
 		"@effect/vitest": "catalog:",

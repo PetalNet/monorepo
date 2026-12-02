@@ -666,18 +666,6 @@ const makeVault = Effect.fnUntraced(function* (config: VaultConfig) {
 	const loadAll = Effect.gen(function* () {
 		const head = yield* repo.head;
 
-		// A vault still on Loro reads as empty here, and its first write would rebuild the index
-		// empty: refuse it until `vault import-loro` has run. Goes with import-loro.
-		if (
-			head === "new" &&
-			tiers.some((tier) => existsSync(path.join(config.root, "docs", `${tier}.loro`)))
-		) {
-			return yield* new TierUnreadable({
-				tier: "repo",
-				reason: `${config.root} still holds Loro tier files; import them with \`vault import-loro\` first`,
-			});
-		}
-
 		if (cache?.head !== head) {
 			cache = { head, states: yield* statesAt(head) };
 		}

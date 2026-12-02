@@ -105,7 +105,6 @@ runs the same operations, decoding its flags with each operation's input schema.
 | `reindex [--transcripts]`                                                   | Rebuild the claim index, or the transcript index from the transcript store.        |
 | `history <tier>`, `at <tier> <time>`, `status`                              | The commit log, time travel and counts.                                            |
 | `index [--transcripts]`, `index-built [--transcripts]`                      | An index on stdout, for a read replica; when it was built.                         |
-| `import-loro <docs-dir>`, `verify-import <docs-dir> <old-root> <queries>`   | Move a Loro vault into an empty one, then check records, history and recall.       |
 | `migrate <manifest.jsonl> [--deny file] [--deny-passing N] [--report file]` | Copy documents and vault-cite sources in; report exclusions and unsaved citations. |
 | `collect <spec.json> <out-dir> [--guarded]`                                 | Build a migration manifest; `--guarded` requires local known-value scanning.       |
 | `transcripts collect <out.jsonl> <dir>... --deny file`                      | Read Claude Code transcripts into a scanned manifest, on the host that holds them. |
@@ -277,14 +276,3 @@ package does not schedule collection or configure remote transport.
 `recall` and `research_check` append what they returned to `<root>/log/recall.jsonl`. With the op
 log, which records the claims an agent went on to cite, this is the label source for a later
 reranker.
-
-## Moving off Loro
-
-Until 2026-11, each tier was a Loro CRDT document (`<root>/docs/<tier>.loro`). `vault import-loro
-<docs-dir>` reads those files, never changing them, into an empty vault: every Loro change becomes
-one commit with its author, time and message, and transcript sources go to the transcript store.
-`vault verify-import <docs-dir> <old-root> <queries>` then compares the vault with the Loro files
-record by record, checks counts and that every change is accounted for, and runs each query line
-against the old index and the new ones, which must match the same claims and passages. The engine
-refuses a root that still holds `.loro` files and no notes. Both commands, and `loro-crdt`, go once
-the old files are retired.
