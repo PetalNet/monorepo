@@ -89,7 +89,8 @@ def test_bright_car_misclassified_as_paving_is_replaced_with_lawn_material_and_t
     for name, weight in (("grass", 255 - paved), ("paved", paved)):
         Image.fromarray(frame.to_unreal_layout(weight)).save(tmp_path / f"{name}.png")
         layers.append({"name": name, "file": f"{name}.png"})
-    result = build.build_vehicles(tile, h.CRS, path, tmp_path, layers, None, None, None)
+    (tmp_path / "surface_fallback.png").touch()  # stale output from a previous surveyed build
+    result = build.build_vehicles(tile, h.CRS, path, tmp_path, {"layers": layers, "fallback_weights": None}, None, None, None)
     with rasterio.open(tmp_path / result["file"]) as cleaned:
         assert np.allclose(cleaned.read()[:, 33, 73], [55, 120, 40], atol=1)
     assert np.asarray(Image.open(tmp_path / result["mask_north_up"]))[36, 73] == 255

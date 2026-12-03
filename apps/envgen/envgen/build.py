@@ -874,9 +874,10 @@ def read_weights(out: Path, layers: list[dict]) -> np.ndarray:
     return np.stack(weights).astype(np.float32) / 255
 
 
-def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, layers: list[dict], bands: list[int] | None,
+def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, classes: dict, bands: list[int] | None,
                    covering: dict | None, roofs: np.ndarray | None) -> dict:
     """Separate vehicle-like objects from ground; use the underlying class for fill, never as a spawn point."""
+    layers = classes["layers"]
     pixels = DETAIL_PIXELS
     spacing = tile.size_m / pixels
     north_up = _warp(imagery, crs, tile.west + spacing / 2, tile.north - spacing / 2, spacing, pixels,
@@ -923,7 +924,7 @@ def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, layers: list[
     Image.fromarray(mask.astype(np.uint8) * 255).save(out / "vehicle_mask.png")
     replacements = {}
     repair = _sample_cells(mask & (labels != support), tile.vertices)
-    if repair.any() and not (out / "surface_fallback.png").exists():
+    if repair.any() and not classes["fallback_weights"]:
         # Survey sites supply their own registered masks. Else correct the material as well as its tint.
         underlying = _sample_cells(support, tile.vertices)
         weights = np.rint(255 * read_weights(out, layers)).astype(np.uint8)
@@ -1797,7 +1798,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         out,
         "vehicles",
         _stage_key(
-            "vehicles-5",
+            "vehicles-6",
             grid,
             site.crs,
             sources["imagery"]["sha256"],
@@ -1812,7 +1813,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             [vehicles.BACKGROUND_M, vehicles.MIN_STOPS, vehicles.OPEN_M, vehicles.MIN_AREA_M2, vehicles.MAX_AREA_M2,
              vehicles.GROW_M, vehicles.MIN_PAVED_SHARE],
         ),
-        lambda: build_vehicles(tile, site.crs, imagery, out, classes["layers"], imagery_bands(site.imagery)[0],
+        lambda: build_vehicles(tile, site.crs, imagery, out, classes, imagery_bands(site.imagery)[0],
                                covering, roofs),
     )
     clean = out / stages["vehicles"]["file"]
