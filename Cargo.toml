@@ -2,10 +2,16 @@
 # project, see apps/courier/README.md § Renaming.
 [workspace]
 resolver = "3"
-members = ["apps/manager", "apps/courier/crates/*", "apps/point/core", "apps/point/server"]
+members = [
+	"apps/manager",
+	"apps/courier/crates/*",
+	# Patched dependency (see [patch.crates-io]); CI's Turbo graph needs path crates as members.
+	"apps/courier/vendor/ruma-client-api",
+	"apps/point/core",
+	"apps/point/server",
+]
 # The Flutter bridge keeps its own lockfile and per-ABI output layout.
-# Vendored crates are patched dependencies, not workspace members.
-exclude = ["apps/point/app/rust", "apps/courier/vendor/ruma-client-api"]
+exclude = ["apps/point/app/rust"]
 
 [workspace.metadata]
 name = "petalnet-rust"

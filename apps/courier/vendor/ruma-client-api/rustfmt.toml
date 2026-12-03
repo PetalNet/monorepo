@@ -1,0 +1,5 @@
+# Stable subset of ruma's .rustfmt.toml, so workspace `cargo fmt` keeps the vendored code upstream-shaped.
+newline_style = "Unix"
+style_edition = "2024"
+use_field_init_shorthand = true
+use_small_heuristics = "Max"
