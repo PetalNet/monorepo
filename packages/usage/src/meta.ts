@@ -19,6 +19,7 @@ export function parseMetaUsage(text: string, now: number): ServiceReport {
 			text.trim(),
 		);
 	const [, plan, month, day, percent] = match ?? [];
+
 	if (!plan || !month || !day || !percent) {
 		return unread("unexpected Muse usage dialog");
 	}
@@ -33,9 +34,11 @@ export function parseMetaUsage(text: string, now: number): ServiceReport {
 	const md = `${String(m + 1).padStart(2, "0")}-${day.padStart(2, "0")}`;
 	const year = Number(today.slice(0, 4)) + Number(md < today.slice(5));
 	const utc = Date.UTC(year, m, Number(day));
+
 	if (m === -1 || new Date(utc).getUTCMonth() !== m || !Number.isFinite(Number(percent))) {
 		return unread("invalid Muse usage figures");
 	}
+
 	// At 00:00 UTC it is still the previous evening in Chicago. The DST transition
 	// is after local midnight, so the hours left in that evening give midnight's offset.
 	const hour = new Intl.DateTimeFormat("en-US", {
@@ -44,6 +47,7 @@ export function parseMetaUsage(text: string, now: number): ServiceReport {
 		hourCycle: "h23",
 	}).format(utc);
 	const resetAtMs = utc + (24 - Number(hour)) * 3_600_000;
+
 	return {
 		service: "meta",
 		status: "ok",
@@ -70,40 +74,50 @@ async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
 			["AGENT_BROWSER_NAMESPACE=meta", "agent-browser", "--session", "meta", "--restore", ...args],
 			20_000,
 		);
+
 	try {
 		if ((await browser("open", "https://muse.ai/settings/usage")).code !== 0) {
 			return unread("cannot open Muse usage");
 		}
+
 		if ((await browser("wait", "--text", "% used", "--timeout", "2000")).code !== 0) {
 			// Muse serves both chat and the sign-in prompt at its root URL.
 			const login = await browser(
 				"eval",
 				`document.body.innerText.includes('Log in or create an account')`,
 			);
+
 			if (login.code === 0 && login.stdout.trim() === "true") {
 				return unread("Muse requires sign-in", "signed-out");
 			}
+
 			// A restored deep link can show chat until the Settings menu item is selected.
 			const settings = (role: string) =>
 				browser("find", "role", role, "click", "--name", "Settings", "--exact");
+
 			if ((await settings("button")).code !== 0 || (await settings("menuitem")).code !== 0) {
 				return unread("cannot open Muse settings dialog");
 			}
+
 			if ((await browser("wait", "--text", "% used", "--timeout", "10000")).code !== 0) {
 				return unread("Muse usage text not found");
 			}
 		}
+
 		const result = await browser(
 			"--json",
 			"eval",
 			`document.querySelector('[role="dialog"],dialog[open]')?.innerText`,
 		);
+
 		if (result.code !== 0) {
 			return unread("cannot read Muse usage dialog");
 		}
+
 		const response: unknown = JSON.parse(result.stdout);
 		const data = isRecord(response) ? response["data"] : undefined;
 		const text = isRecord(data) ? data["result"] : undefined;
+
 		return typeof text === "string"
 			? parseMetaUsage(text, deps.now())
 			: unread("Muse usage dialog not found");
@@ -114,12 +128,15 @@ async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
 
 export async function readMeta(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
 	let db: DatabaseSync | undefined;
+
 	try {
 		mkdirSync(config.metaCacheDir, { recursive: true, mode: 0o700 });
 		db = new DatabaseSync(path.join(config.metaCacheDir, "meta.sqlite"));
+
 		db.exec(
 			"PRAGMA busy_timeout=2000; CREATE TABLE IF NOT EXISTS reading (id INTEGER PRIMARY KEY, started INTEGER NOT NULL, report TEXT NOT NULL)",
 		);
+
 		const now = deps.now();
 		// Reserve the read before opening the session, even across processes or an interrupted scrape.
 		const reserved = db
@@ -130,21 +147,26 @@ export async function readMeta(config: SourceConfig, deps: SourceDeps): Promise<
 				JSON.stringify(unread("Muse read in progress or interrupted")),
 				now - META_CACHE_MS,
 			);
+
 		if (!reserved.changes) {
 			return JSON.parse(
 				String(db.prepare("SELECT report FROM reading WHERE id=1").get()?.["report"]),
 			) as ServiceReport;
 		}
+
 		let report: ServiceReport;
+
 		try {
 			report = await readDialog(deps);
 		} catch {
 			report = unread("cannot read Muse usage");
 		}
+
 		db.prepare("UPDATE reading SET report=? WHERE id=1 AND started=?").run(
 			JSON.stringify(report),
 			now,
 		);
+
 		return report;
 	} catch {
 		return unread("Muse usage cache unavailable");

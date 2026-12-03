@@ -51,6 +51,7 @@ it.each(["Settings\nStorage: 3% used", dialog.replace("Dec 7", "Feb 30")])(
 
 it("keeps successful and failed readings across collector ticks for 30 minutes", async () => {
 	const dir = mkdtempSync(path.join(tmpdir(), "usage-meta-"));
+
 	try {
 		const config = sourceConfigFromEnv({ XDG_CACHE_HOME: dir });
 		let at = now;
@@ -62,6 +63,7 @@ it("keeps successful and failed readings across collector ticks for 30 minutes",
 				if (args.includes("open")) {
 					opens++;
 				}
+
 				return Promise.resolve({
 					code: opens === 1 ? 0 : 1,
 					stdout: JSON.stringify({ data: { result: dialog } }),
@@ -70,13 +72,16 @@ it("keeps successful and failed readings across collector ticks for 30 minutes",
 			},
 		};
 		const first = await readMeta(config, deps);
+
 		expect(first.status).toBe("ok");
 		at += 29 * 60_000;
 		const cached = await readMeta(config, deps);
+
 		expect(cached).toEqual(first);
 		expect(withHealth(cached, at).health).toBe("ok");
 		at += 60_000;
 		const failed = await readMeta(config, deps);
+
 		expect(failed).toMatchObject({ status: "error", limits: [] });
 		at += 5 * 60_000;
 		expect(await readMeta(config, deps)).toEqual(failed);
