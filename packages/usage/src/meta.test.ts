@@ -16,7 +16,7 @@ const dialog = "Usage\nFree plan\nWeekly limit resets on Dec 7\n3% used";
 const now = Date.parse("2026-12-03T18:00:00Z");
 
 it("reads the Muse plan and weekly limit from the settings dialog", () => {
-	expect(parseMetaUsage(`Settings\nGeneral\n${dialog}\nAbout`, now)).toMatchObject({
+	expect(parseMetaUsage(`Settings\nGeneral\n${dialog}  \nAbout`, now)).toMatchObject({
 		status: "ok",
 		plan: "free",
 		limits: [
@@ -34,6 +34,8 @@ it.each([
 	["2026-12-30T22:00:00Z", "Jan 4", "2027-01-04T06:00:00Z"],
 	// UTC is already Jan 1, but Dec 31 is still today in Chicago.
 	["2027-01-01T01:00:00Z", "Dec 31", "2026-12-31T06:00:00Z"],
+	["2027-01-01T16:00:00Z", "Dec 31", "2026-12-31T06:00:00Z"],
+	["2028-03-01T18:00:00Z", "Feb 29", "2028-02-29T06:00:00Z"],
 	// Midnight on fall-back Sunday is still in daylight time.
 	["2026-10-30T18:00:00Z", "Nov 1", "2026-11-01T05:00:00Z"],
 ])("resolves %s's reset on %s to Chicago midnight", (at, date, expected) => {
@@ -42,12 +44,13 @@ it.each([
 	);
 });
 
-it.each(["Settings\nStorage: 3% used", dialog.replace("Dec 7", "Feb 30")])(
-	"rejects unexpected Muse text without publishing it",
-	(text) => {
-		expect(parseMetaUsage(text, now)).toMatchObject({ status: "error", limits: [] });
-	},
-);
+it.each([
+	"Settings\nStorage: 3% used",
+	dialog.replace("Dec 7", "Feb 30"),
+	dialog.replace("Dec 7", "Dec 25"),
+])("rejects unexpected Muse text without publishing it", (text) => {
+	expect(parseMetaUsage(text, now)).toMatchObject({ status: "error", limits: [] });
+});
 
 it("keeps successful and failed readings across collector ticks for 30 minutes", async () => {
 	const dir = mkdtempSync(path.join(tmpdir(), "usage-meta-"));
@@ -95,3 +98,59 @@ it("keeps successful and failed readings across collector ticks for 30 minutes",
 		rmSync(dir, { recursive: true });
 	}
 });
+
+it.each([false, true])(
+	"reads from the Settings menu or reports a login prompt (signed out: %s)",
+	async (signedOut) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "usage-meta-"));
+		let menuOpen = false;
+		let dialogOpen = false;
+		let closed = false;
+		let clicks = 0;
+
+		try {
+			const report = await readMeta(sourceConfigFromEnv({ XDG_CACHE_HOME: dir }), {
+				...defaultSourceDeps(),
+				now: () => now,
+				exec: (_cmd, args) => {
+					let code = 0;
+					let value: unknown;
+
+					if (args.includes("close")) {
+						closed = true;
+
+						return Promise.reject(new Error("cleanup failed"));
+					} else if (args.includes("find")) {
+						clicks++;
+
+						if (args.includes("button")) {
+							menuOpen = !menuOpen;
+						}
+
+						if (args.includes("menuitem")) {
+							dialogOpen = menuOpen;
+						}
+					} else if (args.includes("wait")) {
+						code = Number(
+							!(args.some((arg) => arg.includes("aria-expanded")) ? menuOpen : dialogOpen),
+						);
+					} else if (args.includes("eval") && args.includes("--json")) {
+						value = dialogOpen ? dialog : signedOut;
+					}
+
+					return Promise.resolve({
+						code,
+						stdout: JSON.stringify({ data: { result: value } }),
+						stderr: "",
+					});
+				},
+			});
+
+			expect(report.status).toBe(signedOut ? "signed-out" : "ok");
+			expect(clicks).toBe(signedOut ? 0 : 2);
+			expect(closed).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true });
+		}
+	},
+);

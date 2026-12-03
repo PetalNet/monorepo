@@ -15,7 +15,7 @@ function unread(summary: string, status: "error" | "signed-out" = "error"): Serv
 
 export function parseMetaUsage(text: string, now: number): ServiceReport {
 	const match =
-		/^Usage\s*\n([\w -]+) plan\s*\nWeekly limit resets on ([A-Z][a-z]{2}) (\d{1,2})\s*\n(\d+(?:\.\d+)?)% used$/mu.exec(
+		/^Usage\s*\n([\w -]+) plan\s*\nWeekly limit resets on ([A-Z][a-z]{2}) (\d{1,2})\s*\n(\d+(?:\.\d+)?)% used[\t ]*$/mu.exec(
 			text.trim(),
 		);
 	const [, plan, month, day, percent] = match ?? [];
@@ -24,20 +24,8 @@ export function parseMetaUsage(text: string, now: number): ServiceReport {
 		return unread("unexpected Muse usage dialog");
 	}
 
-	const today = new Intl.DateTimeFormat("sv-SE", {
-		timeZone,
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-	}).format(now);
+	const year = new Date(now).getUTCFullYear();
 	const m = months.indexOf(month);
-	const md = `${String(m + 1).padStart(2, "0")}-${day.padStart(2, "0")}`;
-	const year = Number(today.slice(0, 4)) + Number(md < today.slice(5));
-	const utc = Date.UTC(year, m, Number(day));
-
-	if (m === -1 || new Date(utc).getUTCMonth() !== m || !Number.isFinite(Number(percent))) {
-		return unread("invalid Muse usage figures");
-	}
 
 	// At 00:00 UTC it is still the previous evening in Chicago. The DST transition
 	// is after local midnight, so the hours left in that evening give midnight's offset.
@@ -45,8 +33,18 @@ export function parseMetaUsage(text: string, now: number): ServiceReport {
 		timeZone,
 		hour: "numeric",
 		hourCycle: "h23",
-	}).format(utc);
-	const resetAtMs = utc + (24 - Number(hour)) * 3_600_000;
+	});
+	const dayMs = 86_400_000;
+	// Only one adjacent year can fall in a weekly window. Allow a recently elapsed reset.
+	const resetAtMs = [year - 1, year, year + 1]
+		.map((y) => Date.UTC(y, m, Number(day)))
+		.filter((utc) => new Date(utc).getUTCMonth() === m)
+		.map((utc) => utc + (24 - Number(hour.format(utc))) * 3_600_000)
+		.find((ms) => ms >= now - 2 * dayMs && ms <= now + 10 * dayMs);
+
+	if (resetAtMs === undefined || !Number.isFinite(Number(percent))) {
+		return unread("invalid Muse usage figures");
+	}
 
 	return {
 		service: "meta",
@@ -68,26 +66,47 @@ export function parseMetaUsage(text: string, now: number): ServiceReport {
 }
 
 async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
-	const browser = (...args: string[]) =>
-		deps.exec(
-			"env",
-			["AGENT_BROWSER_NAMESPACE=meta", "agent-browser", "--session", "meta", "--restore", ...args],
-			20_000,
-		);
+	const session = ["AGENT_BROWSER_NAMESPACE=meta", "agent-browser", "--session", "meta"];
+	const deadline = deps.now() + 40_000; // Leave another five seconds for cleanup.
+	const browser = (...args: string[]) => {
+		const remaining = deadline - deps.now();
 
-	try {
-		if ((await browser("open", "https://muse.ai/settings/usage")).code !== 0) {
-			return unread("cannot open Muse usage");
+		if (remaining <= 0) {
+			throw new Error("Muse read deadline");
 		}
 
-		if ((await browser("wait", "--text", "% used", "--timeout", "2000")).code !== 0) {
+		return deps.exec("env", [...session, ...args], Math.min(remaining, 20_000));
+	};
+
+	const evaluate = async (expression: string): Promise<unknown> => {
+		const result = await browser("--json", "eval", expression);
+
+		if (result.code !== 0) {
+			return undefined;
+		}
+
+		const response: unknown = JSON.parse(result.stdout);
+		const data = isRecord(response) ? response["data"] : undefined;
+
+		return isRecord(data) ? data["result"] : undefined;
+	};
+
+	const dialog = `Array.from(document.querySelectorAll('[role="dialog"], dialog[open]')).find(el => el.innerText?.includes('% used'))`;
+	const waitForDialog = (ms: string) =>
+		browser("wait", "--fn", `Boolean(${dialog})`, "--timeout", ms);
+
+	if ((await browser("--restore", "open", "https://muse.ai/settings/usage")).code !== 0) {
+		return unread("cannot open Muse usage");
+	}
+
+	try {
+		if ((await waitForDialog("5000")).code !== 0) {
 			// Muse serves both chat and the sign-in prompt at its root URL.
-			const login = await browser(
-				"eval",
-				`document.body.innerText.includes('Log in or create an account')`,
+			const login = await evaluate(
+				`Boolean(document.body?.innerText.includes('Log in or create an account'))`,
 			);
 
-			if (login.code === 0 && login.stdout.trim() === "true") {
+			if (login === true) {
 				return unread("Muse requires sign-in", "signed-out");
 			}
 
@@ -102,7 +121,7 @@ async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
 			const menu = await browser(
 				"wait",
 				"--fn",
-				`!!document.querySelector('button[aria-expanded="true"], [role="button"][aria-expanded="true"]') && Array.from(document.querySelectorAll('[role="menuitem"]')).some(el => el.innerText.trim() === 'Settings')`,
+				`!!document.querySelector('button[aria-expanded="true"], [role="button"][aria-expanded="true"]') && Array.from(document.querySelectorAll('[role="menuitem"]')).some(el => (el.textContent ?? '').trim() === 'Settings')`,
 				"--timeout",
 				"8000",
 			);
@@ -111,30 +130,22 @@ async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
 				return unread("cannot open Muse settings dialog");
 			}
 
-			if ((await browser("wait", "--text", "% used", "--timeout", "10000")).code !== 0) {
+			if ((await waitForDialog("10000")).code !== 0) {
 				return unread("Muse usage text not found");
 			}
 		}
 
-		const result = await browser(
-			"--json",
-			"eval",
-			`document.querySelector('[role="dialog"],dialog[open]')?.innerText`,
-		);
-
-		if (result.code !== 0) {
-			return unread("cannot read Muse usage dialog");
-		}
-
-		const response: unknown = JSON.parse(result.stdout);
-		const data = isRecord(response) ? response["data"] : undefined;
-		const text = isRecord(data) ? data["result"] : undefined;
+		const text = await evaluate(`${dialog}?.innerText`);
 
 		return typeof text === "string"
 			? parseMetaUsage(text, deps.now())
 			: unread("Muse usage dialog not found");
 	} finally {
-		await browser("close");
+		try {
+			await deps.exec("env", [...session, "close"], 5_000);
+		} catch {
+			// Cleanup cannot invalidate an observation already read.
+		}
 	}
 }
 
@@ -176,18 +187,29 @@ export async function readMeta(config: SourceConfig, deps: SourceDeps): Promise<
 
 		if (report.status !== "ok") {
 			// Preserve the observation separately: consumers must not publish it as a current limit.
-			const previous = JSON.parse(String(reserved["report"])) as ServiceReport;
+			try {
+				const previous = JSON.parse(String(reserved["report"])) as ServiceReport;
+				const lastGood =
+					previous.status === "ok"
+						? { plan: previous.plan, observedAtMs: previous.observedAtMs, limits: previous.limits }
+						: previous.lastGood;
 
-			report.lastGood =
-				previous.status === "ok"
-					? { plan: previous.plan, observedAtMs: previous.observedAtMs, limits: previous.limits }
-					: previous.lastGood;
+				if (lastGood) {
+					report.lastGood = lastGood;
+				}
+			} catch {
+				// A corrupt prior observation is not a reason to discard this reading.
+			}
 		}
 
-		db.prepare("UPDATE reading SET report=? WHERE id=1 AND started=?").run(
-			JSON.stringify(report),
-			now,
-		);
+		try {
+			db.prepare("UPDATE reading SET report=? WHERE id=1 AND started=?").run(
+				JSON.stringify(report),
+				now,
+			);
+		} catch {
+			// The reservation already throttles future visits even if writeback fails.
+		}
 
 		return report;
 	} catch {
