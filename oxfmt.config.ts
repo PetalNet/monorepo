@@ -17,6 +17,8 @@ export default {
 		"apps/clarity/static/numbat/pkg/**",
 		// Preserve upstream decoder bytes and license notices.
 		"apps/relics/static/creatures/draco/**",
+		// Vendored upstream crates (patched ruma-client-api) stay byte-faithful.
+		"apps/courier/vendor/**",
 	],
 	overrides: [
 		{
