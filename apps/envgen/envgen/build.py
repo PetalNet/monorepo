@@ -874,12 +874,9 @@ def read_weights(out: Path, layers: list[dict]) -> np.ndarray:
     return np.stack(weights).astype(np.float32) / 255
 
 
-def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, layers: list[dict], bands: list[int] | None) -> dict:
-    """The tile's photo with parked vehicles filled from the pavement around them, as `imagery_clean.tif`.
-
-    The macro colour, the detail ratio and the paving tint read this instead of the photo, so cars are not baked into
-    the ground as smudges. Vehicles are only looked for where the surface stage found paving.
-    """
+def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, layers: list[dict], bands: list[int] | None,
+                   covering: dict | None, roofs: np.ndarray | None) -> dict:
+    """Separate vehicle-like objects from ground; use the underlying class for fill, never as a spawn point."""
     pixels = DETAIL_PIXELS
     spacing = tile.size_m / pixels
     north_up = _warp(imagery, crs, tile.west + spacing / 2, tile.north - spacing / 2, spacing, pixels,
@@ -888,14 +885,33 @@ def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, layers: list[
         north_up = np.repeat(north_up[:1], 3, axis=0)
     # Gaps stay gaps in the clean raster, so later stages still see and report the source's coverage.
     gaps = ~np.isfinite(north_up).all(axis=0)
-    photo = surface.to_linear(np.stack([_fill_gaps(band, "imagery")[0] for band in north_up]))
+    photo = surface.to_linear(np.stack([_fill_gaps(band, "imagery")[0] for band in north_up[:3]]))
     names = [layer["name"] for layer in layers]
-    paved = (
-        _sample_cells(read_weights(out, layers)[names.index(surface.PAVED)], pixels)
-        if surface.PAVED in names
-        else np.zeros((pixels, pixels), dtype=np.float32)
-    )
-    filled, mask = vehicles.remove(photo, paved, spacing)
+    ground = ~gaps
+    standing = standing_cover(out, covering, pixels, roofs)
+    if standing is not None:
+        ground &= ~standing
+    elif roofs is not None:
+        ground &= ~_sample_cells(roofs, pixels)
+    labels = _sample_cells(read_weights(out, layers).argmax(axis=0), pixels)
+    # Classify the ground under a small opaque object by its neighbourhood, not its paint colour.
+    radius = max(1, round(3 / spacing))
+    support = np.stack([ndimage.uniform_filter((ground & (labels == i)).astype(np.float32), 2 * radius + 1)
+                        for i in range(len(names))]).argmax(axis=0)
+    mask = np.zeros_like(ground)
+    share = {}
+    filled = photo
+    for i, name in enumerate(names):
+        if name in (surface.PAVED, surface.GRASS):
+            own = ground & (support == i)
+            # A light or dark patch of grass is not itself evidence for a car on a lawn. Require a body
+            # classified as nonvegetation inside a grass neighbourhood, then fill its adjoining shadow too.
+            body = labels != i if name == surface.GRASS else None
+            if body is not None and not (body & own).any():
+                continue
+            filled, detected = vehicles.remove(filled, own, spacing, lawn_body=body)
+            mask |= detected
+            share[name] = float(detected.sum() / max(1, own.sum()))
     encoded = surface.to_encoded(filled).astype(np.float32)
     encoded[:, gaps] = np.nan
     with rasterio.open(
@@ -904,16 +920,34 @@ def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, layers: list[
         predictor=3,
     ) as file:
         file.write(encoded)
-    paved_cells = int((paved >= vehicles.MIN_PAVED_SHARE).sum())
+    Image.fromarray(mask.astype(np.uint8) * 255).save(out / "vehicle_mask.png")
+    replacements = {}
+    repair = _sample_cells(mask & (labels != support), tile.vertices)
+    if repair.any() and not (out / "surface_fallback.png").exists():
+        # Survey sites supply their own registered masks. Else correct the material as well as its tint.
+        underlying = _sample_cells(support, tile.vertices)
+        weights = np.rint(255 * read_weights(out, layers)).astype(np.uint8)
+        corrected, unreal = [], []
+        for i, layer in enumerate(layers):
+            weight = weights[i]
+            weight[repair] = 255 * (underlying[repair] == i)
+            unreal.append(frame.to_unreal_layout(weight))
+            name = f"ground_clean_{layer['name']}.png"
+            Image.fromarray(unreal[-1]).save(out / name)
+            corrected.append({**layer, "file": name, "mean_weight": float(weight.mean()) / 255})
+        replacements = {"layers": corrected, "check_points": surface.check_points(unreal, names)}
     return {
         "file": "imagery_clean.tif",
-        "files": ["imagery_clean.tif"],
+        "mask_north_up": "vehicle_mask.png",
+        "files": ["imagery_clean.tif", "vehicle_mask.png", *[v["file"] for v in replacements.get("layers", [])]],
+        "ground_replacement": replacements,
         "pixels": pixels,
-        "vehicle_share_of_paving": float(mask.sum() / paved_cells) if paved_cells else 0.0,
+        "vehicle_share_of_paving": share.get(surface.PAVED, 0.0),
+        "inferred_vehicle_share_by_ground_class": share,
         "priors": [
             f"prior: a parked vehicle or its shadow is {vehicles.MIN_STOPS:g} stops or more from the pavement around it, "
             f"{vehicles.MIN_AREA_M2:g} to {vehicles.MAX_AREA_M2:g} m2, and wider than {vehicles.OPEN_M:g} m; paint is narrower",
-            "prior: under a vehicle the pavement is the average of the clean pavement around it",
+            "prior: under a vehicle the tint is the local clean ground of its neighbourhood's majority class; on lawns only compact vehicle-sized candidates qualify",
         ],
     }
 
@@ -1763,10 +1797,14 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
         out,
         "vehicles",
         _stage_key(
-            "vehicles-2",
+            "vehicles-5",
             grid,
             site.crs,
             sources["imagery"]["sha256"],
+            cover_hashes,
+            covering["sun"]["crown_spread_m"] if covering else None,
+            covering["cutoff_m"] if covering else None,
+            buildings_key,
             imagery_bands(site.imagery)[0],
             [sha256_file(out / name) for name in classes["files"]],
             DETAIL_PIXELS,
@@ -1774,9 +1812,12 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             [vehicles.BACKGROUND_M, vehicles.MIN_STOPS, vehicles.OPEN_M, vehicles.MIN_AREA_M2, vehicles.MAX_AREA_M2,
              vehicles.GROW_M, vehicles.MIN_PAVED_SHARE],
         ),
-        lambda: build_vehicles(tile, site.crs, imagery, out, classes["layers"], imagery_bands(site.imagery)[0]),
+        lambda: build_vehicles(tile, site.crs, imagery, out, classes["layers"], imagery_bands(site.imagery)[0],
+                               covering, roofs),
     )
     clean = out / stages["vehicles"]["file"]
+    if replacement := stages["vehicles"]["ground_replacement"]:
+        classes = {**classes, **replacement, "files": [*classes["files"], *[v["file"] for v in replacement["layers"]]]}
     stages["macro_colour"] = _cached(
         out,
         "macro_colour",

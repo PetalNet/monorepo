@@ -24,12 +24,14 @@ MIN_PAVED_SHARE = 0.5
 LUMA = np.array([0.2126, 0.7152, 0.0722])
 
 
-def remove(photo: np.ndarray, paved: np.ndarray, pixel_m: float) -> tuple[np.ndarray, np.ndarray]:
-    """Return (photo with vehicles filled, their mask). `photo` is linear RGB (3, n, n); `paved` a share in [0, 1]."""
+def remove(photo: np.ndarray, paved: np.ndarray, pixel_m: float, *, lawn_body=None) -> tuple[np.ndarray, np.ndarray]:
+    """Fill outliers from nearby pixels of the same ground class; require a vehicle-sized body on lawns."""
     ground = paved >= MIN_PAVED_SHARE
     if not ground.any():
-        return photo, np.zeros(paved.shape, dtype=bool)
+        return photo, np.zeros_like(ground)
     log_luma = np.log2(np.maximum(np.tensordot(LUMA, photo, 1), 1e-4))
+    if np.ptp(log_luma[ground]) < MIN_STOPS:
+        return photo, np.zeros_like(ground)
     sigma = BACKGROUND_M / pixel_m / 2
 
     def local_mean(values: np.ndarray, weight: np.ndarray) -> np.ndarray:
@@ -51,6 +53,14 @@ def remove(photo: np.ndarray, paved: np.ndarray, pixel_m: float) -> tuple[np.nda
     if count:
         area = ndimage.sum(np.ones_like(labels), labels, index=np.arange(1, count + 1)) * pixel_m**2
         keep = np.concatenate([[False], (area >= MIN_AREA_M2) & (area <= MAX_AREA_M2)])
+        if lawn_body is not None:
+            # Reject worn patches and long planting beds. The box includes a body and its adjoining shadow.
+            for i, box in enumerate(ndimage.find_objects(labels), 1):
+                if keep[i]:
+                    short, long = sorted((s.stop - s.start) * pixel_m for s in box)
+                    body_m2 = np.count_nonzero(lawn_body[box] & (labels[box] == i)) * pixel_m**2
+                    keep[i] = (1.2 <= short <= 6 and 3 <= long <= 8 and area[i - 1] >= short * long * 0.45
+                               and body_m2 >= max(2.5, 0.35 * area[i - 1]))
         odd = keep[labels]
     mask = ndimage.binary_dilation(odd, iterations=max(1, int(round(GROW_M / pixel_m)))) & ground
     if not mask.any():

@@ -1,8 +1,13 @@
 """Parked vehicles leave the photo over paving; paint, unpaved ground and large tone changes stay."""
 
 import numpy as np
+import rasterio
+from PIL import Image
 
-from envgen import vehicles
+from envgen import build, frame, vehicles
+from envgen.site import Tile
+
+from . import helpers as h
 
 PIXEL_M = 0.5
 
@@ -50,3 +55,43 @@ def test_cars_are_found_at_one_metre_pixels():
     filled, mask = vehicles.remove(photo, paved, 1.0)
     assert mask[41, 52]
     assert np.allclose(filled[:, 41, 52], 0.1, rtol=0.05)
+
+
+def test_car_and_shadow_on_lawn_use_lawn_tint_without_erasing_long_planting_beds():
+    photo, lawn = lot()
+    lawn[:, :70] = 0
+    green = np.array([0.05, 0.18, 0.03])
+    photo[:, :, 70:] = green[:, None, None]
+    photo[:, 30:34, 71:81] = 0.5
+    photo[:, 34:37, 71:81] = 0.02
+    photo[:, 70:74, 90:145] = 0.4
+    photo[:, 90:94, 95:105] = green[:, None, None] * 2.2
+    body = np.zeros_like(lawn, dtype=bool)
+    body[30:34, 71:81] = body[70:74, 90:145] = True
+    filled, mask = vehicles.remove(photo, lawn, PIXEL_M, lawn_body=body)
+    assert mask[31, 75] and mask[35, 75]
+    assert np.allclose(filled[:, 31, 75], green, atol=0.001)
+    assert not mask[70:74, 90:145].any() and not mask[:, :70].any()
+    assert not mask[90:94, 95:105].any()
+
+
+def test_bright_car_misclassified_as_paving_is_replaced_with_lawn_material_and_tint(tmp_path, monkeypatch):
+    tile = Tile(h.WEST, h.SOUTH, 0.5, 100)
+    monkeypatch.setattr(build, "DETAIL_PIXELS", 100)
+    grass = np.broadcast_to(np.array([55, 120, 40], np.uint8)[:, None, None], (3, 100, 100)).copy()
+    grass[:, 31:35, 69:79] = 225
+    grass[:, 35:38, 69:79] = 25
+    path = tmp_path / "photo.tif"
+    h.write_raster(path, grass, tile.west, tile.north, 0.5)
+    paved = np.zeros((101, 101), np.uint8)
+    paved[31:35, 69:79] = 255
+    layers = []
+    for name, weight in (("grass", 255 - paved), ("paved", paved)):
+        Image.fromarray(frame.to_unreal_layout(weight)).save(tmp_path / f"{name}.png")
+        layers.append({"name": name, "file": f"{name}.png"})
+    result = build.build_vehicles(tile, h.CRS, path, tmp_path, layers, None, None, None)
+    with rasterio.open(tmp_path / result["file"]) as cleaned:
+        assert np.allclose(cleaned.read()[:, 33, 73], [55, 120, 40], atol=1)
+    assert np.asarray(Image.open(tmp_path / result["mask_north_up"]))[36, 73] == 255
+    weights = build.read_weights(tmp_path, result["ground_replacement"]["layers"])
+    assert tuple(weights[:, 33, 73]) == (1, 0)
