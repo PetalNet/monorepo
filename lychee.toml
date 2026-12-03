@@ -22,4 +22,6 @@ exclude_path = [
 	"apps/design-system/site/index.html",
 	# Vault site landing page: its folder links resolve against the notes the build links in beside it.
 	"apps/vault-site/index.md",
+	# Vendored upstream crates (patched ruma-client-api): upstream README links aren't ours.
+	"apps/courier/vendor",
 ]

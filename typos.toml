@@ -20,6 +20,8 @@ extend-exclude = [
 	"apps/design-system/site/vendor/**",
 	# Upstream Draco decoder identifiers stay byte-faithful.
 	"apps/relics/static/creatures/draco/*.js",
+	# Vendored upstream crates (patched ruma-client-api) keep their upstream text.
+	"apps/courier/vendor/**",
 	# Voice spec: Parker's design rulings are quoted verbatim, typos included,
 	# because paraphrasing a ruling is what caused the misattributions that spec
 	# documents. His spelling is not ours to correct. Only the files that carry

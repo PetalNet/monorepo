@@ -374,6 +374,21 @@ mod tests {
         );
     }
 
+    /// Beeper's hungryserv reports a room the account left with a `timeline` that has no
+    /// `events`. Stock ruma rejects that, failing every sync from a token before the
+    /// leave; the workspace `[patch.crates-io]` ruma-client-api must accept it.
+    #[test]
+    fn left_room_timeline_without_events_deserializes() {
+        use matrix_sdk::ruma::api::client::sync::sync_events::v3::LeftRoom;
+
+        let left: LeftRoom = serde_json::from_str(
+            r#"{"state":{"events":[{"type":"m.room.member","state_key":"@b:hs","sender":"@b:hs","event_id":"$e","origin_server_ts":1,"content":{"membership":"leave"}}]},"timeline":{}}"#,
+        )
+        .expect("hungryserv left-room shape must deserialize");
+        assert!(left.timeline.events.is_empty());
+        assert!(!left.timeline.limited);
+    }
+
     #[test]
     fn fatal_exits() {
         let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
