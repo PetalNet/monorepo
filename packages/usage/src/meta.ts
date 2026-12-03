@@ -128,7 +128,7 @@ async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
 			const menu = await browser(
 				"wait",
 				"--fn",
-				`!!document.querySelector('button[aria-expanded="true"], [role="button"][aria-expanded="true"]') && Array.from(document.querySelectorAll('[role="menuitem"]')).some(el => (el.textContent ?? '').trim() === 'Settings')`,
+				`!!document.querySelector('button[aria-expanded="true"], [role="button"][aria-expanded="true"]') && Array.from(document.querySelectorAll('[role="menuitem"]')).some(el => (el.textContent ?? '').trimStart().startsWith('Settings'))`,
 				"--timeout",
 				"8000",
 			);

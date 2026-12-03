@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 
 import { expect, it } from "vitest";
 
@@ -135,8 +136,20 @@ it.each([false, true])(
 							dialogOpen = menuOpen;
 						}
 					} else if (args.includes("wait")) {
+						const document = {
+							querySelector: () => menuOpen,
+							querySelectorAll: (selector: string) =>
+								selector.includes("menuitem")
+									? menuOpen
+										? [{ textContent: "SettingsCtrl+," }]
+										: []
+									: dialogOpen
+										? [{ innerText: dialog }]
+										: [],
+						};
+
 						code = Number(
-							!(args.some((arg) => arg.includes("aria-expanded")) ? menuOpen : dialogOpen),
+							!vm.runInNewContext(args[args.indexOf("--fn") + 1] ?? "false", { document }),
 						);
 					} else if (args.includes("eval") && args.includes("--json")) {
 						value = dialogOpen ? dialog : signedOut;
