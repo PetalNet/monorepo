@@ -49,6 +49,7 @@ props extending beyond the tile fail the build with the feature ID. Surface and 
 
 | Type          | Geometry and measurements                                                           | Defaults where no measurement exists          |
 | ------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
+| `parking_area` | `ring` defining where to look for planted islands and paint; not a paving mesh     | No inferred stalls or vehicles                |
 | `surface`     | `ring`, `material`: asphalt, concrete, track, gravel, clay or turf                  | No inferred boundary                          |
 | `line`        | `points`, `material`: paint_white, paint_yellow, paint_black or concrete; `width_m` | Paint width 0.1 m; concrete requires width    |
 | `decal`       | `image`, `bounds_m`: registered north-up RGBA paint                                 | No inferred dimensions or artwork             |
@@ -157,7 +158,7 @@ build receipt records the material priors below. The geometry artifact preserves
 White paint uses a bright-pixel sRGB reference of 221, 220, 230 converted to linear light. This is an
 image-based appearance calibration, not a measured intrinsic reflectance. Paint has no procedural dark
 wear modulation; extracted image marks retain their source colour. The material adds filtered 7 mm aggregate
-and broad weathering to other finishes. Concrete has 3 m joints; asphalt has
+and broad weathering to other finishes. Concrete has 1.5 m joints; asphalt has
 sparse, warped 4 m cracks. These are generated detail, not digitized cracks. Ground offsets are 4 cm,
 5 cm for track, 2.5 cm for turf and 7 cm for paint. Concrete line ribbons sit 6 cm above terrain. The 2048-pixel grass
 mask includes every touched paving or clay cell; turf leaves grass enabled. Paint leaves grass intact so subpixel lines do not carve wide bare strips.

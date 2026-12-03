@@ -18,9 +18,10 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 import shapely
 from PIL import Image
-from rasterio.features import rasterize
+from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
-from shapely.geometry import LineString, Polygon, box
+from scipy import ndimage
+from shapely.geometry import LineString, Polygon, box, shape
 
 from . import architecture
 from .athletic import ATLAS_SPACING_M, classify_fields, colour_atlas, marking_polygon
@@ -49,6 +50,7 @@ DEFAULTS = {
 }
 GEOMETRY = {
     "decal": {"image", "bounds_m"},
+    "parking_area": {"ring"},
     "surface": {"ring", "material"},
     "line": {"points", "material", "width_m"},
     "curb": {"points", "width_m", "height_m"},
@@ -144,7 +146,7 @@ def _feature(raw, tile: Tile) -> tuple[dict, list[str]]:
     elif "point" in GEOMETRY[kind]:
         f["point"] = _point(f.get("point"), label, tile)
     else:
-        key = "ring" if kind == "surface" else "points"
+        key = "ring" if "ring" in GEOMETRY[kind] else "points"
         values = f.get(key)
         if not isinstance(values, list):
             raise SiteError(f"{label}: {key} must be an array")
@@ -600,6 +602,61 @@ def _tint(meshes: list[dict], photo: np.ndarray, tile: Tile) -> dict:
     return summary
 
 
+def parking_details(areas, photo, grass, tile):
+    """Resolve small planted islands and narrow painted lines only inside mapped, visible parking areas."""
+    n = photo.shape[1]
+    spacing, half = tile.size_m / n, tile.size_m / 2
+    transform = from_origin(-half, half, spacing, spacing)
+    lots = rasterize([(Polygon(f["ring"]), 1) for f in areas], (n, n), transform=transform).astype(bool)
+    shown = np.isfinite(photo).all(axis=0) & lots
+    interior = ndimage.binary_erosion(shown)
+    lot_interior = ndimage.binary_erosion(lots)
+    grey = np.where(shown, photo.mean(axis=0), 0)
+    average = ndimage.uniform_filter(grey, 7) / np.maximum(ndimage.uniform_filter(shown.astype(np.float32), 7), 1e-5)
+    paint = (grey > 1.55 * average) & (grey > .12) & ~grass
+    details = []
+    for kind, mask in (("curb", grass), ("line", paint)):
+        # Crowns often obscure part of an island. Find its outline in the class map first, then retain
+        # only continuous visible edges; never close a curb across an occlusion.
+        allowed = lots if kind == "curb" else shown
+        for geom, _ in shapes(np.ones_like(shown, np.uint8), mask=allowed & mask, transform=transform):
+            polygon = shape(geom)
+            if not 2 <= polygon.area <= (160 if kind == "curb" else 14):
+                continue
+            coords = np.asarray(shapely.segmentize(polygon.exterior, spacing / 2).coords)
+            row = np.clip(((half - coords[:, 1]) / spacing).astype(int), 0, n - 1)
+            col = np.clip(((coords[:, 0] + half) / spacing).astype(int), 0, n - 1)
+            if not lot_interior[row, col].all():
+                continue
+            visible = interior[row, col]
+            if kind == "curb":
+                for section in ndimage.find_objects(ndimage.label(visible)[0]):
+                    run = coords[section]
+                    if len(run) < 2:
+                        continue
+                    edge = LineString(run)
+                    if edge.length < 3:
+                        continue
+                    details.append({"type": "curb", "id": f"lot-detail-{len(details)}",
+                                    "points": list(edge.simplify(spacing).coords), "width_m": .15, "height_m": .12,
+                                    "confidence": .4, "evidence": "visible planted island edge inside mapped lot; curb inferred"})
+                continue
+            if not visible.all():
+                continue
+            corners = np.asarray(polygon.minimum_rotated_rectangle.exterior.coords)[:4]
+            sides = np.roll(corners, -1, axis=0) - corners
+            lengths = np.linalg.norm(sides, axis=1)
+            i = int(np.argmin(lengths))
+            if lengths[i] > max(1.4, 2 * spacing) or not 3 <= lengths.max() <= 9 or lengths.max() < 3 * lengths[i]:
+                continue
+            mid = corners[i] + sides[i] / 2
+            points = [mid.tolist(), (mid + sides[(i + 1) % 4]).tolist()]
+            details.append({"type": kind, "id": f"lot-detail-{len(details)}", "points": points, "width_m": .10,
+                            "material": "paint_white", "confidence": .4,
+                            "evidence": "bright narrow line on visible lot pavement; paint and width inferred"})
+    return details
+
+
 def build_inventory(
     path: Path,
     tile: Tile,
@@ -615,6 +672,7 @@ def build_inventory(
     """
     inventory = inventory if inventory is not None else load_inventory(path, tile)
     features, source, priors = inventory.features, inventory.source, list(inventory.priors)
+    features = [f for f in features if f["type"] != "parking_area"]  # observation windows are not geometry
     features, claimed = architecture.claim_bleachers(features, buildings)
     if claimed:
         priors.append(

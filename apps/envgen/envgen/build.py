@@ -2128,8 +2128,22 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             "sha256": sha256_file(Path(site.streetscape.location)),
             "bytes_fetched": 0,
         }
-        def street_photo() -> np.ndarray:
-            # About 1 m pixels: finer than the 2 m paving mesh edges, coarse enough to average a car into its lot.
+        def build_street():
+            areas = [f for f in streetscape_inventory.features if f["type"] == "parking_area"]
+            if areas:
+                with rasterio.open(clean) as raster:
+                    detail_photo = surface.to_linear(raster.read())
+                n = detail_photo.shape[1]
+                hidden = standing_cover(out, covering, n, roofs)
+                if hidden is not None:
+                    detail_photo[:, hidden] = np.nan
+                elif roofs is not None:
+                    detail_photo[:, _sample_cells(roofs, n)] = np.nan
+                names = [layer["name"] for layer in classes["layers"]]
+                grass = (_sample_cells(read_weights(out, classes["layers"])[names.index(surface.GRASS)] > .5, n)
+                         if surface.GRASS in names else np.zeros((n, n), dtype=bool))
+                streetscape_inventory.features.extend(streetscape.parking_details(areas, detail_photo, grass, tile))
+            # Shadows obscure albedo even where they do not obscure a boundary or a paint stripe.
             pixels = round(tile.size_m)
             spacing = tile.size_m / pixels
             north_up = _warp(clean, site.crs, tile.west + spacing / 2, tile.north - spacing / 2, spacing, pixels,
@@ -2137,15 +2151,18 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             photo = surface.to_linear(north_up)
             if covering:
                 photo[:, open_ground(out, covering, pixels) == 0] = np.nan
-            return photo
+            return streetscape.build_inventory(streetscape_path, tile, out,
+                json.loads((out / housing["file"]).read_text())["buildings"] if housing else (),
+                inventory=streetscape_inventory, photo=photo)
 
         stages["streetscape"] = _cached(
             out,
             "streetscape",
             _stage_key(
-                "streetscape-6",
+                "streetscape-8",
                 grid,
                 sha256_file(clean),
+                [sha256_file(out / layer["file"]) for layer in classes["layers"]],
                 cover_hashes,
                 sources["streetscape"]["sha256"],
                 sorted(streetscape_inventory.images),
@@ -2154,14 +2171,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 architecture.VERSION,
                 architecture.GRANDSTAND_CLAIM_SHARE,
             ),
-            lambda: streetscape.build_inventory(
-                streetscape_path,
-                tile,
-                out,
-                json.loads((out / housing["file"]).read_text())["buildings"] if housing else (),
-                inventory=streetscape_inventory,
-                photo=street_photo(),
-            ),
+            build_street,
         )
     for name, source in vars(site).items():
         if isinstance(source, Source) and name in sources:

@@ -216,6 +216,18 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
                     "evidence": f"OpenStreetMap way {way['id']} centreline, highway={tags['highway']}; {source}",
                 }
             )
+    # The mapped boundary limits where to interpret photo features as lot paint or planted islands. It is not
+    # itself a paved polygon: never paint over an island, lot entrance or a road crossing the lot.
+    parking = lots.intersection(tile_box).difference(taken)
+    polygons = [parking] if parking.geom_type == "Polygon" else getattr(parking, "geoms", [])
+    for part in polygons:
+        if part.geom_type != "Polygon" or part.area < MIN_AREA_M2:
+            continue
+        for piece in _simple(part):
+            if piece.area >= MIN_AREA_M2:
+                features.append({"id": f"osm-parking-area-{len(features)}", "type": "parking_area",
+                                 "ring": list(map(list, piece.exterior.coords[:-1])), "confidence": TAG_CONFIDENCE,
+                                 "evidence": "OpenStreetMap surface parking outline, holes and crossing roads excluded"})
     stamp = osm.get("osm3s", {}).get("timestamp_osm_base", "unknown")
     summary = {"widths": widths, "parking_aisles_dropped": parking_aisles, "service_roads_cut_by_lots": clipped}
     return {
