@@ -87,6 +87,7 @@ it("keeps successful and failed readings across collector ticks for 30 minutes",
 			limits: [],
 			lastGood: { observedAtMs: now, limits: first.limits, plan: "free" },
 		});
+
 		at += 5 * 60_000;
 		expect(await readMeta(config, deps)).toEqual(failed);
 		expect(opens).toBe(2);
