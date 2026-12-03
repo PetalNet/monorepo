@@ -66,7 +66,14 @@ export function parseMetaUsage(text: string, now: number): ServiceReport {
 }
 
 async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
-	const session = ["AGENT_BROWSER_NAMESPACE=meta", "agent-browser", "--session", "meta"];
+	// Changing launch flags mid-session can relaunch Chrome and lose the open Settings menu.
+	const session = [
+		"AGENT_BROWSER_NAMESPACE=meta",
+		"agent-browser",
+		"--session",
+		"meta",
+		"--restore",
+	];
 	const deadline = deps.now() + 40_000; // Leave another five seconds for cleanup.
 	const browser = (...args: string[]) => {
 		const remaining = deadline - deps.now();
@@ -95,7 +102,7 @@ async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
 	const waitForDialog = (ms: string) =>
 		browser("wait", "--fn", `Boolean(${dialog})`, "--timeout", ms);
 
-	if ((await browser("--restore", "open", "https://muse.ai/settings/usage")).code !== 0) {
+	if ((await browser("open", "https://muse.ai/settings/usage")).code !== 0) {
 		return unread("cannot open Muse usage");
 	}
 

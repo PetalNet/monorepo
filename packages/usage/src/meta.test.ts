@@ -116,6 +116,10 @@ it.each([false, true])(
 					let code = 0;
 					let value: unknown;
 
+					if (!args.includes("--restore")) {
+						return Promise.reject(new Error("lost restored session"));
+					}
+
 					if (args.includes("close")) {
 						closed = true;
 
