@@ -36,6 +36,8 @@ export interface ServiceReport {
 	summary: string;
 	limits: QuotaLimit[];
 	observedAtMs?: number | undefined;
+	/** Last successful Muse reading after a failed refresh, never presented as current limits. */
+	lastGood?: Pick<ServiceReport, "observedAtMs" | "limits" | "plan"> | undefined;
 	inactiveLimits?: string[] | undefined;
 	idleLimits?: string[] | undefined;
 	error?: string | undefined;

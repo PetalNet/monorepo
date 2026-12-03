@@ -93,9 +93,21 @@ async function readDialog(deps: SourceDeps): Promise<ServiceReport> {
 
 			// A restored deep link can show chat until the Settings menu item is selected.
 			const settings = (role: string) =>
-				browser("find", "role", role, "click", "--name", "Settings", "--exact");
+				browser("find", "role", role, "click", "--name", "Settings");
 
-			if ((await settings("button")).code !== 0 || (await settings("menuitem")).code !== 0) {
+			if ((await settings("button")).code !== 0) {
+				return unread("cannot open Muse settings menu");
+			}
+
+			const menu = await browser(
+				"wait",
+				"--fn",
+				`!!document.querySelector('button[aria-expanded="true"], [role="button"][aria-expanded="true"]') && Array.from(document.querySelectorAll('[role="menuitem"]')).some(el => el.innerText.trim() === 'Settings')`,
+				"--timeout",
+				"8000",
+			);
+
+			if (menu.code !== 0 || (await settings("menuitem")).code !== 0) {
 				return unread("cannot open Muse settings dialog");
 			}
 
@@ -141,14 +153,14 @@ export async function readMeta(config: SourceConfig, deps: SourceDeps): Promise<
 		// Reserve the read before opening the session, even across processes or an interrupted scrape.
 		const reserved = db
 			.prepare(`INSERT INTO reading VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET
-			started=excluded.started, report=excluded.report WHERE reading.started <= ?`)
-			.run(
+			started=excluded.started WHERE reading.started <= ? RETURNING report`)
+			.get(
 				now,
 				JSON.stringify(unread("Muse read in progress or interrupted")),
 				now - META_CACHE_MS,
 			);
 
-		if (!reserved.changes) {
+		if (!reserved) {
 			return JSON.parse(
 				String(db.prepare("SELECT report FROM reading WHERE id=1").get()?.["report"]),
 			) as ServiceReport;
@@ -160,6 +172,16 @@ export async function readMeta(config: SourceConfig, deps: SourceDeps): Promise<
 			report = await readDialog(deps);
 		} catch {
 			report = unread("cannot read Muse usage");
+		}
+
+		if (report.status !== "ok") {
+			// Preserve the observation separately: consumers must not publish it as a current limit.
+			const previous = JSON.parse(String(reserved["report"])) as ServiceReport;
+
+			report.lastGood =
+				previous.status === "ok"
+					? { plan: previous.plan, observedAtMs: previous.observedAtMs, limits: previous.limits }
+					: previous.lastGood;
 		}
 
 		db.prepare("UPDATE reading SET report=? WHERE id=1 AND started=?").run(
