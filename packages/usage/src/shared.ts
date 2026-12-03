@@ -53,6 +53,7 @@ export function sourceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sourc
 
 	return {
 		timeZone: envOr(env, "QUOTA_TZ", "America/Chicago"),
+		metaCacheDir: `${envOr(env, "XDG_CACHE_HOME", `${home}/.cache`)}/petalnet-usage`,
 		claudeUsageCmd: envOr(env, "QUOTA_CLAUDE_USAGE_CMD", `${home}/.claude/bin/claude-usage`),
 		agyCmd: envOr(env, "QUOTA_AGY_CMD", "agy"),
 		codexCmd: envOr(env, "QUOTA_CODEX_CMD", "codex"),

@@ -621,7 +621,10 @@ describe("report formatting", () => {
 				throw new Error("missing");
 			},
 		};
-		const reports = await readAllServices(sourceConfigFromEnv({ HOME: "/nonexistent" }), deps);
+		const reports = await readAllServices(
+			sourceConfigFromEnv({ HOME: "/nonexistent", XDG_CACHE_HOME: "/dev/null" }),
+			deps,
+		);
 
 		expect(reports.map((r) => r.service)).toEqual([
 			"claude",
@@ -647,6 +650,6 @@ describe("report formatting", () => {
 		});
 
 		expect(JSON.stringify(reports)).not.toContain("/secret/arg");
-		expect(reports[8]).toMatchObject({ service: "meta", status: "signed-out", plan: "free" });
+		expect(reports[8]).toMatchObject({ service: "meta", status: "error", limits: [] });
 	});
 });

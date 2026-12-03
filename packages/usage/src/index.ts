@@ -7,7 +7,7 @@
 //   tmobile        1.2 TB cycle + priority-week meter from dot14 ~/.claude/state/data-budget.json
 //   amp            the Amp credit balance and Amp-billed usage `amp usage --details` prints
 //   local-llm      the llama.cpp server on the 3080: whether it is up, and its busy slots
-//   meta           Meta AI's free plan: a stub, since only a logged-in browser can read its usage page
+//   meta           Muse's Settings > Usage dialog in the restored meta browser session
 //
 // Every source is read-only and makes no model call. Tokens are read once per call, passed directly in
 // Authorization headers, and never printed or returned.
@@ -18,7 +18,7 @@ import { readCodex } from "./codex.ts";
 import { readGitHubActions } from "./github-actions.ts";
 import { readGoogleAi } from "./google-ai.ts";
 import { readLocalLlm } from "./local-llm.ts";
-import { readMeta } from "./meta.ts";
+import { META_CACHE_MS, readMeta } from "./meta.ts";
 import { readTMobile } from "./tmobile.ts";
 import type { ServiceName, ServiceReport, SourceConfig, SourceDeps } from "./types.ts";
 
@@ -37,10 +37,11 @@ export * from "./tmobile.ts";
 /** A reading older than this is `stale`. Codex's rollout fallback can be hours old. */
 const STALE_MS = 15 * 60_000;
 
-/** Sets a report's health: `error` when unread, `stale` when its reading is older than `STALE_MS`. */
+/** Meta is sampled every 30 minutes; other sources use the default freshness threshold. */
 export function withHealth(report: ServiceReport, nowMs: number): ServiceReport {
 	const stale =
-		(report.observedAtMs !== undefined && nowMs - report.observedAtMs > STALE_MS) ||
+		(report.observedAtMs !== undefined &&
+			nowMs - report.observedAtMs > (report.service === "meta" ? META_CACHE_MS : STALE_MS)) ||
 		/\bstale\s+\d+m\b/u.test(report.summary);
 
 	return { ...report, health: report.status === "ok" ? (stale ? "stale" : "ok") : "error" };
@@ -63,7 +64,7 @@ export async function readAllServices(
 		["tmobile", () => readTMobile(config, deps)],
 		["amp", () => readAmp(config, deps)],
 		["local-llm", () => readLocalLlm(config, deps)],
-		["meta", () => readMeta()],
+		["meta", () => readMeta(config, deps)],
 	];
 	const reports = await Promise.all(
 		sources.map(async ([service, read]): Promise<ServiceReport> => {

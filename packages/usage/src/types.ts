@@ -17,6 +17,7 @@ export interface QuotaLimit {
 	label: string;
 	/** Percentage used (0-100+; may exceed 100 when over a soft/free allocation). */
 	usedPct: number;
+	windowMinutes?: number | undefined;
 	/** Identifier of the current reset window; absent when reset metadata is unavailable. */
 	windowId?: string | undefined;
 	/** An inactive clock that starts on the next work request. */
@@ -35,6 +36,8 @@ export interface ServiceReport {
 	summary: string;
 	limits: QuotaLimit[];
 	observedAtMs?: number | undefined;
+	/** Last successful Muse reading after a failed refresh, never presented as current limits. */
+	lastGood?: Pick<ServiceReport, "observedAtMs" | "limits" | "plan"> | undefined;
 	inactiveLimits?: string[] | undefined;
 	idleLimits?: string[] | undefined;
 	error?: string | undefined;
@@ -56,6 +59,7 @@ export interface ServiceReport {
 
 export interface SourceConfig {
 	timeZone: string;
+	metaCacheDir: string;
 	claudeUsageCmd: string;
 	agyCmd: string;
 	/** The Codex CLI and its session rollouts, which the router's Codex builder uses. */
