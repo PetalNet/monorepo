@@ -113,6 +113,20 @@ describe("quota source parsers", () => {
 		expect(fromTty.limits[0]?.resetAtMs).toBe(Date.parse("2026-11-25T21:20:00Z"));
 	});
 
+	it("reports no reset for an agy pool whose window has not started", () => {
+		const report = parseAgyQuota(
+			"Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z",
+			NOW,
+			TZ,
+		);
+		const limit = report.limits[0];
+
+		expect(limit?.usedPct).toBe(0);
+		expect(limit?.resetAtMs).toBeUndefined();
+		expect(limit?.resetLabel).toBeUndefined();
+		expect(limit?.windowId).toBeUndefined();
+	});
+
 	it("parses reset timestamps in both CST and UTC ISO formats", () => {
 		expect(parseResetTimestamp("2026-11-25 15:20 CST")).toBe(Date.parse("2026-11-25T21:20:00Z"));
 		expect(parseResetTimestamp("2026-11-25T21:20:29Z")).toBe(Date.parse("2026-11-25T21:20:29Z"));

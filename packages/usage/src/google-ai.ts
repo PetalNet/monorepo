@@ -62,9 +62,12 @@ export function parseAgyQuota(
 		}
 
 		const usedPct = Math.max(0, Math.min(100, Math.round((100 - remainingPct) * 10) / 10));
-		const resetAtMs = parseResetTimestamp(resetText);
+		const parsedReset = parseResetTimestamp(resetText);
+		// agy prints 1970-01-01T00:00:00Z for a pool with no running window: no reset, not epoch 0.
+		const noReset = parsedReset !== undefined && parsedReset <= 0;
+		const resetAtMs = noReset ? undefined : parsedReset;
 		const windowId = resetAtMs === undefined ? undefined : bucketWindowId(resetAtMs);
-		const fallbackReset = resetText === "" ? undefined : resetText;
+		const fallbackReset = resetText === "" || noReset ? undefined : resetText;
 		const resetLabel =
 			resetAtMs === undefined ? fallbackReset : formatResetShort(resetAtMs, timeZone);
 
