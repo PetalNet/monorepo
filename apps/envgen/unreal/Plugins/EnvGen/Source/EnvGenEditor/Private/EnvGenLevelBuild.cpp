@@ -2879,10 +2879,15 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 			Image->SamplerSource = SSM_Clamp_WorldGroupSettings;
 			auto* Face = Node<UMaterialExpressionVertexColor>(Material, -600, 150);
 			Albedo->A.Connect(0, Image);
+			// A roof or crown has a measured median. A bright boundary pixel in the aerial image
+			// should tint the object, not replace its finish with the pavement next to it.
+			auto* Share = Node<UMaterialExpressionMultiply>(Material, -400, 150);
+			Share->A.Connect(4, Face);
+			Share->ConstB = 0.2f;
 			auto* Surface = Node<UMaterialExpressionLinearInterpolate>(Material, -200, 50);
 			Surface->A.Connect(0, Face);
 			Surface->B.Connect(0, Albedo);
-			Surface->Alpha.Connect(4, Face);
+			Surface->Alpha.Connect(0, Share);
 			UMaterialEditingLibrary::ConnectMaterialProperty(Surface, TEXT(""), MP_BaseColor);
 		}
 		else
