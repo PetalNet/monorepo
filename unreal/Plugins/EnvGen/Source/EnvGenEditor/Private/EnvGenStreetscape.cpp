@@ -99,12 +99,6 @@ namespace
 		// Lot dressing (streetscape.py lot_dressing): appearance priors for props, not measurements.
 		{TEXT("dumpster_green"), {FLinearColor(.025f, .09f, .045f), .55f, .3f, 0}},
 		{TEXT("rubber"), {FLinearColor(.018f, .018f, .019f), .9f, 0, 0}},
-		{TEXT("glass"), {FLinearColor(.012f, .014f, .016f), .08f, 0, 0}},
-		{TEXT("car_white"), {FLinearColor(.70f, .70f, .69f), .3f, 0, 0}},
-		{TEXT("car_silver"), {FLinearColor(.42f, .43f, .44f), .3f, .6f, 0}},
-		{TEXT("car_black"), {FLinearColor(.02f, .02f, .022f), .3f, 0, 0}},
-		{TEXT("car_red"), {FLinearColor(.35f, .02f, .02f), .3f, 0, 0}},
-		{TEXT("car_blue"), {FLinearColor(.03f, .07f, .22f), .3f, 0, 0}},
 	};
 
 	// Paved finishes whose meshes may carry a per-vertex photo tint (streetscape.py TINT_MATERIALS).

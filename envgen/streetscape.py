@@ -50,7 +50,6 @@ DEFAULTS = {
     "wheel_stop": {"length_m": 1.8},
     "dumpster": {},
     "pallet": {"stack": 1},
-    "parked_car": {"colour": "car_silver"},
 }
 GEOMETRY = {
     "decal": {"image", "bounds_m"},
@@ -67,12 +66,10 @@ GEOMETRY = {
     "wheel_stop": {"point", "heading_deg", "length_m"},
     "dumpster": {"point", "heading_deg"},
     "pallet": {"point", "heading_deg", "stack"},
-    "parked_car": {"point", "heading_deg", "colour"},
 }
 # How a feature was placed: from evidence (the default), by a placement rule, or invented as clutter. Rule and
 # invented features are tagged in the output so they can be told apart and left out.
 ORIGINS = ("evidence", "rule", "invented")
-CAR_COLOURS = ("car_white", "car_silver", "car_black", "car_red", "car_blue")
 BIN_M = 126.0
 MAX_EDGE_M = 2.0
 MAX_MESH_TRIANGLES = 20000
@@ -193,8 +190,6 @@ def _feature(raw, tile: Tile) -> tuple[dict, list[str]]:
             raise SiteError(f"{label}: concrete sidewalk requires width_m")
     if "heading_deg" in GEOMETRY[kind]:
         f["heading_deg"] = _number(f.get("heading_deg"), f"{label}.heading_deg")
-    if kind == "parked_car" and f["colour"] not in CAR_COLOURS:
-        raise SiteError(f"{label}: colour must be one of {', '.join(CAR_COLOURS)}")
     for key in ("rows", "arms", "stack"):
         if key in f and (type(f[key]) is not int or f[key] <= 0 or (key == "arms" and f[key] not in (2, 4))):
             raise SiteError(f"{label}: {key} must be a positive integer" + (" (2 or 4)" if key == "arms" else ""))
@@ -505,14 +500,6 @@ def _prop(f, meshes, priors):
                 block("wood", (0, y, z + 0.05), (1.2, 0.1, 0.1))
             for y in (-0.42, -0.21, 0, 0.21, 0.42):
                 block("wood", (0, y, z + 0.12), (1.2, 0.14, 0.025))
-    elif kind == "parked_car":
-        # Local x is the car's length, nose forward.
-        block(f["colour"], (0, 0, 0.62), (4.5, 1.8, 0.66))
-        block(f["colour"], (-0.25, 0, 1.15), (2.3, 1.6, 0.42))
-        block("glass", (-0.25, 0, 1.15), (2.34, 1.5, 0.34))
-        for x in (-1.4, 1.4):
-            for y in (-0.82, 0.82):
-                rod("rubber", (x, y - 0.11, 0.33), (x, y + 0.11, 0.33), 0.33)
     meshes.extend(m.data for m in made.values())
 
 
@@ -711,8 +698,7 @@ SHADOW_STEP_M = 0.25
 SHADOW_SIDE_M = 1.2
 MIN_POLE_LOT_M2 = 2000.0
 MIN_CLUTTER_LOT_M2 = 1500.0
-CAR_SHARE = 0.35
-DRESSING_VERSION = 1
+DRESSING_VERSION = 2
 
 
 def _shadow_poles(lot, photo, tile, sun):
@@ -821,12 +807,12 @@ def _heading(vector):
     return round(math.degrees(math.atan2(vector[1], vector[0])), 3)
 
 
-def lot_dressing(areas, details, photo, tile, *, sun=None, lamps=(), origins=ORIGINS, seed=0):
+def lot_dressing(areas, details, photo, tile, *, sun=None, lamps=(), origins=ORIGINS):
     """Props for flat parking lots, each tagged with its origin.
 
     evidence: lot poles from a measured shadow or a mapped lamp, wheel stops in stalls between painted lines.
     rule: poles on a grid in large lots and a wheel stop in every head-in stall along a lot's edges.
-    invented: a dumpster with pallets in large lots and cars in some stalls; not evidence of anything.
+    invented: a dumpster with pallets in large lots; not evidence of anything. No level places vehicles.
     """
     features = []
 
@@ -838,7 +824,6 @@ def lot_dressing(areas, details, photo, tile, *, sun=None, lamps=(), origins=ORI
     half = tile.size_m / 2
     for area in areas:
         lot = Polygon(area["ring"])
-        rng = np.random.default_rng([seed, int(hashlib.sha256(area["id"].encode()).hexdigest()[:8], 16)])
         poles = []
         if "evidence" in origins:
             for lamp in lamps:
@@ -872,12 +857,6 @@ def lot_dressing(areas, details, photo, tile, *, sun=None, lamps=(), origins=ORI
                         point=stop.round(3).tolist(), heading_deg=_heading((-into[1], into[0])))
         if "invented" not in origins:
             continue
-        for stop, into in stalls:
-            if rng.random() < CAR_SHARE:
-                centre = stop + into * 2.45
-                add("parked_car", "invented", "invented: a parked car in a stall; not seen in the imagery", 0.0,
-                    point=centre.round(3).tolist(), heading_deg=_heading(-into),
-                    colour=CAR_COLOURS[int(rng.integers(len(CAR_COLOURS)))])
         if lot.area >= MIN_CLUTTER_LOT_M2:
             centre = np.asarray(lot.centroid.coords[0])
             corner = max((np.asarray(c) for c in lot.exterior.coords), key=lambda c: np.linalg.norm(c - centre))
