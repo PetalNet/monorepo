@@ -6,6 +6,9 @@ carry a low confidence.
 
 Parking aisles are left out and other service roads are cut out of `amenity=parking` areas. A lot's pavement is in
 the photo already, and its aisles drawn as roads read as a street grid.
+
+A crossing node mapped as marked gets white crosswalk paint across the carriageway it lies on; an unmarked or
+untagged crossing gets none. The mapped style picks bars or transverse lines; their dimensions are priors.
 """
 
 from __future__ import annotations
@@ -67,6 +70,15 @@ UNITS_M = {"": 1.0, "m": 1.0, "meter": 1.0, "meters": 1.0, "metre": 1.0, "metres
 MIN_AREA_M2 = 1.0
 TAG_CONFIDENCE = 0.8
 INFERRED_CONFIDENCE = 0.4
+# Marked crosswalk paint where a crossing node only says it is marked: MUTCD's minimum, two 12 in transverse lines
+# 6 ft apart. A mapped zebra or ladder gets 24 in continental bars on 48 in centres, 10 ft long. Priors, not
+# measurements.
+CROSSWALK_LINE_M = 0.3
+CROSSWALK_GAP_M = 1.8
+CROSSWALK_BAR_M = 0.6
+CROSSWALK_BAR_PITCH_M = 1.2
+CROSSWALK_BAR_LENGTH_M = 3.0
+BAR_MARKINGS = {"zebra", "ladder", "ladder:skewed", "ladder:paired"}
 
 
 def overpass_query(tile: Tile, crs: str) -> str:
@@ -252,6 +264,50 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
                     "evidence": f"OpenStreetMap way {way['id']} centreline, highway={tags['highway']}; {source}",
                 }
             )
+    crosswalks = 0
+    node_tags = {e["id"]: e.get("tags", {}) for e in osm["elements"] if e["type"] == "node"}
+    for ident, node_tag in node_tags.items():
+        markings = node_tag.get("crossing:markings") or ("zebra" if node_tag.get("crossing") == "zebra" else
+                                                         "yes" if node_tag.get("crossing") == "marked" else "no")
+        if node_tag.get("highway") != "crossing" or markings == "no" or ident not in nodes:
+            continue
+        # The crossing paints across the most major carriageway through the node, at that way's width.
+        road = next((w for w in roads if CLASSES[w["tags"]["highway"]][1] == "asphalt" and ident in w["nodes"]), None)
+        if road is None:
+            continue
+        ids = road["nodes"]
+        i = ids.index(ident)
+        a, b = nodes.get(ids[max(i - 1, 0)]), nodes.get(ids[min(i + 1, len(ids) - 1)])
+        if a is None or b is None or a == b:
+            continue
+        length = math.hypot(b[0] - a[0], b[1] - a[1])
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        x, y = nodes[ident][0] - cx, nodes[ident][1] - cy
+        width, _ = _width(road["tags"])
+        half_road = width / 2
+        if markings in BAR_MARKINGS:
+            count = max(1, int(width // CROSSWALK_BAR_PITCH_M))
+            offsets = [(k - (count - 1) / 2) * CROSSWALK_BAR_PITCH_M for k in range(count)]
+            # Bars run along the road, spread across it.
+            stripes = [((x - uy*o - ux*CROSSWALK_BAR_LENGTH_M/2, y + ux*o - uy*CROSSWALK_BAR_LENGTH_M/2),
+                        (x - uy*o + ux*CROSSWALK_BAR_LENGTH_M/2, y + ux*o + uy*CROSSWALK_BAR_LENGTH_M/2)) for o in offsets]
+            stripe_width, style = CROSSWALK_BAR_M, f"crossing:markings={markings}: continental bars"
+        else:
+            offsets = [-(CROSSWALK_GAP_M + CROSSWALK_LINE_M) / 2, (CROSSWALK_GAP_M + CROSSWALK_LINE_M) / 2]
+            stripes = [((x + ux*o + uy*half_road, y + uy*o - ux*half_road),
+                        (x + ux*o - uy*half_road, y + uy*o + ux*half_road)) for o in offsets]
+            stripe_width = CROSSWALK_LINE_M
+            style = (f"crossing:markings={markings}; style not mapped, two transverse lines inferred"
+                     if markings == "yes" else f"crossing:markings={markings}: two transverse lines")
+        if not all(abs(c) <= half for stripe in stripes for point in stripe for c in point):
+            continue
+        for k, (p, q) in enumerate(stripes):
+            features.append({"id": f"osm-crossing-{ident}-{k}", "type": "line", "material": "paint_white",
+                             "width_m": stripe_width, "points": [[round(c, 3) for c in p], [round(c, 3) for c in q]],
+                             "confidence": INFERRED_CONFIDENCE,
+                             "evidence": f"OpenStreetMap crossing node {ident} on way {road['id']}, {style}; "
+                             f"across the inferred {width:g} m carriageway, dimensions are MUTCD priors"})
+        crosswalks += 1
     # The mapped boundary limits where to interpret photo features as lot paint or planted islands. It is not
     # itself a paved polygon: never paint over an island, lot entrance or a road crossing the lot.
     parking = lots.intersection(tile_box).difference(taken)
@@ -265,7 +321,8 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
                                  "ring": list(map(list, piece.exterior.coords[:-1])), "confidence": TAG_CONFIDENCE,
                                  "evidence": "OpenStreetMap surface parking outline, holes and crossing roads excluded"})
     stamp = osm.get("osm3s", {}).get("timestamp_osm_base", "unknown")
-    summary = {"widths": widths, "parking_aisles_dropped": parking_aisles, "service_roads_cut_by_lots": clipped}
+    summary = {"widths": widths, "parking_aisles_dropped": parking_aisles, "service_roads_cut_by_lots": clipped,
+               "marked_crossings": crosswalks}
     return {
         "schema_version": 1,
         "coordinate_frame": "tile_centred_east_north_m",
