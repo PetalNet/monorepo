@@ -2152,7 +2152,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                     lamps = [f for f in streetscape_inventory.features
                              if f["type"] == "light_pole" and f.get("origin", "evidence") == "evidence"]
                     streetscape_inventory.features.extend(streetscape.lot_dressing(
-                        areas, details, detail_photo, tile, lamps=lamps, origins=dressing, seed=site.seed,
+                        areas, details, detail_photo, tile, lamps=lamps, origins=dressing,
                         sun=(sun["azimuth_deg"] + geo["true_north_from_grid_north_deg"], sun["elevation_deg"])
                         if sun else None))
             # Shadows obscure albedo even where they do not obscure a boundary or a paint stripe.

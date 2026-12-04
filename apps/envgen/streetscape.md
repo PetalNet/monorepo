@@ -63,7 +63,6 @@ props extending beyond the tile fail the build with the feature ID. Surface and 
 | `wheel_stop`   | `point`, `heading_deg` along the stop, `length_m`                                   | Length 1.8 m, 0.2 m square section            |
 | `dumpster`     | `point`, `heading_deg`                                                              | 1.85 by 1.15 by 1.2 m                         |
 | `pallet`       | `point`, `heading_deg`, `stack`                                                     | One 1.2 by 1.0 m pallet                       |
-| `parked_car`   | `point`, `heading_deg` of the nose, `colour`                                        | 4.5 by 1.8 m, `car_silver`                    |
 
 Bleachers rise to the left of the line from their first endpoint to their second. A goal's local width
 follows east at heading zero; its depth follows north. Pole height must be supplied. A height estimated
@@ -258,9 +257,9 @@ Artwork reference: the official athletics logos, kept in local assets.
   visible painted lines.
 - `rule`: poles on a 30 m grid in lots of 2000 m² or more, and a wheel stop in every head-in stall that fits along a
   lot edge.
-- `invented` (default): a dumpster with pallets in a far corner of lots of 1500 m² or more, and cars in about a third
-  of the stalls. These are not evidence of anything.
+- `invented` (default): a dumpster with pallets in a far corner of lots of 1500 m² or more. These are not evidence of
+  anything. No level places parked cars.
 
-`parked_car` colours are `car_white`, `car_silver`, `car_black`, `car_red` and `car_blue`. `none` turns dressing off. Every feature carries `origin` (`evidence` when absent). The output keeps it on each
+`none` turns dressing off. Every feature carries `origin` (`evidence` when absent). The output keeps it on each
 evidence row, counts features per origin under `origins`, and tags rule and invented meshes with `origin`; Unreal
 tags their actors `EnvGenProcedural` and `EnvGenOrigin_rule` or `EnvGenOrigin_invented`, so they can be hidden together.
