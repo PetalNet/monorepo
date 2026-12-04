@@ -1604,7 +1604,8 @@ def _cached(out: Path, stage: str, key: str, compute, *, growth_pixels: int | No
     return result | {"cached": False}
 
 
-def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_build: bool = False) -> dict:
+def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_build: bool = False,
+          lot_dressing: str = "invented") -> dict:
     """Run every stage for one site. Returns the manifest that was written to build.json."""
     site = load_site(site_path)
     restricted = [name for name, source in vars(site).items()
@@ -2128,6 +2129,8 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             "sha256": sha256_file(Path(site.streetscape.location)),
             "bytes_fetched": 0,
         }
+        dressing = streetscape.ORIGINS[:streetscape.ORIGINS.index(lot_dressing) + 1] if lot_dressing != "none" else ()
+
         def build_street():
             areas = [f for f in streetscape_inventory.features if f["type"] == "parking_area"]
             if areas:
@@ -2142,7 +2145,16 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 names = [layer["name"] for layer in classes["layers"]]
                 grass = (_sample_cells(read_weights(out, classes["layers"])[names.index(surface.GRASS)] > .5, n)
                          if surface.GRASS in names else np.zeros((n, n), dtype=bool))
-                streetscape_inventory.features.extend(streetscape.parking_details(areas, detail_photo, grass, tile))
+                details = streetscape.parking_details(areas, detail_photo, grass, tile)
+                streetscape_inventory.features.extend(details)
+                if dressing:
+                    sun = covering["sun"] if covering else None
+                    lamps = [f for f in streetscape_inventory.features
+                             if f["type"] == "light_pole" and f.get("origin", "evidence") == "evidence"]
+                    streetscape_inventory.features.extend(streetscape.lot_dressing(
+                        areas, details, detail_photo, tile, lamps=lamps, origins=dressing, seed=site.seed,
+                        sun=(sun["azimuth_deg"] + geo["true_north_from_grid_north_deg"], sun["elevation_deg"])
+                        if sun else None))
             # Shadows obscure albedo even where they do not obscure a boundary or a paint stripe.
             pixels = round(tile.size_m)
             spacing = tile.size_m / pixels
@@ -2170,6 +2182,9 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 sha256_file(out / housing["file"]) if housing else None,
                 architecture.VERSION,
                 architecture.GRANDSTAND_CLAIM_SHARE,
+                dressing,
+                streetscape.DRESSING_VERSION,
+                sha256_file(out / covering["sunlit"]) if covering else None,
             ),
             build_street,
         )

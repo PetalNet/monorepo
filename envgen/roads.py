@@ -78,6 +78,7 @@ CROSSWALK_GAP_M = 1.8
 CROSSWALK_BAR_M = 0.6
 CROSSWALK_BAR_PITCH_M = 1.2
 CROSSWALK_BAR_LENGTH_M = 3.0
+LAMP_HEIGHT_M = 9.0
 BAR_MARKINGS = {"zebra", "ladder", "ladder:skewed", "ladder:paired"}
 
 
@@ -89,7 +90,7 @@ def overpass_query(tile: Tile, crs: str) -> str:
     west, east = min(c[0] for c in corners), max(c[0] for c in corners)
     bbox = f"{south:.6f},{west:.6f},{north:.6f},{east:.6f}"
     return (f'[out:json][timeout:90];(way["highway"]({bbox});way["amenity"="parking"]({bbox});'
-            f'relation["amenity"="parking"]({bbox}););(._;>;);out body;')
+            f'relation["amenity"="parking"]({bbox});node["highway"="street_lamp"]({bbox}););(._;>;);out body;')
 
 
 def fetch(tile: Tile, crs: str) -> dict:
@@ -308,6 +309,18 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
                              "evidence": f"OpenStreetMap crossing node {ident} on way {road['id']}, {style}; "
                              f"across the inferred {width:g} m carriageway, dimensions are MUTCD priors"})
         crosswalks += 1
+    for ident, node_tag in node_tags.items():
+        if node_tag.get("highway") != "street_lamp" or ident not in nodes:
+            continue
+        x, y = nodes[ident][0] - cx, nodes[ident][1] - cy
+        if max(abs(x), abs(y)) > half:
+            continue
+        height = _metres(str(node_tag.get("height", "")))
+        features.append({"id": f"osm-lamp-{ident}", "type": "light_pole", "point": [round(x, 3), round(y, 3)],
+                         "height_m": height or LAMP_HEIGHT_M, "heading_deg": 0, "arms": 2,
+                         "confidence": TAG_CONFIDENCE if height else INFERRED_CONFIDENCE,
+                         "evidence": f"OpenStreetMap street lamp node {ident}; height "
+                         + ("from its height tag" if height else f"{LAMP_HEIGHT_M:g} m prior")})
     # The mapped boundary limits where to interpret photo features as lot paint or planted islands. It is not
     # itself a paved polygon: never paint over an island, lot entrance or a road crossing the lot.
     parking = lots.intersection(tile_box).difference(taken)

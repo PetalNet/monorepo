@@ -96,6 +96,15 @@ namespace
 		{TEXT("lamp_dark"), {FLinearColor(.025f, .029f, .033f), .4f, .2f, 0}},
 		{TEXT("net"), {FLinearColor(.32f, .34f, .32f), .9f, 0, 0}},
 		{TEXT("chainlink"), {FLinearColor(.26f, .28f, .29f), .6f, .8f, 0}},
+		// Lot dressing (streetscape.py lot_dressing): appearance priors for props, not measurements.
+		{TEXT("dumpster_green"), {FLinearColor(.025f, .09f, .045f), .55f, .3f, 0}},
+		{TEXT("rubber"), {FLinearColor(.018f, .018f, .019f), .9f, 0, 0}},
+		{TEXT("glass"), {FLinearColor(.012f, .014f, .016f), .08f, 0, 0}},
+		{TEXT("car_white"), {FLinearColor(.70f, .70f, .69f), .3f, 0, 0}},
+		{TEXT("car_silver"), {FLinearColor(.42f, .43f, .44f), .3f, .6f, 0}},
+		{TEXT("car_black"), {FLinearColor(.02f, .02f, .022f), .3f, 0, 0}},
+		{TEXT("car_red"), {FLinearColor(.35f, .02f, .02f), .3f, 0, 0}},
+		{TEXT("car_blue"), {FLinearColor(.03f, .07f, .22f), .3f, 0, 0}},
 	};
 
 	// Paved finishes whose meshes may carry a per-vertex photo tint (streetscape.py TINT_MATERIALS).
@@ -1469,6 +1478,7 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 		double North;
 		bool bCollision;
 		bool bAnchored;
+		FString Origin;
 		FString MaterialKey() const
 		{
 			return FString::Printf(TEXT("%s|%s|%.17g|%.17g|%.17g|%.17g|%.17g|%.17g"),
@@ -1506,6 +1516,14 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 		if (!Finish && !bDecal)
 		{
 			Error = TEXT("unknown streetscape finish: ") + Name;
+			return false;
+		}
+		// Generated props say how they were placed: rule fill or invented clutter, never evidence.
+		FString Origin;
+		if (Row->HasField(TEXT("origin")) && (!Row->TryGetStringField(TEXT("origin"), Origin)
+			|| (Origin != TEXT("rule") && Origin != TEXT("invented"))))
+		{
+			Error = FString::Printf(TEXT("streetscape mesh %d: origin must be rule or invented"), Index);
 			return false;
 		}
 		TArray<double> Anchor;
@@ -1695,7 +1713,7 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 		}
 		if (Description.Triangles().Num() > 0) Pending.Add({MoveTemp(Description), Name, Image, Heading, StripeWidth,
 			bRegistered ? Bounds[2] - Bounds[0] : 0, bRegistered ? Bounds[3] - Bounds[1] : 0,
-			bRegistered ? Bounds[0] : 0, bRegistered ? Bounds[3] : 0, bCollision, bAnchored});
+			bRegistered ? Bounds[0] : 0, bRegistered ? Bounds[3] : 0, bCollision, bAnchored, Origin});
 	}
 	if (Pending.IsEmpty() && FeatureCount > 0 && !bLandscapeOnly)
 	{
@@ -1767,6 +1785,12 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 		Actor->SetActorLabel(FString::Printf(TEXT("EnvGenStreetscape_%04d_%s"), Index, *Name));
 		Actor->Tags.Add(EnvGenStandingTag());
 		if (!bAnchored && !bCollision) Actor->Tags.Add(FName(TEXT("EnvGenPaving")));
+		if (!Item.Origin.IsEmpty())
+		{
+			// Procedural props can be found and hidden together, apart from evidence-backed ones.
+			Actor->Tags.Add(FName(TEXT("EnvGenProcedural")));
+			Actor->Tags.Add(FName(*(TEXT("EnvGenOrigin_") + Item.Origin)));
+		}
 		Actors.Add(Actor);
 		auto* Component = Actor->GetStaticMeshComponent();
 		Component->SetMobility(EComponentMobility::Static);

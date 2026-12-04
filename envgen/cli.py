@@ -17,6 +17,9 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("site", type=Path, help="path to site.json")
     build_parser.add_argument("--out", type=Path, required=True, help="directory for build artifacts")
     build_parser.add_argument("--cache", type=Path, help="directory for fetched sources (default: OUT/cache)")
+    build_parser.add_argument(
+        "--lot-dressing", choices=("none", "evidence", "rule", "invented"), default="invented",
+        help="parking lot props to add: evidence only, plus rule-based fill, plus invented clutter (default)")
     build_parser.add_argument("--internal-build", action="store_true", help="allow restricted sources; never package this level for distribution")
     coverage = commands.add_parser("coverage", help="write a per-cell JSON inventory to stdout")
     coverage.add_argument("catalog", type=Path, help="local source records grouped by role")
@@ -77,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         from .build import build
 
-        manifest = build(args.site, args.out, args.cache, internal_build=args.internal_build)
+        manifest = build(args.site, args.out, args.cache, internal_build=args.internal_build,
+                         lot_dressing=args.lot_dressing)
     except (SiteError, FileNotFoundError, RuntimeError) as error:
         print(f"envgen: {error}", file=sys.stderr)
         return 1
