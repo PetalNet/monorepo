@@ -396,18 +396,13 @@ void FStyle::AddDetails(const TArray<TArray<FVector2D>>& Rings, double RoofZ, co
 				Box(World(Middle, (DoorGround+16+StepBottom)*0.5)+Out*75, Tangent, Out, FVector(240, 160, DoorGround+16-StepBottom), ConcreteColour, Emit);
 			}
 			if (Role == TEXT("utility")) { continue; }
-			// An aerial footprint cannot measure windows. Use narrower openings on house ends and wider
-			// paired lights on the long walls of broad houses; keep institutional bays unchanged.
-			const bool bHouse = Role == TEXT("residential");
-			const bool bEnd = bHouse && FMath::Abs(FVector2D::DotProduct(Direction, Along)) < 0.5;
-			const double WindowRatio = !bHouse ? 1.0 : bEnd ? 0.68 : FMath::Clamp(WidthM / 10.0, 0.8, 1.35);
-			const double Spacing = bHouse ? 2.0 + 1.2 * WindowRatio : 3.6;
+			const double Spacing = Role == TEXT("residential") ? 3.2 : 3.6;
 			const int32 Bays = FMath::FloorToInt(Length/Spacing);
 			for (int32 Bay = 0; Bay < Bays; ++Bay)
 			{
 				const double Distance = Length*(Bay+0.5)/Bays;
 				const FVector2D Point = A+Direction*Distance;
-				const auto WallTop = WallOffsetM(Point, Direction, 0.78 * WindowRatio);
+				const auto WallTop = WallOffsetM(Point, Direction, 0.78);
 				if (!WallTop.IsSet()) { continue; }
 				const double Base = Ground(Point.X, Point.Y), Top = RoofZ+WallTop.GetValue()*100;
 				const int32 Floors = FMath::Clamp(FMath::FloorToInt((Top-Base)/300), 1, 5);
@@ -421,12 +416,12 @@ void FStyle::AddDetails(const TArray<TArray<FVector2D>>& Rings, double RoofZ, co
 					const FVector At = World(Point, Z)+Out*7;
 					for (const double Side : {-1.0, 1.0})
 					{
-						Box(At+Tangent*(Side*(64*WindowRatio+4.25)), Tangent, Out, FVector(8.5, 14, 155*Scale), Trim, Emit);
-						Box(At+FVector(0, 0, Side*73*Scale), Tangent, Out, FVector(128*WindowRatio, 14, 9*Scale), Trim, Emit);
+						Box(At+Tangent*(Side*68.25), Tangent, Out, FVector(8.5, 14, 155*Scale), Trim, Emit);
+						Box(At+FVector(0, 0, Side*73*Scale), Tangent, Out, FVector(128, 14, 9*Scale), Trim, Emit);
 					}
-					Box(At+Out*3, Tangent, Out, FVector(128*WindowRatio, 5, 137*Scale), Window, Emit);
-					if (!bEnd) { Box(At+Out*6, Tangent, Out, FVector(4, 5, 140*Scale), DarkMetal, Emit); }
-					Box(At-FVector(0, 0, 81*Scale)+Out*10, Tangent, Out, FVector(156*WindowRatio, 30, 9*Scale), Trim, Emit);
+					Box(At+Out*3, Tangent, Out, FVector(128, 5, 137*Scale), Window, Emit);
+					Box(At+Out*6, Tangent, Out, FVector(4, 5, 140*Scale), DarkMetal, Emit);
+					Box(At-FVector(0, 0, 81*Scale)+Out*10, Tangent, Out, FVector(156, 30, 9*Scale), Trim, Emit);
 				}
 			}
 		}

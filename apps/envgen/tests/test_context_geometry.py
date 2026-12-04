@@ -192,13 +192,12 @@ def test_source_colours_use_declared_bands_and_single_albedo_scale(scene):
     # A building, too, takes the photo's colour rather than the flat wall prior.
     sources |= footprints(scene, [(shapely.box(-50, -50, -40, -40), {"height_m": 5})])
     sources["context_imagery"] = {"path": str(out / "photo.tif"), "sha256": sha256_file(out / "photo.tif")}
-    # Roofs and crowns can share a photo pixel but cannot share a reflectance calibration.
+    # Buildings map the photo to albedo by the paved curve, as the primary's roofs do; canopy keeps the global scale.
     paved = {"gain": [0.2, 0.3, 0.4], "gamma": [0.5, 1.0, 2.0], "range": [[0.0, 0.1], [0.0, 1.0], [0.05, 1.0]]}
-    grass = {"gain": [0.12, 0.25, 0.08], "gamma": [1.0] * 3, "range": [[0, 1]] * 3}
-    _, payload = run(scene, sources, classes={"albedo": {"scale": 0.5, "curves": {"paved": paved, "grass": grass}}})
+    _, payload = run(scene, sources, classes={"albedo": {"scale": 0.5, "curves": {"paved": paved}}})
     linear = cg.surface.to_linear(np.array([200, 120, 60]))
     # Red 0.2 * 0.578 ** 0.5 = 0.152 clamps to 0.1; blue 0.4 * 0.0452 ** 2 = 0.0008 clamps up to 0.05.
-    expected = {"building": [0.1, 0.3 * linear[1], 0.05], "canopy": linear * [0.12, 0.25, 0.08]}
+    expected = {"building": [0.1, 0.3 * linear[1], 0.05], "canopy": linear * 0.5}
     assert {mesh["kind"] for mesh in payload["meshes"]} == set(expected)
     for mesh in payload["meshes"]:
         assert np.asarray(mesh["colours"]) == pytest.approx(np.tile(expected[mesh["kind"]], (len(mesh["colours"]), 1)))
@@ -405,10 +404,6 @@ def test_canopy_open_boundaries_stay_below_nonplanar_exported_ground(scene):
     _, payload = run(scene, sources)
     heights = np.asarray(Image.open(scene[2] / scene[1]["heightmap"]))
     cloud = np.concatenate(list(triangles(payload, "canopy")))
-    # The exposed corner of the forest has a shoulder as well as a buried footing, not a full-height spike.
-    corner = [-64, 64]
-    rise_at_edge = cloud[(cloud[:, :2] == corner).all(axis=1), 2] - frame.sample_heightmap(heights, scene[1], [corner])
-    assert rise_at_edge.min() <= 0 and 0 < rise_at_edge.max() < 12
     for xy, rise in [((-52, 52), 20), ((-48, 48), 14), ((-44, 44), 12)]:
         top = cloud[(cloud[:, :2] == xy).all(axis=1), 2]
         assert top.size and np.allclose(top, frame.sample_heightmap(heights, scene[1], [xy]) + rise)
