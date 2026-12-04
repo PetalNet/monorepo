@@ -26,7 +26,7 @@ from .acquire import sha256_file
 from .site import Tile
 
 SETTINGS = {
-    "version": 7,
+    "version": 8,
     "boundary_tolerance_m": frame.BOUNDARY_TOLERANCE_M,
     "canopy_cell_m": 32.0,
     "support_cell_m": 8.0,
@@ -44,9 +44,10 @@ SETTINGS = {
     "footprint_settings": buildings.SETTINGS,
     "wall_albedo_prior": 0.25,  # only where the context imagery does not cover a footprint
     "canopy_albedo_prior": [0.08, 0.16, 0.06],
-    "canopy_shape": "continuous surface over support cells: each cell's centre at its own height, interior corners the mean of their cells",
+    "canopy_colour": "use the fitted vegetation reflectance curve when available",
+    "canopy_shape": "continuous crown tops over support cells; exposed shoulders at two thirds of the adjacent mean height (shape prior)",
     "canopy_height": "conservative (minimum) CHM per support cell",
-    "canopy_base": "forest-edge corners buried below terrain; edges follow terrain triangles",
+    "canopy_base": "a skirt on exposed edges meets the terrain at terrain triangle boundaries",
 }
 
 
@@ -171,15 +172,12 @@ class _Ground:
         return heights
 
 
-def _wall_ring(ring, context, *, buried=None):
+def _wall_ring(ring, context, *, closed=True):
     """Split ground-contact edges at terrain triangles and the wall length limit."""
     spacing = np.asarray(context["scale"][:2][::-1]) / 100
     low = np.asarray(context["location_cm"][:2][::-1]) / 100
     points = []
-    for i, (first, last) in enumerate(zip(ring, [*ring[1:], ring[0]], strict=True)):
-        if buried is not None and not (buried[i] and buried[(i + 1) % len(ring)]):
-            points.append(first)
-            continue
+    for first, last in zip(ring, [*ring[1:], ring[0]] if closed else ring[1:]):
         first, last = np.asarray(first), np.asarray(last)
         a, b = (first - low) / spacing, (last - low) / spacing
         cuts = {0.0}
@@ -195,7 +193,11 @@ def _wall_ring(ring, context, *, buried=None):
             point = first + t * (last - first)
             if not points or np.linalg.norm(point - points[-1]) > SETTINGS["wall_merge_epsilon_m"]:
                 points.append(point.tolist())
-    if len(points) > 1 and np.linalg.norm(np.asarray(points[-1]) - points[0]) <= SETTINGS["wall_merge_epsilon_m"]:
+    if not closed:
+        if np.linalg.norm(np.asarray(points[-1]) - ring[-1]) <= SETTINGS["wall_merge_epsilon_m"]:
+            points.pop()
+        points.append(ring[-1])
+    elif len(points) > 1 and np.linalg.norm(np.asarray(points[-1]) - points[0]) <= SETTINGS["wall_merge_epsilon_m"]:
         points.pop()
     return points
 
@@ -284,15 +286,14 @@ def _canopy_support(site, sources, exclusion, cutoff):
 
 
 def _corner_rise(support, heights):
-    """Canopy height at each support-cell corner, (rows + 1, cols + 1): the mean of the four cells around an interior
-    corner, and buried below ground where any of the four is open, so a forest's edge meets the terrain."""
+    """Keep even an isolated crown broad at the shoulder, instead of tapering its entire height to a point."""
     padded = np.pad(np.where(support, heights, np.nan), 1, constant_values=np.nan)
     around = np.stack([padded[:-1, :-1], padded[:-1, 1:], padded[1:, :-1], padded[1:, 1:]])
-    inside = np.all(np.isfinite(around), axis=0)
-    return np.where(inside, np.nanmean(np.where(inside, around, 0), axis=0), -SETTINGS["bury_m"])
+    count = np.isfinite(around).sum(axis=0)
+    return np.nansum(around, axis=0) / np.maximum(count, 1) * np.where(count == 4, 1.0, 2 / 3)
 
 
-def _canopy_surface(rows, cols, heights, rise, transform, centre, ground, meshes, colour):
+def _canopy_surface(rows, cols, support, heights, rise, transform, centre, ground, meshes, colour):
     """One fan per support cell: the centre at the cell's own height, the ring bilinear between corner heights.
 
     Adjacent cells share corners, so a forest is one continuous canopy that follows the measured heights at the
@@ -303,18 +304,25 @@ def _canopy_surface(rows, cols, heights, rise, transform, centre, ground, meshes
         size = transform.a
         ring = [(west, north), (west, north + transform.e), (west + size, north + transform.e), (west + size, north)]
         corner = rise[r:r + 2, c:c + 2]
-        # NW, SW, SE, NE. Both cells sharing an edge make the same subdivision decision.
-        buried = corner[[0, 1, 1, 0], [0, 0, 1, 1]] < 0
-        ring = np.asarray(_wall_ring((np.asarray(ring) - centre).tolist(), ground.context, buried=buried))
-        u = np.clip((ring[:, 0] + centre[0] - west) / size, 0, 1)
-        v = np.clip((north - (ring[:, 1] + centre[1])) / -transform.e, 0, 1)
-        lift = (corner[0, 0] * (1 - u) * (1 - v) + corner[0, 1] * u * (1 - v)
-                + corner[1, 0] * (1 - u) * v + corner[1, 1] * u * v)
+        ring = np.asarray(ring) - centre
+        lift = corner[[0, 1, 1, 0], [0, 0, 1, 1]]
         middle = np.array([west + size / 2, north + transform.e / 2]) - centre
         xy = np.vstack([ring, middle])
         z = ground.sample(xy) + np.append(lift, float(heights[r, c]))
         n = len(ring)
         meshes.add("canopy", np.column_stack((xy, z)), [[i, (i + 1) % n, n] for i in range(n)], colour)
+        for i, (dr, dc) in enumerate(((0, -1), (1, 0), (0, 1), (-1, 0))):
+            rr, cc = r + dr, c + dc
+            if 0 <= rr < support.shape[0] and 0 <= cc < support.shape[1] and support[rr, cc]:
+                continue
+            j = (i + 1) % n
+            # Subdivide only the skirt's bottom, where it follows the landscape diagonals. Its upper edge
+            # shares the roof's two vertices; there are no T-junctions at the shoulder.
+            base = _wall_ring([ring[i].tolist(), ring[j].tolist()], ground.context, closed=False)
+            bottom = np.column_stack((base, ground.sample(base) - SETTINGS["bury_m"]))
+            vertices = np.vstack(([*ring[i], z[i]], [*ring[j], z[j]], bottom))
+            triangles = [[1, 0, 2], *[[1, k, k + 1] for k in range(2, len(vertices) - 1)]]
+            meshes.add("canopy", vertices, triangles, colour)
 
 
 def validate(payload):
@@ -428,6 +436,7 @@ def build(site, sources, context, primary_buildings, primary_trees, classes, out
     if support is not None:
         block = round(SETTINGS["canopy_cell_m"] / SETTINGS["support_cell_m"])
         rise = _corner_rise(support, heights)
+        vegetation_curve = classes.get("albedo", {}).get("curves", {}).get(surface.GRASS)
         represented = 0.0
         # Colour and the report stay per block of cells; the surface itself is continuous across blocks.
         for row in range(0, support.shape[0], block):
@@ -444,8 +453,8 @@ def build(site, sources, context, primary_buildings, primary_trees, classes, out
                     polygon = shapely.union_all(cells)
                     height = float(np.median(heights[rs, cs]))
                     colour, provenance = _photo_colour(polygon, photo, photo_transform, classes,
-                                                       SETTINGS["canopy_albedo_prior"], "support")
-                    _canopy_surface(rs, cs, heights, rise, transform, centre, ground, meshes, colour)
+                                                       SETTINGS["canopy_albedo_prior"], "support", vegetation_curve)
+                    _canopy_surface(rs, cs, support, heights, rise, transform, centre, ground, meshes, colour)
                     represented += polygon.area
                     canopy["clusters"].append({"cell": [row // block, col // block], "shape": "canopy-surface",
                                                "support_area_m2": polygon.area, "represented_area_m2": polygon.area,
