@@ -304,9 +304,10 @@ overlapping, independently offset samples. This avoids mixing unrelated colour f
 map up close while breaking distant repeats. Scan colour fades from full strength within 15 m
 to 20% beyond 100 m, allowing the photo's broad pattern to dominate at distance.
 
-The fine photographic ratio and recycled grain fade toward neutral near the camera, using a 20% share within
-3 m and full share beyond 20 m. Native masks, growth and low-frequency colour remain in place; the registered
-material scans supply the close surface structure. The distance and share are visual priors.
+The fine photographic ratio and recycled grain use a 15% share within 20 m and full share beyond 100 m.
+Without registered survey colour the ground also blends from its class mean to its aerial tint over that
+distance. Native masks and growth remain in place; material scans supply the close surface structure.
+The distance and share are visual priors.
 
 The ground colour also carries the detail ratio (`detail_ratio.png`): each 0.5 m pixel of the photo divided by the
 12 m low-pass of its own class's sunlit ground, in linear light, stored as a power of two (8 bits, 127 steps per
@@ -597,7 +598,9 @@ Measured paving, field markings and props can be supplied through the optional
 grass from paving without storing site annotations in this repository. Where no surveyed outlines exist,
 `envgen roads` writes one from OpenStreetMap: widths come from `width` tags, else lanes, service type or class
 defaults, and every width not from a tag is labelled inferred. Parking aisles are left out and service roads are cut
-out of `amenity=parking` areas, so lots keep their imagery. Asphalt and concrete take a per-vertex tint from the
+out of `amenity=parking` areas. Within the remaining lot polygons, visible planted-island edges can supply
+inferred curb segments, and narrow bright lines can supply paint. No grid of bays is assumed.
+Asphalt and concrete take a light per-vertex tint from the
 photo, relative to the material's visible median. Ground hidden in the cover stage's shadow mask keeps neutral tint,
 and anchored props keep their own finish. Before generating tint or ground detail, the vehicle stage looks for
 car-sized outliers and adjoining shadows on exposed paving and lawns. On a lawn it requires a compact body with
