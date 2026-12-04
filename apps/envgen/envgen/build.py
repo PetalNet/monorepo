@@ -894,25 +894,18 @@ def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, classes: dict
         ground &= ~standing
     elif roofs is not None:
         ground &= ~_sample_cells(roofs, pixels)
-    labels = _sample_cells(read_weights(out, layers).argmax(axis=0), pixels)
+    weights = np.rint(255 * read_weights(out, layers)).astype(np.uint8)
+    vertex_labels = weights.argmax(axis=0)
+    labels = _sample_cells(vertex_labels, pixels)
     # Classify the ground under a small opaque object by its neighbourhood, not its paint colour.
     radius = max(1, round(3 / spacing))
     support = np.stack([ndimage.uniform_filter((ground & (labels == i)).astype(np.float32), 2 * radius + 1)
                         for i in range(len(names))]).argmax(axis=0)
-    mask = np.zeros_like(ground)
-    share = {}
-    filled = photo
-    for i, name in enumerate(names):
-        if name in (surface.PAVED, surface.GRASS):
-            own = ground & (support == i)
-            # A light or dark patch of grass is not itself evidence for a car on a lawn. Require a body
-            # classified as nonvegetation inside a grass neighbourhood, then fill its adjoining shadow too.
-            body = labels != i if name == surface.GRASS else None
-            if body is not None and not (body & own).any():
-                continue
-            filled, detected = vehicles.remove(filled, own, spacing, lawn_body=body)
-            mask |= detected
-            share[name] = float(detected.sum() / max(1, own.sum()))
+    grounds = {name: ground & (support == i) for i, name in enumerate(names) if name in (surface.PAVED, surface.GRASS)}
+    lawn = (grounds[surface.GRASS], labels != names.index(surface.GRASS)) if surface.GRASS in grounds else None
+    paved = grounds[surface.PAVED] if surface.PAVED in grounds else np.zeros_like(ground)
+    filled, mask = vehicles.remove(photo, paved, spacing, lawn=lawn)
+    share = {name: float((mask & own).sum() / max(1, own.sum())) for name, own in grounds.items()}
     encoded = surface.to_encoded(filled).astype(np.float32)
     encoded[:, gaps] = np.nan
     with rasterio.open(
@@ -923,15 +916,15 @@ def build_vehicles(tile: Tile, crs: str, imagery: Path, out: Path, classes: dict
         file.write(encoded)
     Image.fromarray(mask.astype(np.uint8) * 255).save(out / "vehicle_mask.png")
     replacements = {}
-    repair = _sample_cells(mask & (labels != support), tile.vertices)
+    repair = _sample_cells(mask, tile.vertices)
     if repair.any() and not classes["fallback_weights"]:
-        # Survey sites supply their own registered masks. Else correct the material as well as its tint.
-        underlying = _sample_cells(support, tile.vertices)
-        weights = np.rint(255 * read_weights(out, layers)).astype(np.uint8)
+        # Rebuild the same soft material boundary as unobstructed ground, but only write inside the footprint.
+        vertex_labels[repair] = _sample_cells(support, tile.vertices)[repair]
+        restored = surface.weights(vertex_labels, len(names), tile.quad_m)
         corrected, unreal = [], []
         for i, layer in enumerate(layers):
             weight = weights[i]
-            weight[repair] = 255 * (underlying[repair] == i)
+            weight[repair] = restored[i][repair]
             unreal.append(frame.to_unreal_layout(weight))
             name = f"ground_clean_{layer['name']}.png"
             Image.fromarray(unreal[-1]).save(out / name)
@@ -1811,7 +1804,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             DETAIL_PIXELS,
             vehicles.VERSION,
             [vehicles.BACKGROUND_M, vehicles.MIN_STOPS, vehicles.OPEN_M, vehicles.MIN_AREA_M2, vehicles.MAX_AREA_M2,
-             vehicles.GROW_M, vehicles.MIN_PAVED_SHARE],
+             vehicles.GROW_M, vehicles.SHADOW_REACH_M, vehicles.MIN_PAVED_SHARE],
         ),
         lambda: build_vehicles(tile, site.crs, imagery, out, classes, imagery_bands(site.imagery)[0],
                                covering, roofs),
