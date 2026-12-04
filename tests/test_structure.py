@@ -181,8 +181,8 @@ def test_a_new_elevation_model_with_lidar_reruns_the_colour_map_too(tmp_path):
     h.write_dem(tmp_path / "dem.tif", function=lambda e, n: h.plane(e, n) + 8)
     manifest = build(site, out)
 
-    # Vehicle removal reads the photo and the class weights, which the higher ground leaves unchanged.
-    assert manifest["stages_reused"] == ["vehicles"]
+    # Vehicle removal must recheck newly exposed ground even when the photo hasn't changed.
+    assert manifest["stages_reused"] == []
     assert manifest["cover"]["covered_fraction"] == 0
 
 

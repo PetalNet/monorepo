@@ -599,10 +599,11 @@ grass from paving without storing site annotations in this repository. Where no 
 defaults, and every width not from a tag is labelled inferred. Parking aisles are left out and service roads are cut
 out of `amenity=parking` areas, so lots keep their imagery. Asphalt and concrete take a per-vertex tint from the
 photo, relative to the material's visible median. Ground hidden in the cover stage's shadow mask keeps neutral tint,
-and anchored props keep their own finish. Parked
-vehicles are taken out of the photo over paving before the macro colour, the detail ratio and that tint read it
-(`imagery_clean.tif`): blobs well off the local pavement tone, car-sized and wider than paint, filled from the clean
-pavement around them.
+and anchored props keep their own finish. Before generating tint or ground detail, the vehicle stage looks for
+car-sized outliers and adjoining shadows on exposed paving and lawns. On a lawn it requires a compact body with
+nonvegetated pixels. `vehicle_mask.png` is the inferred removal mask (north up), not an inventory of confirmed
+vehicles. Each hole takes the tint of its surrounding class in `imagery_clean.tif`; unsurveyed ground also takes
+that class's material. No vehicle meshes are generated.
 
 `unreal/Plugins/EnvGen` is one plugin with two modules.
 
