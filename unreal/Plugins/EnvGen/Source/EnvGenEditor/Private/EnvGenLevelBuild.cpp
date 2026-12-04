@@ -2094,7 +2094,7 @@ return ((float3((float2(1.6,0.65)*sway+lean)*tip,0) + float3(0,0,(Here.z-BladeRo
 		FCustomInput& PhotoCamera = PhotoShare->Inputs.AddDefaulted_GetRef();
 		PhotoCamera.InputName = TEXT("Eye");
 		PhotoCamera.Input.Connect(0, GroundEye);
-		PhotoShare->Code = TEXT("return lerp(0.2,1.0,smoothstep(300,2000,distance(Here,Eye)));");
+		PhotoShare->Code = TEXT("return lerp(0.15,1.0,smoothstep(2000,10000,distance(Here,Eye)));");
 		UMaterialExpressionMultiply* MacroAlbedo = Node<UMaterialExpressionMultiply>(Material, -700, 0);
 		MacroAlbedo->A.Connect(0, Sample(Material, Macro, Quads, SAMPLERTYPE_Color, 0));
 		MacroAlbedo->ConstB = AlbedoScale;
@@ -2498,6 +2498,17 @@ return float4(dx,dy);
 			DetailAmount->Alpha.Connect(0, DetailShare);
 			UMaterialExpressionMultiply* Albedo = Node<UMaterialExpressionMultiply>(Material, -200, Y);
 			UMaterialExpression* LayerBase = Layer.Name == GrassLayer && GrassBase ? GrassBase : Base;
+			if (!Survey && !OrthoColour)
+			{
+				// At close range the class supplies the finish; only a light tint comes from the aerial image.
+				auto* ClassAlbedo = Node<UMaterialExpressionConstant3Vector>(Material, -600, Y - 200);
+				ClassAlbedo->Constant = Layer.MeanColour;
+				auto* Tinted = Node<UMaterialExpressionLinearInterpolate>(Material, -400, Y - 200);
+				Tinted->A.Connect(0, ClassAlbedo);
+				Tinted->B.Connect(0, LayerBase);
+				Tinted->Alpha.Connect(0, PhotoShare);
+				LayerBase = Tinted;
+			}
 			if (NativeColour && Layer.OrthoMean)
 			{
 				UMaterialExpressionConstant3Vector* PhotoMean = Node<UMaterialExpressionConstant3Vector>(Material, -600, Y - 300);

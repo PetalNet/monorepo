@@ -138,6 +138,8 @@ float aggregate=lerp(.5,n.hash(floor(q*140)),visible);
 float modulation=.90+.14*broad+.12*(aggregate-.5);
 float crack=0;
 if (%d==1) {
+ float stones=lerp(.5,n.value(q*35),1-smoothstep(.25,1.,length(fwidth(q*35))));
+ modulation*=.78+.40*stones+.10*(wear-.5);
  float2 warp=q+float2(sin(q.y*.8),sin(q.x*.7))*.24;
  float2 seam=abs(frac(warp/4)-.5)*4;
  float fw=max(length(fwidth(q)),.0001);
@@ -145,7 +147,7 @@ if (%d==1) {
  modulation*=1-.62*crack;
 }
 if (%d==2) {
- float2 joint=abs(frac(q/3)-.5)*3;
+ float2 joint=abs(frac(q/1.5)-.5)*1.5;
  float fw=max(length(fwidth(q)),.0001);
  crack=(1-smoothstep(max(0.,.012-fw),.012+fw,min(joint.x,joint.y)))*min(1.,.012/fw);
  modulation*=1-.48*crack;
@@ -170,7 +172,7 @@ float fade=.84+.12*grain;
 colour=lerp(float3(.065,.08,.0375)*modulation,colour,fade);
 #endif
 #if %d
-colour*=float3(TintRG.x,TintRG.y,TintB.x);
+colour*=lerp(float3(1,1,1),float3(TintRG.x,TintRG.y,TintB.x),.20);
 #endif
 return float4(colour,saturate(%.5f+.08*(wear-.5)+.08*crack));
 )HLSL"), Finish.Pattern, Finish.Pattern, Finish.Pattern, Finish.Pattern, Finish.Pattern,
@@ -1844,7 +1846,7 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 		MaterialPriors->SetObjectField(Pair.Key, Values);
 	}
 	MaterialPriors->SetNumberField(TEXT("aggregate_cells_per_m"), 140);
-	MaterialPriors->SetNumberField(TEXT("concrete_joint_spacing_m"), 3);
+	MaterialPriors->SetNumberField(TEXT("concrete_joint_spacing_m"), 1.5);
 	MaterialPriors->SetNumberField(TEXT("asphalt_crack_spacing_m"), 4);
 	Receipt->SetObjectField(TEXT("streetscape_material_priors"), MaterialPriors);
 	return true;

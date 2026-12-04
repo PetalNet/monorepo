@@ -15,6 +15,7 @@ import math
 import re
 import urllib.parse
 import urllib.request
+from collections import defaultdict
 
 from pyproj import Transformer
 from shapely import union_all
@@ -174,6 +175,14 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
     order = list(CLASSES)
     # Major ways first; each later surface gives up what earlier ones cover, so a junction is one material.
     roads.sort(key=lambda w: (order.index(w["tags"]["highway"]), w["id"]))
+    ends = defaultdict(list)
+    through = set()
+    for road in roads:
+        ids = road["nodes"]
+        through.update(ids[1:-1])
+        if len(ids) >= 2:
+            for end, near in ((ids[0], ids[1]), (ids[-1], ids[-2])):
+                ends[end].append((road, near))
     taken = Polygon()
     tile_box = box(-half, -half, half, half)
     features, widths = [], {"tag": 0, "lanes": 0, "service": 0, "class": 0}
@@ -187,6 +196,31 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
         width, basis = _width(tags)
         finish = SURFACES.get(tags.get("surface"), CLASSES[tags["highway"]][1])
         shape = LineString(points).buffer(width / 2, cap_style="flat", join_style="mitre", mitre_limit=2.0)
+        tapered = False
+        for end in (way["nodes"][0], way["nodes"][-1]):
+            if basis == "tag" or end in through or len(ends[end]) != 2 or end not in nodes:
+                continue
+            (a, near), (b, far) = ends[end]
+            if a is not way:
+                b, near, far = a, far, near
+            other_width, _ = _width(b["tags"])
+            if b is way or b["tags"]["highway"] != tags["highway"] or other_width <= width or near not in nodes or far not in nodes:
+                continue
+            # Only a nearly straight continuation, not a turn or an intersection. Use the wider way's end
+            # section and taper into the inferred narrow width within the first segment.
+            x, y = nodes[end][0] - cx, nodes[end][1] - cy
+            dx, dy = nodes[near][0] - nodes[end][0], nodes[near][1] - nodes[end][1]
+            fx, fy = nodes[end][0] - nodes[far][0], nodes[end][1] - nodes[far][1]
+            length, other_length = math.hypot(dx, dy), math.hypot(fx, fy)
+            if min(length, other_length) == 0 or dx*fx + dy*fy < .95*length*other_length:
+                continue
+            dx, dy, fx, fy = dx/length, dy/length, fx/other_length, fy/other_length
+            run = min(length/2, 4*(other_width-width))
+            ex, ey = x+dx*run, y+dy*run
+            shape = shape.union(Polygon([(x-fy*other_width/2, y+fx*other_width/2),
+                                         (x+fy*other_width/2, y-fx*other_width/2),
+                                         (ex+dy*width/2, ey-dx*width/2), (ex-dy*width/2, ey+dx*width/2)]))
+            tapered = True
         shape = shape.intersection(tile_box)
         if tags["highway"] == "service" and not lots.is_empty and shape.intersects(lots):
             shape = shape.difference(lots)
@@ -203,6 +237,8 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
             "service": f"inferred from the service={tags.get('service')} default",
             "class": f"inferred from the highway={tags['highway']} class default",
         }[basis]
+        if tapered:
+            source += "; transition to a wider continuation inferred, length up to four times the width change"
         for index, piece in enumerate(pieces):
             ring = [[round(min(max(x, -half), half), 3), round(min(max(y, -half), half), 3)]
                     for x, y in list(piece.simplify(0.05).exterior.coords)[:-1]]
@@ -216,6 +252,18 @@ def inventory(osm: dict, tile: Tile, crs: str) -> tuple[dict, dict]:
                     "evidence": f"OpenStreetMap way {way['id']} centreline, highway={tags['highway']}; {source}",
                 }
             )
+    # The mapped boundary limits where to interpret photo features as lot paint or planted islands. It is not
+    # itself a paved polygon: never paint over an island, lot entrance or a road crossing the lot.
+    parking = lots.intersection(tile_box).difference(taken)
+    polygons = [parking] if parking.geom_type == "Polygon" else getattr(parking, "geoms", [])
+    for part in polygons:
+        if part.geom_type != "Polygon" or part.area < MIN_AREA_M2:
+            continue
+        for piece in _simple(part):
+            if piece.area >= MIN_AREA_M2:
+                features.append({"id": f"osm-parking-area-{len(features)}", "type": "parking_area",
+                                 "ring": list(map(list, piece.exterior.coords[:-1])), "confidence": TAG_CONFIDENCE,
+                                 "evidence": "OpenStreetMap surface parking outline, holes and crossing roads excluded"})
     stamp = osm.get("osm3s", {}).get("timestamp_osm_base", "unknown")
     summary = {"widths": widths, "parking_aisles_dropped": parking_aisles, "service_roads_cut_by_lots": clipped}
     return {

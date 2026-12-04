@@ -12,7 +12,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from envgen.site import SiteError, Tile
-from envgen.streetscape import build_inventory
+from envgen.streetscape import build_inventory, parking_details
 
 # Arbitrary projected origin: inventory coordinates must never be translated by it.
 TILE = Tile(10000, 20000, 1, 1260)
@@ -45,6 +45,24 @@ def build(tmp_path, features=None, raw=None, tile=TILE):
     path.write_text(json.dumps(raw if raw is not None else inventory(features)))
     stage = build_inventory(path, tile, tmp_path / "out")
     return stage, json.loads((tmp_path / "out" / "streetscape.json").read_text())
+
+
+def test_lot_segments_generate_only_visible_interior_islands_and_markings(tmp_path):
+    tile = Tile(0, 0, 1, 64)
+    parking = feature("parking_area", ring=[[-24, -24], [24, -24], [24, 24], [-24, 24]])
+    path = tmp_path / "inventory.json"
+    photo = np.full((3, 64, 64), .08, np.float32)
+    grass = np.zeros((64, 64), bool)
+    grass[16:20, 24:32] = True
+    grass[8:12, 42:50] = True  # touches the lot boundary: no evidence for an enclosed island
+    photo[:, 31:37, 40] = .48
+    photo[:, 1:6, 20] = .48  # outside the lot
+    path.write_text(json.dumps(inventory([parking, *parking_details([parking], photo, grass, tile)])))
+    stage = build_inventory(path, tile, tmp_path / "out", photo=photo)
+    assert stage["counts"] == {"curb": 1, "line": 1}
+    payload = json.loads((tmp_path / "out" / stage["file"]).read_text())
+    assert {m["material"] for m in payload["meshes"]} == {"concrete", "paint_white"}
+    assert all("inferred" in f["evidence"] for f in payload["evidence"] if f["id"].startswith("lot-detail-"))
 
 
 def triangles(payload):
