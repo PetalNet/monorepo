@@ -86,6 +86,22 @@ def test_parking_aisles_are_dropped_and_counted():
     assert aisle
 
 
+def test_inferred_lane_drop_tapers_without_changing_the_rest_of_the_road():
+    osm = Osm()
+    osm.way([(-80, 0), (0, 0)], highway="tertiary", lanes="2")
+    join = osm.elements[-1]["nodes"][-1]
+    # The ways run in opposite directions and meet at their last node.
+    narrow = osm.way([(90, 0), (0, 0)], highway="tertiary", lanes="1")
+    osm.elements[-1]["nodes"][-1] = join
+    [road] = surfaces(osm, narrow)
+    from shapely.geometry import LineString
+
+    shape = Polygon(road["ring"])
+    assert shape.intersection(LineString([(7, -5), (7, 5)])).length == pytest.approx(5.25, abs=.01)
+    assert shape.intersection(LineString([(20, -5), (20, 5)])).length == pytest.approx(3.5, abs=.01)
+    assert "transition" in road["evidence"]
+
+
 def test_service_roads_are_cut_out_of_parking_areas_but_streets_are_not():
     osm = Osm()
     osm.way([(0, -30), (60, -30), (60, 30), (0, 30)], closed=True, amenity="parking")
