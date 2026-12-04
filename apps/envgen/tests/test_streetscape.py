@@ -12,7 +12,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from envgen.site import SiteError, Tile
-from envgen.streetscape import build_inventory, parking_details
+from envgen.streetscape import build_inventory, lot_dressing, parking_details
 
 # Arbitrary projected origin: inventory coordinates must never be translated by it.
 TILE = Tile(10000, 20000, 1, 1260)
@@ -797,3 +797,46 @@ def test_tint_is_clamped_and_absent_without_a_photo_or_on_paint(tmp_path):
     assert all("tint" not in m for m in meshes if m["material"] == "paint_white")
     build_inventory(path, tile, tmp_path / "b")
     assert all("tint" not in m for m in json.loads((tmp_path / "b" / "streetscape.json").read_text())["meshes"])
+
+
+def test_lot_dressing_levels_add_rule_and_invented_props_tagged_apart_from_evidence(tmp_path):
+    tile = Tile(0, 0, 1, 128)
+    lot = feature("parking_area", ring=[[-30, -20], [30, -20], [30, 20], [-30, 20]])
+    # Two painted bay lines 2.7 m apart running north from the south edge: one stall whose head is that edge.
+    lines = [{"type": "line", "points": [[x, -19.5], [x, -14]]} for x in (0, 2.7)]
+    by_level = {}
+    for level in (("evidence",), ("evidence", "rule"), ("evidence", "rule", "invented")):
+        dressing = lot_dressing([lot], lines, None, tile, origins=level, seed=7)
+        assert dressing == lot_dressing([lot], lines, None, tile, origins=level, seed=7)
+        by_level[level[-1]] = dressing
+    [stop] = by_level["evidence"]
+    assert (stop["type"], stop["origin"]) == ("wheel_stop", "evidence")
+    assert stop["point"] == pytest.approx([1.35, -19.5 + 0.75], abs=0.01)
+    rule = [f for f in by_level["rule"] if f["origin"] == "rule"]
+    assert {f["type"] for f in rule} == {"light_pole", "wheel_stop"}
+    # No rule stop lands in the painted stall, and every rule pole keeps 6 m inside the lot.
+    assert all(math.dist(f["point"], stop["point"]) >= 2 for f in rule)
+    assert all(max(abs(f["point"][0]) - 24, abs(f["point"][1]) - 14) <= 0 for f in rule if f["type"] == "light_pole")
+    invented = {f["type"] for f in by_level["invented"] if f["origin"] == "invented"}
+    assert invented == {"parked_car", "dumpster", "pallet"}
+
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps(inventory([lot, *by_level["invented"]])))
+    stage = build_inventory(path, tile, tmp_path / "out")
+    payload = json.loads((tmp_path / "out" / stage["file"]).read_text())
+    assert payload["origins"]["evidence"] == {"wheel_stop": 1}
+    assert {m.get("origin") for m in payload["meshes"]} == {None, "rule", "invented"}
+    assert {e["origin"] for e in payload["evidence"]} == {"evidence", "rule", "invented"}
+
+
+def test_a_thin_shadow_down_sun_places_a_pole_at_its_base_with_the_height_it_implies():
+    tile = Tile(0, 0, 1, 64)
+    lot = feature("parking_area", ring=[[-25, -25], [25, -25], [25, 25], [-25, 25]])
+    photo = np.full((3, 256, 256), .3, np.float32)
+    # Sun in the west at 40 degrees: a 7 m streak running east from (-5, 3) is the shadow of a 5.87 m pole.
+    photo[:, 4 * (32 - 3) - 1 : 4 * (32 - 3) + 1, 4 * 27 : 4 * 34] = .1
+    [pole] = [f for f in lot_dressing([lot], [], photo, tile, sun=(270, 40), origins=("evidence",))
+              if f["type"] == "light_pole"]
+    assert pole["point"] == pytest.approx([-5, 3], abs=0.4)
+    assert pole["height_m"] == pytest.approx(7 * math.tan(math.radians(40)), rel=0.08)
+    assert "40.0 degrees" in pole["evidence"]
