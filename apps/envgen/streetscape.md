@@ -159,7 +159,8 @@ White paint uses a bright-pixel sRGB reference of 221, 220, 230 converted to lin
 image-based appearance calibration, not a measured intrinsic reflectance. Paint has no procedural dark
 wear modulation; extracted image marks retain their source colour. The material adds filtered 7 mm aggregate
 and broad weathering to other finishes. Concrete has 1.5 m joints; asphalt has
-sparse, warped 4 m cracks. These are generated detail, not digitized cracks. Ground offsets are 4 cm,
+sparse, warped 4 m cracks, and extra wear and aggregate contrast only where a pixel covers under about 7 cm, so
+close asphalt is not flat while flight-distance asphalt keeps its even tone. These are generated detail, not digitized cracks. Ground offsets are 4 cm,
 5 cm for track, 2.5 cm for turf and 7 cm for paint. Concrete line ribbons sit 6 cm above terrain. The 2048-pixel grass
 mask includes every touched paving or clay cell; turf leaves grass enabled. Paint leaves grass intact so subpixel lines do not carve wide bare strips.
 Chainlink has a 10 cm pitch and 2 mm wires. The engine's `DitherTemporalAA` function preserves subpixel
