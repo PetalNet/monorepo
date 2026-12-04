@@ -139,7 +139,8 @@ float modulation=.90+.14*broad+.12*(aggregate-.5);
 float crack=0;
 if (%d==1) {
  float stones=lerp(.5,n.value(q*35),1-smoothstep(.25,1.,length(fwidth(q*35))));
- modulation*=.78+.40*stones+.10*(wear-.5);
+ float close=1-smoothstep(.012,.075,length(fwidth(q)));
+ modulation*=.78+.40*stones+.10*(wear-.5)+close*(.22*(wear-.5)+.12*(stones-.5));
  float2 warp=q+float2(sin(q.y*.8),sin(q.x*.7))*.24;
  float2 seam=abs(frac(warp/4)-.5)*4;
  float fw=max(length(fwidth(q)),.0001);
