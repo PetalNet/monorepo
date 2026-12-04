@@ -126,9 +126,13 @@ def test_a_lot_inside_a_road_leaves_rings_without_holes():
 
 def test_output_is_a_valid_tile_clipped_inventory(tmp_path):
     osm = Osm()
-    osm.way([(-400, 0), (400, 0)], highway="primary")
+    osm.way([(-400, 0), (503.5, 0), (600, 0)], highway="primary")
+    # A marked crossing whose paint would reach past the tile edge is left out rather than failing the build.
+    edge = osm.elements[-1]["nodes"][1]
+    next(e for e in osm.elements if e["id"] == edge)["tags"] = {"highway": "crossing", "crossing:markings": "yes"}
     osm.way([(0, -20), (0, 20)], highway="footway", surface="gravel")
-    found, _ = roads.inventory(osm.json(), TILE, CRS)
+    found, summary = roads.inventory(osm.json(), TILE, CRS)
+    assert summary["marked_crossings"] == 0
     path = tmp_path / "roads.json"
     import json
 
@@ -178,3 +182,43 @@ def test_an_overpass_runtime_error_fails_instead_of_returning_an_empty_inventory
     monkeypatch.setattr(roads.urllib.request, "urlopen", lambda *a, **k: __import__("io").BytesIO(body))
     with pytest.raises(ValueError, match="runtime error"):
         roads.fetch(TILE, CRS)
+
+
+@pytest.mark.parametrize(
+    ("tags", "bars"),
+    [
+        ({"crossing:markings": "yes"}, False),
+        ({"crossing": "marked"}, False),
+        ({"crossing:markings": "zebra"}, True),
+        ({"crossing:markings": "no", "crossing": "marked"}, None),
+        ({"crossing": "uncontrolled"}, None),
+        ({}, None),
+    ],
+)
+def test_only_crossings_mapped_as_marked_are_painted_across_the_carriageway(tags, bars):
+    osm = Osm()
+    # A north-south street crossed by an east-west footway at a shared node 10 m north of the centre.
+    osm.way([(0, -50), (0, 10), (0, 50)], highway="residential")
+    node = osm.elements[-1]["nodes"][1]
+    osm.way([(-20, 10), (0, 10), (20, 10)], highway="footway", footway="crossing")
+    osm.elements[-1]["nodes"][1] = node
+    next(e for e in osm.elements if e["id"] == node)["tags"] = {"highway": "crossing", **tags}
+    found, summary = roads.inventory(osm.json(), TILE, CRS)
+    lines = [f for f in found["features"] if f["type"] == "line"]
+    assert summary["marked_crossings"] == (0 if bars is None else 1)
+    if bars is None:
+        assert not lines
+        return
+    assert {f["material"] for f in lines} == {"paint_white"}
+    xs = sorted(x for f in lines for x, _ in f["points"])
+    ys = sorted(y for f in lines for _, y in f["points"])
+    if bars:
+        # Five 3 m bars along the 7 m street on 1.2 m centres, spread across it.
+        assert {f["width_m"] for f in lines} == {roads.CROSSWALK_BAR_M}
+        assert xs == pytest.approx([-2.4, -2.4, -1.2, -1.2, 0, 0, 1.2, 1.2, 2.4, 2.4], abs=.05)
+        assert ys[:5] == pytest.approx([8.5] * 5, abs=.05) and ys[5:] == pytest.approx([11.5] * 5, abs=.05)
+    else:
+        # Two transverse lines spanning the street's 7 m, 2.1 m apart around the node.
+        assert {f["width_m"] for f in lines} == {roads.CROSSWALK_LINE_M}
+        assert xs == pytest.approx([-3.5, -3.5, 3.5, 3.5], abs=.05)
+        assert ys == pytest.approx([8.95, 8.95, 11.05, 11.05], abs=.05)
