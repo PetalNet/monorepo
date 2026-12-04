@@ -47,6 +47,10 @@ DEFAULTS = {
     "bleacher": {"rows": 5, "step_m": 0.8, "rise_m": 0.35},
     "goalpost": {"height_m": 5.6, "width_m": 5.64},
     "soccer_goal": {"width_m": 7.32, "height_m": 2.44, "depth_m": 2.0},
+    "wheel_stop": {"length_m": 1.8},
+    "dumpster": {},
+    "pallet": {"stack": 1},
+    "parked_car": {"colour": "car_silver"},
 }
 GEOMETRY = {
     "decal": {"image", "bounds_m"},
@@ -60,7 +64,15 @@ GEOMETRY = {
     "bleacher": {"points", "rows", "step_m", "rise_m"},
     "goalpost": {"point", "heading_deg", "height_m", "width_m"},
     "soccer_goal": {"point", "heading_deg", "width_m", "height_m", "depth_m"},
+    "wheel_stop": {"point", "heading_deg", "length_m"},
+    "dumpster": {"point", "heading_deg"},
+    "pallet": {"point", "heading_deg", "stack"},
+    "parked_car": {"point", "heading_deg", "colour"},
 }
+# How a feature was placed: from evidence (the default), by a placement rule, or invented as clutter. Rule and
+# invented features are tagged in the output so they can be told apart and left out.
+ORIGINS = ("evidence", "rule", "invented")
+CAR_COLOURS = ("car_white", "car_silver", "car_black", "car_red", "car_blue")
 BIN_M = 126.0
 MAX_EDGE_M = 2.0
 MAX_MESH_TRIANGLES = 20000
@@ -120,7 +132,7 @@ def _feature(raw, tile: Tile) -> tuple[dict, list[str]]:
     kind = raw.get("type")
     if not isinstance(kind, str) or kind not in GEOMETRY:
         raise SiteError(f"{label}: unsupported type {kind!r}")
-    unknown = set(raw) - GEOMETRY[kind] - {"id", "type", "evidence", "confidence"}
+    unknown = set(raw) - GEOMETRY[kind] - {"id", "type", "evidence", "confidence", "origin"}
     if unknown:
         raise SiteError(f"{label}: unknown fields {sorted(unknown)}")
     if not isinstance(raw.get("evidence"), str) or not raw["evidence"].strip():
@@ -128,7 +140,9 @@ def _feature(raw, tile: Tile) -> tuple[dict, list[str]]:
     confidence = _number(raw.get("confidence"), f"{label}.confidence")
     if not 0 <= confidence <= 1:
         raise SiteError(f"{label}: confidence must be in [0,1]")
-    f = {**DEFAULTS.get(kind, {}), **raw}
+    if raw.get("origin", "evidence") not in ORIGINS:
+        raise SiteError(f"{label}: origin must be one of {', '.join(ORIGINS)}")
+    f = {**DEFAULTS.get(kind, {}), "origin": "evidence", **raw}
     priors = [
         f"{ident}: {key}={value} (dimensional/shape prior)"
         for key, value in DEFAULTS.get(kind, {}).items()
@@ -179,7 +193,9 @@ def _feature(raw, tile: Tile) -> tuple[dict, list[str]]:
             raise SiteError(f"{label}: concrete sidewalk requires width_m")
     if "heading_deg" in GEOMETRY[kind]:
         f["heading_deg"] = _number(f.get("heading_deg"), f"{label}.heading_deg")
-    for key in ("rows", "arms"):
+    if kind == "parked_car" and f["colour"] not in CAR_COLOURS:
+        raise SiteError(f"{label}: colour must be one of {', '.join(CAR_COLOURS)}")
+    for key in ("rows", "arms", "stack"):
         if key in f and (type(f[key]) is not int or f[key] <= 0 or (key == "arms" and f[key] not in (2, 4))):
             raise SiteError(f"{label}: {key} must be a positive integer" + (" (2 or 4)" if key == "arms" else ""))
     if "floodlight" in f and type(f["floodlight"]) is not bool:
@@ -473,6 +489,30 @@ def _prop(f, meshes, priors):
             for x in (-w / 2, w / 2):
                 wire((x, y, 0), (x, y, h))
         priors.append(f"{f['id']}: white frame r=.04/.03 m; box net r=.003 m spaced <=.3 m")
+    elif kind == "wheel_stop":
+        # Precast stop across the stall's head; local x runs along the stop.
+        block("concrete", (0, 0, 0.05), (f["length_m"], 0.2, 0.2))
+    elif kind == "dumpster":
+        block("dumpster_green", (0, 0, 0.65), (1.85, 1.15, 1.1))
+        block("rubber", (0, 0.08, 1.23), (1.85, 1.05, 0.06))
+        for x in (-0.75, 0.75):
+            for y in (-0.45, 0.45):
+                rod("rubber", (x, y, 0), (x, y, 0.12), 0.05)
+    elif kind == "pallet":
+        for level in range(f["stack"]):
+            z = level * 0.145
+            for y in (-0.45, 0, 0.45):
+                block("wood", (0, y, z + 0.05), (1.2, 0.1, 0.1))
+            for y in (-0.42, -0.21, 0, 0.21, 0.42):
+                block("wood", (0, y, z + 0.12), (1.2, 0.14, 0.025))
+    elif kind == "parked_car":
+        # Local x is the car's length, nose forward.
+        block(f["colour"], (0, 0, 0.62), (4.5, 1.8, 0.66))
+        block(f["colour"], (-0.25, 0, 1.15), (2.3, 1.6, 0.42))
+        block("glass", (-0.25, 0, 1.15), (2.34, 1.5, 0.34))
+        for x in (-1.4, 1.4):
+            for y in (-0.82, 0.82):
+                rod("rubber", (x, y - 0.11, 0.33), (x, y + 0.11, 0.33), 0.33)
     meshes.extend(m.data for m in made.values())
 
 
@@ -485,9 +525,11 @@ def _bounded(meshes):
         if not mesh["collision"] and "anchor_m" not in mesh and "image" not in mesh:
             x = (min(v[0] for v in mesh["vertices"]) + max(v[0] for v in mesh["vertices"])) / 2
             y = (min(v[1] for v in mesh["vertices"]) + max(v[1] for v in mesh["vertices"])) / 2
-            key = (mesh["material"], math.floor(x / BIN_M), math.floor(y / BIN_M))
+            key = (mesh["material"], mesh.get("origin"), math.floor(x / BIN_M), math.floor(y / BIN_M))
             if key not in grouped:
                 grouped[key] = _Mesh(mesh["material"], collision=False)
+                if "origin" in mesh:
+                    grouped[key].data["origin"] = mesh["origin"]
                 combined.append(grouped[key].data)
             grouped[key].add(mesh["vertices"], mesh["triangles"])
         else:
@@ -657,6 +699,206 @@ def parking_details(areas, photo, grass, tile):
     return details
 
 
+# Lot dressing priors. A stall is 2.7 m wide and 5.5 m deep; its stop sits .75 m in from the head. Lot poles run on a
+# 30 m grid at a 9 m prior height; a shadow-measured pole keeps its own height. Not measurements.
+STALL_M = 2.7
+STALL_DEPTH_M = 5.5
+STOP_SETBACK_M = 0.75
+POLE_GRID_M = 30.0
+POLE_PRIOR_M = 9.0
+POLE_HEIGHTS_M = (5.0, 14.0)
+SHADOW_STEP_M = 0.25
+SHADOW_SIDE_M = 1.2
+MIN_POLE_LOT_M2 = 2000.0
+MIN_CLUTTER_LOT_M2 = 1500.0
+CAR_SHARE = 0.35
+DRESSING_VERSION = 1
+
+
+def _shadow_poles(lot, photo, tile, sun):
+    """Thin dark streaks running straight down-sun from a point: a pole and its shadow, with the height it implies.
+
+    `sun` is (azimuth clockwise from grid north, elevation) in degrees.
+    """
+    azimuth, elevation = sun
+    n = photo.shape[1]
+    spacing, half = tile.size_m / n, tile.size_m / 2
+    transform = from_origin(-half, half, spacing, spacing)
+    inside = rasterize([(lot.buffer(-2.0), 1)], (n, n), transform=transform).astype(bool) if lot.area > 16 else None
+    if inside is None or not inside.any():
+        return []
+    shown = np.isfinite(photo).all(axis=0)
+    grey = np.where(shown, np.nan_to_num(photo).mean(axis=0), 0)
+    weight = ndimage.uniform_filter(shown.astype(np.float32), 9 / spacing)
+    local = ndimage.uniform_filter(grey, 9 / spacing) / np.maximum(weight, 1e-5)
+    dark = np.where(shown & inside, np.clip(1 - grey / np.maximum(local, 1e-6), 0, 1), 0)
+    rows, cols = np.nonzero(dark > 0.15)
+    if not len(rows):
+        return []
+    base = np.stack([cols * spacing - half + spacing / 2, half - rows * spacing - spacing / 2], axis=1)
+    toward = np.array([-math.sin(math.radians(azimuth)), -math.cos(math.radians(azimuth))])
+    across = np.array([-toward[1], toward[0]])
+    reach = POLE_HEIGHTS_M[1] / math.tan(math.radians(elevation))
+    steps = np.arange(-SHADOW_STEP_M, reach + SHADOW_STEP_M, SHADOW_STEP_M)
+
+    def sample(offset):
+        points = base[:, None, :] + steps[None, :, None] * toward + offset * across
+        return ndimage.map_coordinates(dark, [(half - points[..., 1]) / spacing - .5, (points[..., 0] + half) / spacing - .5],
+                                       order=1, cval=0)
+
+    centre = sample(0)
+    sides = np.maximum(sample(SHADOW_SIDE_M), sample(-SHADOW_SIDE_M))
+    streak = (centre > 0.15) & (centre - sides > 0.08)
+    # The streak starts at the base: the step up-sun of it is not dark.
+    run = np.cumprod(streak[:, 1:], axis=1).sum(axis=1) * SHADOW_STEP_M
+    heights = run * math.tan(math.radians(elevation))
+    keep = ~streak[:, 0] & (heights >= POLE_HEIGHTS_M[0]) & (heights <= POLE_HEIGHTS_M[1])
+    poles = []
+    for i in np.argsort(-run):
+        if not keep[i]:
+            continue
+        point = base[i]
+        if any(math.dist(point, q["point"]) < 5 for q in poles):
+            continue
+        end = point + toward * run[i]
+        poles.append({"point": point.tolist(), "height_m": round(float(heights[i]), 2),
+                      "shadow": [point.round(2).tolist(), end.round(2).tolist()]})
+    return poles
+
+
+def _painted_stalls(lot, lines):
+    """Stalls between neighbouring parallel paint lines 2.2 to 3.4 m apart: (stop point, direction into the stall)."""
+    segments = []
+    for line in lines:
+        a, b = (np.asarray(p, float) for p in line["points"])
+        if lot.buffer(0.5).contains(LineString([a, b])):
+            segments.append((a, b))
+    stalls = []
+    for i, (a, b) in enumerate(segments):
+        u = (b - a) / np.linalg.norm(b - a)
+        across = np.array([-u[1], u[0]])
+        for c, d in segments[i + 1:]:
+            v = (d - c) / np.linalg.norm(d - c)
+            if abs(float(u @ v)) < math.cos(math.radians(8)):
+                continue
+            offset = (c + d) / 2 - (a + b) / 2
+            if not 2.2 <= abs(float(offset @ across)) <= 3.4 or abs(float(offset @ u)) > 1.5:
+                continue
+            centre = ((a + b) / 2 + (c + d) / 2) / 2
+            length = (np.linalg.norm(b - a) + np.linalg.norm(d - c)) / 2
+            ends = [centre + u * length / 2, centre - u * length / 2]
+            head = min(ends, key=lambda e: lot.exterior.distance(shapely.Point(e)))
+            into = (centre - head) / np.linalg.norm(centre - head)
+            stop = head + into * STOP_SETBACK_M
+            if all(math.dist(stop, s[0]) > 1 for s in stalls):
+                stalls.append((stop, into))
+    return stalls
+
+
+def _perimeter_stalls(lot):
+    """Head-in stalls along every straight lot edge that fits a full stall."""
+    stalls = []
+    fit = lot.buffer(0.05)
+    ring = list(lot.simplify(0.5).exterior.coords)
+    for a, b in pairwise(np.asarray(ring, float)):
+        length = float(np.linalg.norm(b - a))
+        if length < STALL_M:
+            continue
+        u = (b - a) / length
+        normal = np.array([-u[1], u[0]])
+        if not lot.contains(shapely.Point((a + b) / 2 + normal)):
+            normal = -normal
+        for k in range(int(length // STALL_M)):
+            head = a + u * (STALL_M / 2 + k * STALL_M + (length % STALL_M) / 2)
+            corners = [head + u * w + normal * d for w, d in
+                       ((-STALL_M / 2, 0), (STALL_M / 2, 0), (STALL_M / 2, STALL_DEPTH_M), (-STALL_M / 2, STALL_DEPTH_M))]
+            if fit.contains(Polygon(corners)):
+                stalls.append((head + normal * STOP_SETBACK_M, normal))
+    return stalls
+
+
+def _heading(vector):
+    return round(math.degrees(math.atan2(vector[1], vector[0])), 3)
+
+
+def lot_dressing(areas, details, photo, tile, *, sun=None, lamps=(), origins=ORIGINS, seed=0):
+    """Props for flat parking lots, each tagged with its origin.
+
+    evidence: lot poles from a measured shadow or a mapped lamp, wheel stops in stalls between painted lines.
+    rule: poles on a grid in large lots and a wheel stop in every head-in stall along a lot's edges.
+    invented: a dumpster with pallets in large lots and cars in some stalls; not evidence of anything.
+    """
+    features = []
+
+    def add(kind, origin, evidence, confidence, **geometry):
+        features.append({"id": f"lot-{origin}-{len(features)}", "type": kind, "origin": origin, "evidence": evidence,
+                         "confidence": confidence, **geometry})
+
+    lines = [d for d in details if d["type"] == "line"]
+    half = tile.size_m / 2
+    for area in areas:
+        lot = Polygon(area["ring"])
+        rng = np.random.default_rng([seed, int(hashlib.sha256(area["id"].encode()).hexdigest()[:8], 16)])
+        poles = []
+        if "evidence" in origins:
+            for lamp in lamps:
+                if lot.contains(shapely.Point(lamp["point"])):
+                    poles.append(lamp["point"])
+            if sun is not None and photo is not None:
+                for pole in _shadow_poles(lot, photo, tile, sun):
+                    poles.append(pole["point"])
+                    add("light_pole", "evidence",
+                        f"thin shadow from {pole['shadow'][0]} to {pole['shadow'][1]} m with the fitted sun at "
+                        f"{sun[1]:.1f} degrees elevation; height {pole['height_m']} m from its length, about 20% "
+                        "uncertain; arms and heads are priors", 0.35, point=pole["point"], height_m=pole["height_m"],
+                        heading_deg=0)
+        stalls = _painted_stalls(lot, lines) if "evidence" in origins else []
+        for stop, into in stalls:
+            add("wheel_stop", "evidence", "stall between two visible painted lines; stop position and size are priors",
+                0.3, point=stop.round(3).tolist(), heading_deg=_heading((-into[1], into[0])))
+        if "rule" in origins:
+            if lot.area >= MIN_POLE_LOT_M2:
+                core = lot.buffer(-6.0)
+                west, south, east, north = lot.bounds
+                for x in np.arange(west + POLE_GRID_M / 2, east, POLE_GRID_M):
+                    for y in np.arange(south + POLE_GRID_M / 2, north, POLE_GRID_M):
+                        if core.contains(shapely.Point(x, y)) and all(math.dist((x, y), p) >= POLE_GRID_M / 2 for p in poles):
+                            add("light_pole", "rule", f"rule: lot poles on a {POLE_GRID_M:g} m grid; no pole seen here",
+                                0.1, point=[round(x, 3), round(y, 3)], height_m=POLE_PRIOR_M, heading_deg=0)
+            for stop, into in _perimeter_stalls(lot):
+                if all(math.dist(stop, s[0]) >= 2 for s in stalls):
+                    stalls.append((stop, into))
+                    add("wheel_stop", "rule", "rule: a stop in every head-in stall that fits along the lot edge", 0.1,
+                        point=stop.round(3).tolist(), heading_deg=_heading((-into[1], into[0])))
+        if "invented" not in origins:
+            continue
+        for stop, into in stalls:
+            if rng.random() < CAR_SHARE:
+                centre = stop + into * 2.45
+                add("parked_car", "invented", "invented: a parked car in a stall; not seen in the imagery", 0.0,
+                    point=centre.round(3).tolist(), heading_deg=_heading(-into),
+                    colour=CAR_COLOURS[int(rng.integers(len(CAR_COLOURS)))])
+        if lot.area >= MIN_CLUTTER_LOT_M2:
+            centre = np.asarray(lot.centroid.coords[0])
+            corner = max((np.asarray(c) for c in lot.exterior.coords), key=lambda c: np.linalg.norm(c - centre))
+            inward = (centre - corner) / np.linalg.norm(centre - corner)
+            taken = [s[0] for s in stalls]
+            for step in np.arange(3.0, 30.0, 1.0):
+                spot = corner + inward * step
+                if lot.buffer(-1.5).contains(shapely.Point(spot)) and all(math.dist(spot, t) > 3.5 for t in taken):
+                    side = np.array([-inward[1], inward[0]])
+                    add("dumpster", "invented", "invented: a dumpster in the lot's far corner", 0.0,
+                        point=spot.round(3).tolist(), heading_deg=_heading(side))
+                    for k, stack in enumerate((3, 1)):
+                        point = spot + side * (2.0 + 1.4 * k)
+                        if lot.buffer(-0.8).contains(shapely.Point(point)):
+                            add("pallet", "invented", "invented: pallets beside the dumpster", 0.0,
+                                point=point.round(3).tolist(), heading_deg=_heading(side), stack=stack)
+                    break
+    # Validate like an inventory feature, which also fills each type's defaults.
+    return [_feature(f, tile)[0] for f in features if all(abs(c) <= half for c in f["point"])]
+
+
 def build_inventory(
     path: Path,
     tile: Tile,
@@ -775,6 +1017,9 @@ def build_inventory(
             _fence(f, meshes, priors)
         else:
             _prop(f, meshes, priors)
+        if f.get("origin", "evidence") != "evidence":
+            for mesh in meshes[first_mesh:]:
+                mesh["origin"] = f["origin"]
         half = tile.size_m / 2
         if any(
             abs(v[0]) > half + 1e-9 or abs(v[1]) > half + 1e-9 for mesh in meshes[first_mesh:] for v in mesh["vertices"]
@@ -787,12 +1032,17 @@ def build_inventory(
             f"{', '.join(tint)}: per-vertex tint is visible paving over its material median, clamped to {TINT_RANGE}; masked vertices keep the base finish"
         )
     counts = dict(sorted(Counter(f["type"] for f in features).items()))
+    origins = {origin: dict(sorted(Counter(f["type"] for f in features if f.get("origin", "evidence") == origin).items()))
+               for origin in ORIGINS}
     payload = {
         "schema_version": 1,
         "feature_count": len(features),
         "counts": counts,
         "meshes": meshes,
-        "evidence": [{"id": f["id"], "evidence": f["evidence"], "confidence": f["confidence"]} for f in features],
+        "evidence": [{"id": f["id"], "evidence": f["evidence"], "confidence": f["confidence"],
+                      "origin": f.get("origin", "evidence")}
+                     for f in features],
+        "origins": origins,
         "fields": inventory.fields,
         "claimed_bleachers": claimed,
         "photo_tint": tint,
@@ -827,6 +1077,7 @@ def build_inventory(
         "feature_count": len(features),
         "triangle_count": sum(len(m["triangles"]) for m in meshes),
         "counts": counts,
+        "origins": origins,
         "source": source,
         "fields": inventory.fields,
         "settings": SETTINGS,
