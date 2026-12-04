@@ -806,8 +806,8 @@ def test_lot_dressing_levels_add_rule_and_invented_props_tagged_apart_from_evide
     lines = [{"type": "line", "points": [[x, -19.5], [x, -14]]} for x in (0, 2.7)]
     by_level = {}
     for level in (("evidence",), ("evidence", "rule"), ("evidence", "rule", "invented")):
-        dressing = lot_dressing([lot], lines, None, tile, origins=level, seed=7)
-        assert dressing == lot_dressing([lot], lines, None, tile, origins=level, seed=7)
+        dressing = lot_dressing([lot], lines, None, tile, origins=level)
+        assert dressing == lot_dressing([lot], lines, None, tile, origins=level)
         by_level[level[-1]] = dressing
     [stop] = by_level["evidence"]
     assert (stop["type"], stop["origin"]) == ("wheel_stop", "evidence")
@@ -818,7 +818,8 @@ def test_lot_dressing_levels_add_rule_and_invented_props_tagged_apart_from_evide
     assert all(math.dist(f["point"], stop["point"]) >= 2 for f in rule)
     assert all(max(abs(f["point"][0]) - 24, abs(f["point"][1]) - 14) <= 0 for f in rule if f["type"] == "light_pole")
     invented = {f["type"] for f in by_level["invented"] if f["origin"] == "invented"}
-    assert invented == {"parked_car", "dumpster", "pallet"}
+    # No level places vehicles.
+    assert invented == {"dumpster", "pallet"}
 
     path = tmp_path / "inventory.json"
     path.write_text(json.dumps(inventory([lot, *by_level["invented"]])))
