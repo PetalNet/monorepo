@@ -7,6 +7,9 @@
  * an authentication failure). The working turns and every `rate_limit_event` are synthesized from
  * the Agent SDK's documented shapes: a recording of a real rejection needs a signed-in account at
  * its limit. `"$RESET"` is replaced with now plus `resetInSeconds` when the frame is sent.
+ *
+ * Three frames script the engine rather than being sent: `fake_sleep` waits `ms`, `fake_exit` exits
+ * with `code`, and a `result` with `fake_no_echo` names no user messages.
  */
 
 type Turn = readonly Record<string, unknown>[];
@@ -129,6 +132,30 @@ export const fakeScenarios = {
 		first: [[init, text("Hello from the fake engine."), result({ result: "Hello." })]],
 		resumed: [[init, text("Resumed."), result({ result: "Resumed." })]],
 	},
+	/** Works for a long time, so other threads can act on the account meanwhile. */
+	slow: {
+		first: [[init, text("Working on it."), { type: "fake_sleep", ms: 60_000 }, result({})]],
+		resumed: [[init, text("Picked up where I left off."), result({ result: "Done." })]],
+	},
+	/** Rejected at the limit on every run, so the brake must give up. */
+	"always-limited": {
+		first: [
+			[init, rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: "$RESET" })],
+		],
+		resumed: [
+			[init, rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: "$RESET" })],
+		],
+	},
+	/** Dies before it reports a session, as a launch that never got going does. */
+	crash: {
+		first: [[{ type: "fake_exit", code: 1 }]],
+		resumed: [[{ type: "fake_exit", code: 1 }]],
+	},
+	/** Ends its turn without naming the messages it took in. */
+	"no-echo": {
+		first: [[init, text("Done."), result({ fake_no_echo: true })]],
+		resumed: [],
+	},
 	/** Authenticated with an API key: a plan thread must refuse it. */
 	"api-key": {
 		first: [[{ ...init, apiKeySource: "ANTHROPIC_API_KEY" }, text("Hi."), result({})]],
@@ -170,12 +197,19 @@ const play = async () => {
 		];
 		for (const frame of turn) {
 			await sleep(40);
-			const sent = stamp(frame);
+			if (frame.type === "fake_sleep") {
+				await sleep(frame.ms);
+				continue;
+			}
+			if (frame.type === "fake_exit") process.exit(frame.code);
+			const { fake_no_echo, ...sent } = stamp(frame);
 			if (sent.type === "result") {
 				// Messages sent mid-turn are taken in by this turn, as claude does.
 				taken.push(...pending.splice(0));
-				sent.user_message_uuid = taken.at(-1);
-				sent.user_message_uuids = taken;
+				if (!fake_no_echo) {
+					sent.user_message_uuid = taken.at(-1);
+					sent.user_message_uuids = taken;
+				}
 			}
 			write(sent);
 		}

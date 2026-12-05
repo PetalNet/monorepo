@@ -5,22 +5,52 @@
 	import AccountMenu from "#lib/components/AccountMenu.svelte";
 	import { sendMessage, stopThread, threadEvents } from "#lib/threads.remote.ts";
 	import { renderEvent } from "#lib/threads/render.ts";
+	import type { ThreadEvents } from "#lib/threads/schema.ts";
 
 	const threadId = $derived(page.params.threadId ?? "");
-	const log = $derived(threadEvents({ threadId }));
-	const data = $derived(await log);
-	const lines = $derived(data.events.flatMap((event) => renderEvent(event.type, event.payload)));
-	const live = $derived(
-		["queued", "starting", "running", "held_quota"].includes(data.thread.state),
-	);
+	const first = $derived(await threadEvents({ threadId }));
+	// Events after the first page, fetched with `after` so a long log keeps updating.
+	let tail = $state<{ threadId: string; log: ThreadEvents } | undefined>();
+	const newer = $derived(tail?.threadId === threadId ? tail.log : undefined);
+	// Sending or stopping refreshes the first page, which may now overlap the tail.
+	const events = $derived.by(() => {
+		const lastFirst = first.events.at(-1)?.seq ?? 0;
+
+		return newer
+			? [...first.events, ...newer.events.filter((event) => event.seq > lastFirst)]
+			: first.events;
+	});
+	const thread = $derived(newer?.thread ?? first.thread);
+	const lines = $derived(events.flatMap((event) => renderEvent(event.type, event.payload)));
+	const live = $derived(["queued", "starting", "running", "held_quota"].includes(thread.state));
 	let error = $state("");
 
-	// Poll while the thread can still change; the log is the source of truth.
+	// Poll for new events while the page is open; the log is the source of truth.
 	onMount(() => {
+		let busy = false;
 		const timer = setInterval(() => {
-			if (live) {
-				void log.refresh();
+			if (busy) {
+				return;
 			}
+
+			busy = true;
+
+			const id = threadId;
+			const after = String(events.at(-1)?.seq ?? 0);
+
+			threadEvents({ threadId: id, after })
+				.then((next) => {
+					if (id === threadId) {
+						tail = {
+							threadId: id,
+							log: { thread: next.thread, events: [...(newer?.events ?? []), ...next.events] },
+						};
+					}
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					busy = false;
+				});
 		}, 1000);
 
 		return () => {
@@ -29,16 +59,16 @@
 	});
 </script>
 
-<svelte:head><title>{data.thread.title} · Grove</title></svelte:head>
+<svelte:head><title>{thread.title} · Grove</title></svelte:head>
 <main class="mx-auto max-w-4xl px-4 py-8 sm:px-8">
 	<header class="mb-6 flex flex-wrap items-center justify-between gap-4">
 		<a class="link" href="/threads">Back to threads</a><AccountMenu />
 	</header>
-	<h1 class="text-2xl font-normal">{data.thread.title}</h1>
-	<p class="mt-2 text-sm" role="status" data-state={data.thread.state}>
-		{data.thread.state.replaceAll("_", " ")}{data.thread.heldUntil
-			? ` until ${new Date(data.thread.heldUntil).toLocaleString()}`
-			: ""} · {data.thread.accountId}{data.thread.model ? ` · ${data.thread.model}` : ""}
+	<h1 class="text-2xl font-normal">{thread.title}</h1>
+	<p class="mt-2 text-sm" role="status" data-state={thread.state}>
+		{thread.state.replaceAll("_", " ")}{thread.heldUntil
+			? ` until ${new Date(thread.heldUntil).toLocaleString()}`
+			: ""} · {thread.accountId}{thread.model ? ` · ${thread.model}` : ""}
 	</p>
 	<ol class="border-base-300 mt-6 grid gap-3 border-t pt-6" aria-label="Transcript">
 		{#each lines as line, index (index)}
@@ -79,7 +109,7 @@
 			<button class="btn btn-primary" disabled={sendMessage.pending > 0}>Send</button>
 		</div>
 	</form>
-	{#if live || data.thread.state === "idle"}
+	{#if live || thread.state === "idle"}
 		<form class="mt-4" {...stopThread}>
 			<input {...stopThread.fields.threadId.as("hidden", threadId)} />
 			<button class="btn btn-ghost">Stop thread</button>

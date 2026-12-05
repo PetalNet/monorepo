@@ -176,6 +176,21 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 					.where(eq(threads.id, threadId))
 					.pipe(Effect.map((rows) => rows.at(0)));
 
+			/** Paid usage stopped the account: nothing more runs on it until its owner clears the stop. */
+			const refuseBillingStopped = (accountId: string) =>
+				Effect.gen(function* () {
+					const account = (yield* db
+						.select({ reason: accounts.billing_stop_reason, at: accounts.billing_stopped_at })
+						.from(accounts)
+						.where(eq(accounts.id, accountId))).at(0);
+
+					if (account?.at) {
+						return yield* new ThreadConflict({
+							message: `Engine account ${accountId} is stopped for billing: ${account.reason ?? "paid usage"}`,
+						});
+					}
+				});
+
 			return {
 				accounts: guarded(
 					actor("thread.accounts").pipe(
@@ -236,6 +251,8 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 										message: `Unknown engine account ${input.accountId}`,
 									});
 								}
+
+								yield* refuseBillingStopped(account.id);
 
 								yield* db.insert(threads).values({
 									id: threadId,
@@ -336,13 +353,12 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 								return yield* new ThreadNotFound({ message: "Unknown thread" });
 							}
 
-							if (thread.state === "stopped" || thread.state === "stopped_billing") {
-								return yield* new ThreadConflict({ message: `The thread is ${thread.state}` });
-							}
+							yield* refuseBillingStopped(thread.accountId);
 
 							const messageId = crypto.randomUUID();
-
-							yield* log.append(
+							// The state is read under the append's row lock, so a turn ending or a stop at
+							// the same moment cannot strand the message or revive a stopped thread.
+							const appended = yield* log.append(
 								input.threadId,
 								[
 									{
@@ -355,9 +371,21 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 										},
 									},
 								],
-								// An idle or failed thread runs again; a running one gets it mid-turn.
-								thread.state === "idle" || thread.state === "failed" ? { state: "queued" } : {},
+								(state) => {
+									if (state === "stopped" || state === "stopped_billing") {
+										return undefined;
+									}
+
+									// An idle or failed thread runs again; a running one gets it mid-turn.
+									return state === "idle" || state === "failed" ? { state: "queued" } : {};
+								},
 							);
+
+							if (appended && !appended.appended) {
+								return yield* new ThreadConflict({
+									message: `The thread is ${appended.previousState}`,
+								});
+							}
 
 							return { threadId: input.threadId, messageId };
 						}),

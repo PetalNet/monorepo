@@ -746,6 +746,9 @@ export const grove_engine_accounts = pgTable(
 		config_volume: text().notNull(),
 		max_running: integer().default(2).notNull(),
 		held_until: timestamp({ withTimezone: true, mode: "string" }),
+		// Set when the account reached paid usage: every thread on it stops until the owner clears it.
+		billing_stopped_at: timestamp({ withTimezone: true, mode: "string" }),
+		billing_stop_reason: text(),
 		created_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
 	},
 	() => [

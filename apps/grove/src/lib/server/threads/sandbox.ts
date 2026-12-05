@@ -10,6 +10,11 @@ import { fakeEngineArgs, isFakeScenario } from "./fake-engine";
  * (Docker-outside-of-Docker): Grove holds the daemon's socket and starts one sibling container per
  * engine. The container sees only its workspace volume and, for a real engine, the account's config
  * volume. Grove never reads either; the login stays on the host where it was made.
+ *
+ * The engine runs with every permission inside its container, so the container is the boundary: no
+ * capabilities, no privilege gain, and a cap on memory, CPU and processes. The account's config
+ * volume is shared read-write by that account's threads, because `claude` rotates its login there;
+ * a thread can therefore read the login and change the account's settings. Network egress is open.
  */
 export interface SandboxConfig {
 	/** The Docker CLI. `DOCKER_HOST` in Grove's environment picks the daemon. */
@@ -58,10 +63,14 @@ export class Sandbox extends Context.Service<
 		) => Effect.Effect<RunningEngine, SandboxError>;
 		/** Remove containers this Grove started that no thread owns any longer. */
 		readonly reap: (keep: ReadonlySet<string>) => Effect.Effect<void>;
+		/** Remove a thread's container and workspace volume for good; false if it could not yet. */
+		readonly discard: (threadId: string) => Effect.Effect<boolean>;
 	}
 >()("grove/Sandbox") {}
 
 export const containerName = (threadId: string) => `grove-thread-${threadId}`;
+
+const workspaceVolume = (threadId: string) => `grove-ws-${threadId}`;
 
 const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 	const name = containerName(spec.threadId);
@@ -71,6 +80,11 @@ const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 		"--rm",
 		// An init process forwards signals, so removing the container stops the engine at once.
 		"--init",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--memory=4g",
+		"--cpus=2",
+		"--pids-limit=1024",
 		"--name",
 		name,
 		"--label",
@@ -78,7 +92,7 @@ const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 		"--label",
 		`grove.thread=${spec.threadId}`,
 		"-v",
-		`grove-ws-${spec.threadId}:/workspace`,
+		`${workspaceVolume(spec.threadId)}:/workspace`,
 		"-w",
 		"/workspace",
 	];
@@ -122,10 +136,9 @@ export const SandboxLayer = (config: SandboxConfig) =>
 							ChildProcess.make(config.docker, args, { stdin: "ignore", stderr: "ignore" }),
 						);
 						const output = yield* Stream.mkString(Stream.decodeText(handle.stdout));
+						const code = yield* handle.exitCode;
 
-						yield* handle.exitCode;
-
-						return output;
+						return { output, ok: code === 0 };
 					}),
 				);
 			const remove = (name: string) => runDocker(["rm", "-f", name]).pipe(Effect.ignore);
@@ -149,6 +162,7 @@ export const SandboxLayer = (config: SandboxConfig) =>
 							)
 							.pipe(
 								Scope.provide(scope),
+								Effect.onError(() => Scope.close(scope, Exit.void)),
 								Effect.mapError((error) => new SandboxError({ message: error.message })),
 							);
 
@@ -173,7 +187,7 @@ export const SandboxLayer = (config: SandboxConfig) =>
 					}),
 				reap: (keep) =>
 					Effect.gen(function* () {
-						const names = yield* runDocker([
+						const { output: names } = yield* runDocker([
 							"ps",
 							"-a",
 							"--filter",
@@ -191,6 +205,12 @@ export const SandboxLayer = (config: SandboxConfig) =>
 							{ discard: true, concurrency: 1 },
 						);
 					}).pipe(Effect.ignore),
+				discard: (threadId) =>
+					remove(containerName(threadId)).pipe(
+						Effect.andThen(runDocker(["volume", "rm", "-f", workspaceVolume(threadId)])),
+						Effect.map((result) => result.ok),
+						Effect.orElseSucceed(() => false),
+					),
 			};
 		}),
 	);
