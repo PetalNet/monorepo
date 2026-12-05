@@ -1,12 +1,18 @@
 // Amp: the credit balance and the Amp-billed usage `amp usage --details` prints.
 //
 // Requests served by a linked Claude or ChatGPT subscription count against that subscription's
-// windows, which the claude and codex sources read. So only the "From" table's `Amp` row counts here:
-// summing the table would count linked-subscription usage twice. For the same reason the only
-// subscription window read here is the legacy ChatGPT one, which no other source reads: the Claude
-// and current ChatGPT lines are the claude and codex sources' 7d windows.
-import { bucketWindowId, fmtInt } from "./shared.ts";
-import type { QuotaLimit, ServiceReport, SourceConfig, SourceDeps } from "./types.ts";
+// windows, not Amp's credits. So only the "From" table's `Amp` row counts as billed here: summing the
+// table would count linked-subscription usage twice. Each linked subscription's own windows go in
+// `subscriptions`, one reading per account, since the lab has more than one Claude and ChatGPT
+// account and the claude and codex sources each read only one.
+import { bucketWindowId, fmtInt, slug } from "./shared.ts";
+import type {
+	QuotaLimit,
+	ServiceReport,
+	SourceConfig,
+	SourceDeps,
+	SubscriptionReading,
+} from "./types.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -67,41 +73,83 @@ function parseFromTable(text: string): { source: string; tokens: number; usd: nu
 	});
 }
 
+const UNIT_MS: Record<string, number> = {
+	second: 1_000,
+	minute: 60_000,
+	hour: 3_600_000,
+	day: DAY_MS,
+};
+
+/** "5-hour" and "weekly", optionally after a model such as "Fable", as the limit id's window. */
+function windowOf(prefix: string, kind: string): string {
+	const length = kind === "weekly" ? "7d" : "5h";
+	const model = slug(prefix);
+
+	// A model's own weekly limit keeps the claude source's id for it, such as `claude:fable`.
+	return model === "" ? length : length === "7d" ? model : `${model}-5h`;
+}
+
 /**
- * The legacy ChatGPT subscription's weekly window, from a line such as `**ChatGPT Subscription
- * (Legacy) "…":** weekly limit 97% remaining, resets in 6 days (2026-12-09T05:11Z)`. A subscription
- * Amp paused at its limit (`paused by Amp after reaching a usage limit, resumes in 5 days (…)`) is
- * fully used until it resumes.
+ * Each linked Claude and ChatGPT subscription's windows, from lines such as `**Claude Subscription
+ * "Claude Main":** weekly limit 12% remaining, resets in 2 days (2026-12-08T10:00Z); Fable weekly
+ * limit 83% remaining, resets in 2 days (…); last seen 15 hours ago while Amp used it`. A
+ * subscription Amp paused at its limit (`paused by Amp after reaching a usage limit, resumes in 5
+ * days (…)`) has its weekly limit fully used until it resumes. Amp reads a Claude subscription's
+ * windows when it last used it, so `observedAtMs` is that time; a window whose reset has passed is
+ * left out.
  */
-function parseLegacyChatGpt(text: string): QuotaLimit | undefined {
-	const line = /^\*\*ChatGPT Subscription \(Legacy\)[^\n]*?:\*\*(.*)$/mu.exec(text)?.[1] ?? "";
-	const active =
-		/weekly limit (\d+(?:\.\d+)?)% remaining, resets in [^(]{0,64}\(([^)]{1,40})\)/u.exec(line);
-	const paused = active
-		? null
-		: /paused by Amp after reaching a usage limit, resumes in [^(]{0,64}\(([^)]{1,40})\)/u.exec(
-				line,
-			);
-	const usedPct =
-		active?.[1] === undefined
-			? paused
-				? 100
-				: undefined
-			: Math.round((100 - Number(active[1])) * 10) / 10;
-	const resetAtMs = Date.parse(active?.[2] ?? paused?.[1] ?? "");
+export function parseSubscriptions(text: string, nowMs: number): SubscriptionReading[] {
+	const lines = text.matchAll(
+		/^\*\*(Claude|ChatGPT) Subscription( \(Legacy\))?(?: "([^"\n]{1,80})")?:\*\*(.*)$/gmu,
+	);
 
-	if (usedPct === undefined || !Number.isFinite(resetAtMs)) {
-		return undefined;
-	}
+	return [...lines].map(([, provider = "", legacy, name, rest = ""]) => {
+		const service = provider === "Claude" ? "claude" : "codex";
+		const account = name ?? `${provider} Subscription${legacy ?? ""}`;
+		const limits: QuotaLimit[] = [];
+		let observedAtMs: number | undefined;
 
-	return {
-		id: "amp:chatgpt-legacy:7d",
-		label: "Amp's legacy ChatGPT subscription (weekly)",
-		usedPct,
-		windowId: bucketWindowId(resetAtMs),
-		resetAtMs,
-		...(paused ? { detail: "paused by Amp at its limit" } : {}),
-	};
+		for (const segment of rest.split(";").map((part) => part.trim())) {
+			const window =
+				/^(.{0,40}?)\b(5-hour|weekly) limit (\d+(?:\.\d+)?)% remaining, resets in [^(]{0,64}\(([^)]{1,40})\)/u.exec(
+					segment,
+				);
+			const paused =
+				/^paused by Amp after reaching a usage limit, resumes in [^(]{0,64}\(([^)]{1,40})\)/u.exec(
+					segment,
+				);
+			const seen = /^last seen (\d+) (second|minute|hour|day)s? ago/u.exec(segment);
+
+			if (seen?.[1] !== undefined && seen[2] !== undefined) {
+				observedAtMs = nowMs - Number(seen[1]) * (UNIT_MS[seen[2]] ?? 0);
+			}
+
+			const prefix = window?.[1]?.trim() ?? "";
+			const kind = window?.[2] ?? "weekly";
+			const usedPct =
+				window?.[3] === undefined
+					? paused
+						? 100
+						: undefined
+					: Math.round((100 - Number(window[3])) * 10) / 10;
+			const resetAtMs = Date.parse(window?.[4] ?? paused?.[1] ?? "");
+
+			if (usedPct === undefined || !Number.isFinite(resetAtMs) || resetAtMs <= nowMs) {
+				continue;
+			}
+
+			limits.push({
+				id: `${service}:${windowOf(prefix, kind)}`,
+				label: `${account} ${prefix === "" ? "" : `${prefix} `}${kind}`,
+				usedPct,
+				windowId: bucketWindowId(resetAtMs),
+				resetAtMs,
+				...(paused ? { detail: "paused by Amp at its limit" } : {}),
+			});
+		}
+
+		return { service, account, limits, ...(observedAtMs === undefined ? {} : { observedAtMs }) };
+	});
 }
 
 /**
@@ -109,7 +157,7 @@ function parseLegacyChatGpt(text: string): QuotaLimit | undefined {
  * remaining", and what Amp itself billed over the report's range, from the "From" table's `Amp` row
  * only.
  */
-export function parseAmpUsage(text: string): ServiceReport {
+export function parseAmpUsage(text: string, nowMs: number): ServiceReport {
 	const balances = [
 		...text.matchAll(/\*{0,2}([A-Za-z ]*credits):?\*{0,2}:?\s*\$([\d,]+(?:\.\d+)?) remaining/giu),
 	];
@@ -142,11 +190,7 @@ export function parseAmpUsage(text: string): ServiceReport {
 		);
 	}
 
-	const legacy = parseLegacyChatGpt(text);
-
-	if (legacy !== undefined) {
-		parts.push(`legacy ChatGPT ${legacy.detail ?? `${String(legacy.usedPct)}% used`}`);
-	}
+	const subscriptions = parseSubscriptions(text, nowMs);
 
 	if (sources.some((row) => row.source !== "Amp")) {
 		parts.push("linked subscriptions not counted here");
@@ -157,13 +201,14 @@ export function parseAmpUsage(text: string): ServiceReport {
 		status: "ok",
 		summary: parts.join(" · "),
 		// Credits are a balance, not a percentage window.
-		limits: legacy === undefined ? [] : [legacy],
+		limits: [],
 		plan: "credits",
 		billed,
+		subscriptions,
 	};
 }
 
-/** Reads the Amp credit balance, what Amp billed, and the legacy ChatGPT subscription's window. */
+/** Reads the Amp credit balance, what Amp billed, and each linked subscription's windows. */
 export async function readAmp(config: SourceConfig, deps: SourceDeps): Promise<ServiceReport> {
 	const result = await deps.exec(config.ampCmd, ["usage", "--details"], 20_000);
 
@@ -173,5 +218,5 @@ export async function readAmp(config: SourceConfig, deps: SourceDeps): Promise<S
 		return { service: "amp", status: "error", summary: msg, limits: [], error: msg };
 	}
 
-	return { ...parseAmpUsage(result.stdout), observedAtMs: deps.now() };
+	return { ...parseAmpUsage(result.stdout, deps.now()), observedAtMs: deps.now() };
 }
