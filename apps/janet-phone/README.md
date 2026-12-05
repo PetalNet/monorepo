@@ -322,3 +322,5 @@ verified identity. The lab token is read by the bridge, never accepted from a ph
 by pairing. With `lab_token_file` unset, the configured tier keeps its existing behavior.
 Use the matching head/gateway version with the lab gate enabled before enabling
 this setting; see the head's README for the fixed read-only allowlist and provisioning.
+
+<!-- CI probe for #1152; do not merge. -->
