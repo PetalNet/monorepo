@@ -224,9 +224,12 @@ it("holds the whole account at a rejected limit and resumes every thread at the 
 
 	expect(types).toContain("quota_hold");
 
+	// The hold stops the engine at the rejected frame, so whether its trailing result (which marks
+	// the prompt taken in) is read first is a race: resume then sends "continue", or the prompt again.
 	const resume = resumed.events.findLast((event) => event.type === "user_message");
 
-	expect(resume?.payload).toMatchObject({ text: "continue", onBehalfOf: owner.actorId });
+	expect(resume?.payload).toMatchObject({ onBehalfOf: owner.actorId });
+	expect(["continue", "Read the repo"]).toContain((resume?.payload as { text: string }).text);
 
 	expect(
 		resumed.events
