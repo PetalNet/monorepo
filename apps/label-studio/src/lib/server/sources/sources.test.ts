@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import type { TLSSocket } from "node:tls";
+import { TLSSocket } from "node:tls";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -162,7 +162,7 @@ async function selfSignedSource(identity: { cert: string; key: string }): Promis
 	sniSeen = [];
 
 	server = createHttpsServer(identity, (request, response) => {
-		sniSeen.push(String((request.socket as TLSSocket).servername));
+		sniSeen.push(String(request.socket instanceof TLSSocket && request.socket.servername));
 		response.writeHead(200, { "content-type": "application/json" });
 		response.end(JSON.stringify([{ entity_id: "light.desk", state: "on", attributes: {} }]));
 	});

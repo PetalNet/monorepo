@@ -59,14 +59,14 @@ minimumReleaseAgeExclude:
   - effect-db@0.24.1
   - effect-qb@0.24.1
   - vite@8.3.3
-  - "@effect/tsgo-darwin-arm64@0.70.0"
-  - "@effect/tsgo-darwin-x64@0.70.0"
-  - "@effect/tsgo-linux-arm64@0.70.0"
-  - "@effect/tsgo-linux-arm@0.70.0"
-  - "@effect/tsgo-linux-x64@0.70.0"
-  - "@effect/tsgo-win32-arm64@0.70.0"
-  - "@effect/tsgo-win32-x64@0.70.0"
-  - "@effect/tsgo@0.70.0"
+  - "@effect/tsgo-darwin-arm64@0.74.4"
+  - "@effect/tsgo-darwin-x64@0.74.4"
+  - "@effect/tsgo-linux-arm64@0.74.4"
+  - "@effect/tsgo-linux-arm@0.74.4"
+  - "@effect/tsgo-linux-x64@0.74.4"
+  - "@effect/tsgo-win32-arm64@0.74.4"
+  - "@effect/tsgo-win32-x64@0.74.4"
+  - "@effect/tsgo@0.74.4"
   - drizzle-orm@1.0.0-rc.5-ab785fc
   - drizzle-kit@1.0.0-rc.5-ab785fc
   - impeccable@4.5.2
@@ -130,7 +130,7 @@ catalogs:
     typescript: npm:@typescript/typescript6@^6.0.2
     typescript-eslint: ^8.60.0
     typesync: ^0.15.0
-    tsrs: 0.25.0-ts7.1.0-beta
+    tsrs: 7.1.0-beta.tsrs8
     tsx: ^4.22.4
     turbo: 2.11.13
     update-ts-references: ^6.0.0
@@ -208,7 +208,7 @@ catalog:
   effect: 4.0.7
   effect-qb: 0.24.2
   mode-watcher: ^1.1.0
-  "@effect/tsgo": 0.70.0
+  "@effect/tsgo": 0.74.4
   storybook: 10.6.9
   "@storybook/svelte-vite": 10.6.9
   "@storybook/addon-a11y": 10.6.9
