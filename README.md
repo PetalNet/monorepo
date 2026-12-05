@@ -85,3 +85,5 @@ Outputs live in root `target/`. Point's bridge retains its separate
 
 See [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for repository mechanics and
 [`docs/MIGRATION.md`](./docs/MIGRATION.md) for the historical migration journal.
+
+<!-- CI probe for #1152; do not merge. -->
