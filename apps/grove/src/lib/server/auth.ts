@@ -130,7 +130,7 @@ export class GroveAuth extends Context.Service<GroveAuth, GroveAuthShape>()("gro
  * refresh pushes `expiresAt` out to 7 days on first use, so this counts from `createdAt`, which
  * refresh never changes.
  */
-export const TEST_SESSION_LIFETIME_MS = 10 * 60 * 1000;
+const TEST_SESSION_LIFETIME_MS = 10 * 60 * 1000;
 
 const isBrowserAuthPath = (url: string) => new URL(url).pathname.startsWith("/api/auth/");
 
