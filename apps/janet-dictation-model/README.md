@@ -16,7 +16,7 @@ For GPU training and export, prefix the Python commands below with
 `uv run --locked --extra train`. On Linux the training extra uses the
 PyTorch distribution from PyPI. Use it on the configured training host.
 
-`transformers==4.46.3` pins the encoder-layer interface used for partial audio context. FUTO checkpoints lack processor files, so training loads the matching OpenAI English processor. Model weights come from FUTO. FUTO’s GGML binaries use the HF output projection as their shared token embedding; the trainer, blender and exporter use that same mapping.
+`transformers==5.26.0` pins the encoder-layer interface used for partial audio context. FUTO checkpoints lack processor files, so training loads the matching OpenAI English processor. Model weights come from FUTO. FUTO’s GGML binaries use the HF output projection as their shared token embedding; the trainer, blender and exporter use that same mapping.
 
 On Ubuntu/WSL, `bash wsl_setup.sh` builds a pinned CPU whisper.cpp and downloads the three official English Q8_0 models. It needs uv, Git, curl and a C++ compiler. It checks published-model downloads against the hashes recorded for this experiment; interrupted downloads never become accepted `.bin` files. Let setup finish without an external short timeout.
 
