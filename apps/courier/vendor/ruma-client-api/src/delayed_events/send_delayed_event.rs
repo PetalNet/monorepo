@@ -2,8 +2,8 @@
 //!
 //! Send a delayed event (a scheduled message) to a room.
 
-pub mod unstable {
-    //! `msc4140` ([MSC])
+pub mod msc4140 {
+    //! `/unstable/org.matrix.msc4140/` ([MSC])
     //!
     //! [MSC]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
 
@@ -27,8 +27,8 @@ pub mod unstable {
             unstable("org.matrix.msc4140") => "/_matrix/client/unstable/org.matrix.msc4140/rooms/{room_id}/delayed_event/{event_type}/{txn_id}",
         }
     }
-    /// Request type for the [`send_delayed_event`](crate::delayed_events::send_delayed_event)
-    /// endpoint.
+
+    /// Request type for the `send_delayed_event` endpoint.
     #[request]
     pub struct Request {
         /// The room to send the event to.
@@ -53,7 +53,7 @@ pub mod unstable {
 
         /// The duration that the server should wait before sending this event
         #[serde(with = "ruma_common::serde::duration::ms")]
-        pub delay: Duration,
+        pub delay_ms: Duration,
 
         /// The duration to stick the delayed event.
         ///
@@ -62,7 +62,6 @@ pub mod unstable {
         ///
         /// See [MSC4354 sticky events](https://github.com/matrix-org/matrix-spec-proposals/pull/4354).
         #[cfg(feature = "unstable-msc4354")]
-        #[ruma_api(query)]
         #[serde(
             skip_serializing_if = "Option::is_none",
             rename = "org.matrix.msc4354.sticky_duration_ms"
@@ -77,8 +76,7 @@ pub mod unstable {
         pub content: Raw<AnyTimelineEventContent>,
     }
 
-    /// Response type for the
-    /// [`send_delayed_event`](crate::delayed_events::send_delayed_event) endpoint.
+    /// Response type for the `send_delayed_event` endpoint.
     #[response]
     pub struct Response {
         /// The `delay_id` generated for this delayed event. Used to interact with delayed events.
@@ -92,11 +90,11 @@ pub mod unstable {
         /// # Errors
         ///
         /// Since `Request` stores the request body in serialized form, this function can fail if
-        /// `T`s [`::serde::Serialize`] implementation can fail.
+        /// `T`s [`serde::Serialize`] implementation can fail.
         pub fn new(
             room_id: OwnedRoomId,
             txn_id: OwnedTransactionId,
-            delay: Duration,
+            delay_ms: Duration,
             state_key: Option<String>,
             content: &AnyTimelineEventContent,
         ) -> serde_json::Result<Self> {
@@ -105,7 +103,7 @@ pub mod unstable {
                 txn_id,
                 event_type: content.event_type(),
                 state_key,
-                delay,
+                delay_ms,
                 #[cfg(feature = "unstable-msc4354")]
                 sticky_duration_ms: None,
                 content: Raw::new(content)?,
@@ -118,7 +116,7 @@ pub mod unstable {
             event_type: TimelineEventType,
             room_id: OwnedRoomId,
             txn_id: OwnedTransactionId,
-            delay: Duration,
+            delay_ms: Duration,
             state_key: Option<String>,
             content: Raw<AnyTimelineEventContent>,
         ) -> serde_json::Result<Self> {
@@ -127,7 +125,7 @@ pub mod unstable {
                 txn_id,
                 event_type,
                 state_key,
-                delay,
+                delay_ms,
                 #[cfg(feature = "unstable-msc4354")]
                 sticky_duration_ms: None,
                 content,
@@ -136,8 +134,7 @@ pub mod unstable {
     }
 
     impl Response {
-        /// Creates a new `Response` with the tokens required to control the delayed event using the
-        /// [`crate::delayed_events::update_delayed_event::unstable_v2::Request`] request.
+        /// Creates a new `Response` with the token required to control the delayed event.
         pub fn new(delay_id: String) -> Self {
             Self { delay_id }
         }
@@ -187,12 +184,12 @@ pub mod unstable {
             let (parts, body) = request.into_parts();
             assert_eq!(
                 "https://homeserver.tld/_matrix/client/unstable/org.matrix.msc4140/rooms/!roomid:example.org/delayed_event/m.room.message/1234",
-                parts.uri.to_string()
+                parts.uri
             );
-            assert_eq!("PUT", parts.method.to_string());
+            assert_eq!("PUT", parts.method);
             assert_eq!(
-                json!({"content":{"msgtype":"m.text","body":"test"}, "delay": 103}),
-                serde_json::from_str::<JsonValue>(std::str::from_utf8(&body).unwrap()).unwrap()
+                json!({"content":{"msgtype":"m.text","body":"test"}, "delay_ms": 103}),
+                serde_json::from_slice::<JsonValue>(&body).unwrap()
             );
         }
 
@@ -226,12 +223,16 @@ pub mod unstable {
                 .unwrap();
             let (parts, body) = request.into_parts();
             assert_eq!(
-                "https://homeserver.tld/_matrix/client/unstable/org.matrix.msc4140/rooms/!roomid:example.org/delayed_event/m.room.message/1234?org.matrix.msc4354.sticky_duration_ms=300000",
-                parts.uri.to_string()
+                "https://homeserver.tld/_matrix/client/unstable/org.matrix.msc4140/rooms/!roomid:example.org/delayed_event/m.room.message/1234",
+                parts.uri
             );
             assert_eq!(
-                json!({"content":{"msgtype":"m.text","body":"test"}, "delay": 30000}),
-                serde_json::from_str::<JsonValue>(std::str::from_utf8(&body).unwrap()).unwrap()
+                json!({
+                    "content": {"msgtype":"m.text","body":"test"},
+                    "delay_ms": 30000,
+                    "org.matrix.msc4354.sticky_duration_ms": 300_000,
+                }),
+                serde_json::from_slice::<JsonValue>(&body).unwrap()
             );
         }
     }
@@ -241,7 +242,7 @@ pub mod unstable {
 
         use std::time::Duration;
 
-        use ruma_common::{OwnedTransactionId, api::IncomingRequestExt as _, owned_room_id};
+        use ruma_common::api::IncomingRequestExt as _;
         use serde_json::json;
 
         use super::Request;
@@ -257,7 +258,7 @@ pub mod unstable {
                 .build()
                 .unwrap();
 
-            let body = json!({"content":{"msgtype":"m.text","body":"test"}, "delay": 103});
+            let body = json!({"content":{"msgtype":"m.text","body":"test"}, "delay_ms": 103});
 
             let req = Request::try_from_http_request(
                 http::Request::builder()
@@ -269,10 +270,10 @@ pub mod unstable {
             )
             .unwrap();
 
-            assert_eq!(req.room_id, owned_room_id!("!roomid:example.org"));
+            assert_eq!(req.room_id, "!roomid:example.org");
             assert_eq!(req.event_type, "m.room.message".into());
-            assert_eq!(req.txn_id, OwnedTransactionId::from("5678"));
-            assert_eq!(req.delay, Duration::from_millis(103));
+            assert_eq!(req.txn_id, "5678");
+            assert_eq!(req.delay_ms, Duration::from_millis(103));
             assert_eq!(req.state_key, None);
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(req.content.json().get()).unwrap(),
@@ -280,8 +281,41 @@ pub mod unstable {
             );
         }
 
-        /// Without the query parameter the delayed event is scheduled as a regular, non-sticky
-        /// event.
+        /// The sticky duration is read from the request body.
+        #[cfg(feature = "unstable-msc4354")]
+        #[test]
+        fn deserialize_send_delayed_sticky_event_request() {
+            use ruma_events::sticky::StickyDurationMs;
+
+            let uri = http::Uri::builder()
+                .scheme("https")
+                .authority("matrix.org")
+                .path_and_query(
+                    "/_matrix/client/unstable/org.matrix.msc4140/rooms/!roomid:example.org/delayed_event/m.room.message/5678",
+                )
+                .build()
+                .unwrap();
+
+            let body = json!({
+                "content": {"msgtype":"m.text","body":"test"},
+                "delay_ms": 103,
+                "org.matrix.msc4354.sticky_duration_ms": 300_000,
+            });
+
+            let req = Request::try_from_http_request(
+                http::Request::builder()
+                    .method("PUT")
+                    .uri(uri)
+                    .body(body.to_string().as_bytes())
+                    .unwrap(),
+                &["!roomid:example.org", "m.room.message", "5678"],
+            )
+            .unwrap();
+
+            assert_eq!(req.sticky_duration_ms, Some(StickyDurationMs::new_clamped(300_000_u32)));
+        }
+
+        /// Without the body field the delayed event is scheduled as a regular, non-sticky event.
         #[cfg(feature = "unstable-msc4354")]
         #[test]
         fn deserialize_send_delayed_event_request_without_sticky() {
@@ -294,7 +328,7 @@ pub mod unstable {
                 .build()
                 .unwrap();
 
-            let body = json!({"content":{"msgtype":"m.text","body":"test"}, "delay": 103});
+            let body = json!({"content":{"msgtype":"m.text","body":"test"}, "delay_ms": 103});
 
             let req = Request::try_from_http_request(
                 http::Request::builder()

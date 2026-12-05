@@ -1,9 +1,9 @@
 //! `GET /_matrix/client/*/rooms/{roomId}/delayed_events/{delay_id}`
 //!
-//! Get the information about a delayed event.
+//! Get information about a delayed event.
 
-pub mod unstable {
-    //! `msc4140` ([MSC])
+pub mod msc4140 {
+    //! `/unstable/org.matrix.msc4140/` ([MSC])
     //!
     //! [MSC]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
 
@@ -23,8 +23,7 @@ pub mod unstable {
         }
     }
 
-    /// Request type for the [`get_delayed_event`](crate::delayed_events::get_delayed_event)
-    /// endpoint
+    /// Request type for the `get_delayed_event` endpoint.
     #[request]
     pub struct Request {
         /// The ID of the requested delayed event.
@@ -32,8 +31,7 @@ pub mod unstable {
         pub delay_id: String,
     }
 
-    /// Response type for the [`get_delayed_event`](crate::delayed_events::get_delayed_event)
-    /// endpoint
+    /// Response type for the `get_delayed_event` endpoint.
     #[response]
     pub struct Response {
         /// The returned delayed event information
@@ -42,14 +40,14 @@ pub mod unstable {
     }
 
     impl Request {
-        /// Create a new Request object
+        /// Create a new Request object.
         pub fn new(delay_id: String) -> Self {
             Self { delay_id }
         }
     }
 
     impl Response {
-        /// Create a new Response object
+        /// Create a new Response object.
         pub fn new(delayed_event: DelayedEventData) -> Self {
             Self { delayed_event }
         }
@@ -121,10 +119,9 @@ pub mod unstable {
     mod client_tests {
         use std::time::Duration;
 
-        use js_int::UInt;
+        use js_int::uint;
         use ruma_common::{
             MilliSecondsSinceUnixEpoch, api::IncomingResponseExt as _, owned_event_id,
-            owned_room_id,
         };
         use ruma_events::TimelineEventType;
         use serde_json::{Value as JsonValue, json};
@@ -158,22 +155,19 @@ pub mod unstable {
                 "topic": "test topic"
             });
 
-            assert_eq!(res.delay_id, "a_delay_id".to_owned());
-            assert_eq!(res.room_id, owned_room_id!("!roomid:example.org"));
+            assert_eq!(res.delay_id, "a_delay_id");
+            assert_eq!(res.room_id, "!roomid:example.org");
             assert_eq!(res.event_type, TimelineEventType::RoomTopic);
             assert_eq!(res.state_key, Some("a_state_key".to_owned()));
             assert_eq!(res.delay, Duration::from_millis(103));
-            assert_eq!(res.running_since, MilliSecondsSinceUnixEpoch(UInt::new(70000).unwrap()));
+            assert_eq!(res.running_since, MilliSecondsSinceUnixEpoch(uint!(70000)));
             assert_eq!(
                 serde_json::from_str::<JsonValue>(res.content.json().get()).unwrap(),
                 content
             );
             assert!(res.error.is_none());
             assert_eq!(res.event_id, Some(owned_event_id!("$event:imaginary.hs")));
-            assert_eq!(
-                res.finalized_ts,
-                Some(MilliSecondsSinceUnixEpoch(UInt::new(70103).unwrap()))
-            );
+            assert_eq!(res.finalized_ts, Some(MilliSecondsSinceUnixEpoch(uint!(70103))));
         }
     }
 }

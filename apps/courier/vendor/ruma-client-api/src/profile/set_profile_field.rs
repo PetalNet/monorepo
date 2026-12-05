@@ -240,7 +240,7 @@ mod tests_client {
             "/_matrix/client/v3/profile/@alice:localhost/avatar_url"
         );
         assert_eq!(
-            from_json_slice::<JsonValue>(http_request.body().as_ref()).unwrap(),
+            from_json_slice::<JsonValue>(http_request.body()).unwrap(),
             json!({
                 "avatar_url": "mxc://localhost/abcdef",
             })
@@ -273,7 +273,7 @@ mod tests_client {
             "/_matrix/client/unstable/uk.tcpip.msc4133/profile/@alice:localhost/dev.ruma.custom_field"
         );
         assert_eq!(
-            from_json_slice::<JsonValue>(http_request.body().as_ref()).unwrap(),
+            from_json_slice::<JsonValue>(http_request.body()).unwrap(),
             json!({
                 "dev.ruma.custom_field": true,
             })
@@ -299,7 +299,7 @@ mod tests_client {
             "/_matrix/client/v3/profile/@alice:localhost/dev.ruma.custom_field"
         );
         assert_eq!(
-            from_json_slice::<JsonValue>(http_request.body().as_ref()).unwrap(),
+            from_json_slice::<JsonValue>(http_request.body()).unwrap(),
             json!({
                 "dev.ruma.custom_field": true,
             })
@@ -313,9 +313,9 @@ mod tests_client {
 
 #[cfg(all(test, feature = "server"))]
 mod tests_server {
-    use assert_matches2::assert_let;
     use ruma_common::{api::IncomingRequestExt as _, profile::ProfileFieldValue};
     use serde_json::{json, to_vec as to_json_vec};
+    use strass::assert_variant_eq;
 
     use super::v3::Request;
 
@@ -337,8 +337,7 @@ mod tests_server {
         .unwrap();
 
         assert_eq!(request.user_id, "@alice:localhost");
-        assert_let!(ProfileFieldValue::DisplayName(display_name) = request.value);
-        assert_eq!(display_name, "Alice");
+        assert_variant_eq!(request.value, ProfileFieldValue::DisplayName("Alice"));
     }
 
     #[test]
