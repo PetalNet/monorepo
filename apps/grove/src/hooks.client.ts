@@ -1,6 +1,6 @@
 import type { HandleClientError } from "@sveltejs/kit/hooks";
 
-import { reportClientError } from "#lib/client-errors.remote.ts";
+import { reportClientError } from "#lib/account.remote.ts";
 
 /** An unexpected error in the browser would otherwise never reach the server's log. */
 export const handleError: HandleClientError = (caught) => {

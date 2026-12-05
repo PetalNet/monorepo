@@ -1,5 +1,5 @@
 import { BETTER_AUTH_URL } from "$app/env/private";
-import { form, getRequestEvent, query } from "$app/server";
+import { command, form, getRequestEvent, query } from "$app/server";
 import { error, redirect } from "@sveltejs/kit";
 import { Effect, Schema } from "effect";
 
@@ -55,3 +55,23 @@ export const signOut = form(async () => {
 
 	redirect(303, "/");
 });
+
+const text = (max: number) => Schema.String.check(Schema.isMaxLength(max));
+
+/**
+ * The browser reports an unexpected error it rendered as an error page, so it reaches the server's
+ * log next to server errors. Only signed-in browsers report, and the text is JSON-encoded: it is
+ * the browser's, and must stay one log line.
+ */
+export const reportClientError = command(
+	Schema.toStandardSchemaV1(
+		Schema.Struct({ path: text(500), message: text(2000), stack: text(8000) }),
+	),
+	(report) => {
+		if (!getRequestEvent().locals.actor) {
+			return;
+		}
+
+		console.error(`Grove browser error ${JSON.stringify(report)}`);
+	},
+);
