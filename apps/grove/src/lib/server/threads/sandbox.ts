@@ -1,5 +1,5 @@
 import type { Cause } from "effect";
-import { Context, Data, Effect, Exit, Layer, Queue, Scope, Stream } from "effect";
+import { Context, Data, Effect, Exit, Layer, Queue, Scope, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { claudeArgs } from "./engine";
@@ -16,7 +16,11 @@ import { fakeEngineArgs, isFakeScenario } from "./fake-engine";
  * holds only the long-lived token `claude setup-token` made, which needs no rotation, so threads
  * mount it read-only; each thread keeps its own claude config and sessions in its own volume. A
  * thread can read the token it runs on but cannot change the account's login or see another
- * thread's sessions. Network egress is open.
+ * thread's sessions.
+ *
+ * Egress is an allowlist. Engine containers join an internal network whose only way out is Grove's
+ * proxy container (`sandbox/egress.mjs`), which tunnels HTTPS to the listed hosts and refuses the
+ * rest; the fake engine gets no network at all.
  */
 export interface SandboxConfig {
 	/** The Docker CLI. `DOCKER_HOST` in Grove's environment picks the daemon. */
@@ -27,7 +31,24 @@ export interface SandboxConfig {
 	readonly fakeImage: string;
 	/** How far in the future the fake engine puts `resetsAt`. */
 	readonly fakeResetInSeconds: number;
+	/** Hosts engines may reach over HTTPS; a leading "." also allows subdomains. */
+	readonly egressAllow: readonly string[];
 }
+
+/**
+ * Claude's API and its sign-in token exchange, plus GitHub and npm so a thread can clone, push and
+ * install. Override with `GROVE_EGRESS_ALLOW`.
+ */
+export const DEFAULT_EGRESS_ALLOW = [
+	"api.anthropic.com",
+	"platform.claude.com",
+	"claude.ai",
+	"github.com",
+	"api.github.com",
+	"codeload.github.com",
+	".githubusercontent.com",
+	"registry.npmjs.org",
+];
 
 export interface EngineSpec {
 	readonly threadId: string;
@@ -98,6 +119,20 @@ const hardening = [
 	"--pids-limit=1024",
 ];
 
+const EGRESS_NETWORK = "grove-sandbox";
+const EGRESS_PROXY = "grove-egress";
+const EGRESS_URL = `http://${EGRESS_PROXY}:3128`;
+
+/** On the internal network, with every client that honours a proxy variable sent through it. */
+const egress = [
+	"--network",
+	EGRESS_NETWORK,
+	...["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].flatMap((name) => [
+		"-e",
+		`${name}=${EGRESS_URL}`,
+	]),
+];
+
 /** The account's volume; only connecting and disconnecting may write it. */
 const accountVolume = (configVolume: string, access: "ro" | "rw") => [
 	"-v",
@@ -132,6 +167,8 @@ const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 
 		return [
 			...common,
+			"--network",
+			"none",
 			config.fakeImage,
 			...fakeEngineArgs({
 				scenario,
@@ -144,6 +181,7 @@ const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 
 	return [
 		...common,
+		...egress,
 		...accountVolume(spec.configVolume, "ro"),
 		"-v",
 		`${threadConfigVolume(spec.threadId)}:/home/node/.claude`,
@@ -179,6 +217,9 @@ export const SandboxLayer = (config: SandboxConfig) =>
 					...hardening,
 					"--label",
 					"grove.managed=1",
+					// Reading the token's status and deleting it need no network.
+					"--network",
+					"none",
 					...accountVolume(configVolume, access),
 					config.sandboxImage,
 					...command,
@@ -188,6 +229,62 @@ export const SandboxLayer = (config: SandboxConfig) =>
 						result.ok
 							? Effect.succeed(result.output)
 							: Effect.fail(new SandboxError({ message: `${command.join(" ")} failed` })),
+					),
+				);
+			const failed = (message: string) => (result: { readonly ok: boolean }) =>
+				result.ok ? Effect.void : Effect.fail(new SandboxError({ message }));
+			/** Marks the proxy with what it was started from, so a change restarts it. */
+			const egressKey = `${config.sandboxImage} ${config.egressAllow.join(",")}`;
+			const egressLock = yield* Semaphore.make(1);
+			/**
+			 * The internal network and its proxy, made before the first engine that needs them. They
+			 * outlive Grove (the proxy restarts with the daemon), so this is usually one inspect.
+			 */
+			const ensureEgress = egressLock
+				.withPermits(1)(
+					Effect.gen(function* () {
+						const current = yield* runDocker([
+							"inspect",
+							"-f",
+							'{{.State.Running}} {{index .Config.Labels "grove.egress"}}',
+							EGRESS_PROXY,
+						]);
+
+						if (current.ok && current.output.trim() === `true ${egressKey}`) {
+							return;
+						}
+
+						// Fails when the network exists, which is fine.
+						yield* runDocker(["network", "create", "--internal", EGRESS_NETWORK]);
+						yield* remove(EGRESS_PROXY);
+
+						yield* runDocker([
+							"run",
+							"-d",
+							"--name",
+							EGRESS_PROXY,
+							"--restart",
+							"unless-stopped",
+							"--label",
+							`grove.egress=${egressKey}`,
+							"--cap-drop=ALL",
+							"--security-opt=no-new-privileges",
+							"--memory=256m",
+							"--pids-limit=256",
+							"-e",
+							`GROVE_EGRESS_ALLOW=${config.egressAllow.join(",")}`,
+							config.sandboxImage,
+							"grove-egress",
+						]).pipe(Effect.flatMap(failed("Could not start the egress proxy")));
+
+						yield* runDocker(["network", "connect", EGRESS_NETWORK, EGRESS_PROXY]).pipe(
+							Effect.flatMap(failed("Could not connect the egress proxy to its network")),
+						);
+					}),
+				)
+				.pipe(
+					Effect.catchTag("PlatformError", (error) =>
+						Effect.fail(new SandboxError({ message: error.message })),
 					),
 				);
 			/** One long-lived container whose stdin Grove writes and whose output lines it reads. */
@@ -238,11 +335,15 @@ export const SandboxLayer = (config: SandboxConfig) =>
 
 			return {
 				start: (spec, callbacks) =>
-					interactive(
-						containerName(spec.threadId),
-						dockerRunArgs(config, spec),
-						"stdout",
-						callbacks,
+					(spec.engine === "fake" ? Effect.void : ensureEgress).pipe(
+						Effect.andThen(
+							interactive(
+								containerName(spec.threadId),
+								dockerRunArgs(config, spec),
+								"stdout",
+								callbacks,
+							),
+						),
 					),
 				reap: (keep) =>
 					Effect.gen(function* () {
@@ -281,23 +382,28 @@ export const SandboxLayer = (config: SandboxConfig) =>
 				login: (account, callbacks) => {
 					const name = loginContainerName(account.configVolume);
 
-					return interactive(
-						name,
-						[
-							"run",
-							"-i",
-							"--rm",
-							...hardening,
-							"--name",
-							name,
-							"--label",
-							"grove.managed=1",
-							...accountVolume(account.configVolume, "rw"),
-							config.sandboxImage,
-							"grove-connect",
-						],
-						"all",
-						callbacks,
+					return ensureEgress.pipe(
+						Effect.andThen(
+							interactive(
+								name,
+								[
+									"run",
+									"-i",
+									"--rm",
+									...hardening,
+									"--name",
+									name,
+									"--label",
+									"grove.managed=1",
+									...egress,
+									...accountVolume(account.configVolume, "rw"),
+									config.sandboxImage,
+									"grove-connect",
+								],
+								"all",
+								callbacks,
+							),
+						),
 					);
 				},
 				authStatus: (configVolume) =>

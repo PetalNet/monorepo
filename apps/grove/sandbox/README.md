@@ -18,8 +18,16 @@ Build it on the sandbox host and point `GROVE_SANDBOX_IMAGE` at the tag (bump th
 this directory changes):
 
 ```sh
-docker build -t grove-sandbox:2.1.337-1 apps/grove/sandbox
+docker build -t grove-sandbox:2.1.337-2 apps/grove/sandbox
 ```
+
+## Network egress
+
+Engine containers join the internal Docker network `grove-sandbox`, whose only way out is the
+`grove-egress` proxy container (`egress.mjs`, started by Grove from this image the first time it is
+needed, and restarted when the image or the allowlist changes). The proxy tunnels HTTPS to the hosts
+in `GROVE_EGRESS_ALLOW` (default: Claude's API and sign-in, GitHub, npm) and refuses everything
+else; `docker logs grove-egress` shows each `allow` and `deny`. The fake engine runs with no network.
 
 ## Connecting an account
 
@@ -31,7 +39,7 @@ claude.ai shows. The token lasts a year; Disconnect deletes it.
 Without Grove's UI, the same works on the sandbox host:
 
 ```sh
-docker run --rm -it -v grove-claude-max:/grove-account grove-sandbox:2.1.337-1 grove-connect
+docker run --rm -it -v grove-claude-max:/grove-account grove-sandbox:2.1.337-2 grove-connect
 ```
 
 A thread on that account then reports `apiKeySource: "none"` in its first engine frame; a plan
