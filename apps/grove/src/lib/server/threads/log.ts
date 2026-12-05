@@ -18,16 +18,24 @@ export interface Projection {
 	readonly containerId?: string | null;
 }
 
+/** States no append leaves: a stopped thread stays stopped whatever its engine writes after. */
+const terminal: ReadonlySet<ThreadState> = new Set(["stopped", "stopped_billing"]);
+
 /**
  * The only writer of a thread's log. Each append locks the thread row, numbers the events after the
  * last one, and updates the projection in the same transaction, so the state shown always matches
- * the log.
+ * the log. A projection given as a function decides from the locked state; returning `undefined`
+ * refuses the append, which then writes nothing.
  */
 export const makeThreadLog = Effect.gen(function* () {
 	const sql = yield* PgClient.PgClient;
 	const db = yield* makeDatabase(sql);
 
-	const append = (threadId: string, newEvents: readonly NewEvent[], projection: Projection = {}) =>
+	const append = (
+		threadId: string,
+		newEvents: readonly NewEvent[],
+		decide: Projection | ((state: ThreadState) => Projection | undefined) = {},
+	) =>
 		sql.withTransaction(
 			Effect.gen(function* () {
 				const row = (yield* db
@@ -39,6 +47,18 @@ export const makeThreadLog = Effect.gen(function* () {
 				if (!row) {
 					return undefined;
 				}
+
+				const previousState = row.state as ThreadState;
+				const decided = typeof decide === "function" ? decide(previousState) : decide;
+
+				if (!decided) {
+					return { previousState, lastSeq: Number(row.lastSeq), appended: false };
+				}
+
+				const projection =
+					terminal.has(previousState) && decided.state !== undefined
+						? { ...decided, state: undefined }
+						: decided;
 
 				let seq = Number(row.lastSeq);
 				const values = newEvents.map((event) => {
@@ -70,7 +90,7 @@ export const makeThreadLog = Effect.gen(function* () {
 					})
 					.where(eq(threads.id, threadId));
 
-				return { previousState: row.state as ThreadState, lastSeq: seq };
+				return { previousState, lastSeq: seq, appended: true };
 			}),
 		);
 
@@ -87,7 +107,7 @@ export const makeThreadLog = Effect.gen(function* () {
 		Result: Schema.Struct({ id: Schema.String }),
 		execute: (threadId) => sql`
 			select jsonb_array_elements_text(payload->'consumed') as id
-			from grove_thread_events where thread_id = ${threadId} and type = 'turn_end'`,
+			from grove_thread_events where thread_id = ${threadId} and type in ('turn_end', 'turn_aborted')`,
 	});
 
 	/** Messages the engine has not yet confirmed taking in, oldest first. */

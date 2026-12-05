@@ -1,4 +1,6 @@
 import "./api-env";
+import { execFileSync } from "node:child_process";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
@@ -29,9 +31,13 @@ beforeAll(async () => {
 	const database = PgClient.layer({ url: Redacted.make(postgres.databaseUrl) });
 	const actors = ActorAuthorityLayer({ homeOwner: identity }).pipe(Layer.provideMerge(database));
 	const threads = ThreadServiceLayer({
-		accounts: [
-			{ id: "fake", label: "Fake", engine: "fake", billing: "plan", configVolume: "unused" },
-		],
+		accounts: ["fake", "fake-shared", "fake-billing", "fake-limited"].map((id) => ({
+			id,
+			label: id,
+			engine: "fake" as const,
+			billing: "plan" as const,
+			configVolume: "unused",
+		})),
 	});
 	const runner = ThreadRunnerLayer({ tickMillis: 200 }).pipe(
 		Layer.provide(
@@ -186,7 +192,7 @@ it("holds the whole account at a rejected limit and resumes every thread at the 
 
 	const accounts = await as(Effect.flatMap(ThreadService, (s) => s.accounts));
 
-	expect(accounts.accounts[0]?.heldUntil).not.toBeNull();
+	expect(accounts.accounts.find((a) => a.accountId === "fake")?.heldUntil).not.toBeNull();
 
 	// A thread started on a held account waits for the reset; it is never moved elsewhere.
 	const waiting = crypto.randomUUID();
@@ -232,35 +238,170 @@ it("holds the whole account at a rejected limit and resumes every thread at the 
 	expect((await waitFor(waiting, ["idle", "failed"])).thread.state).toBe("idle");
 
 	expect(
-		(await as(Effect.flatMap(ThreadService, (s) => s.accounts))).accounts[0]?.heldUntil,
+		(await as(Effect.flatMap(ThreadService, (s) => s.accounts))).accounts.find(
+			(a) => a.accountId === "fake",
+		)?.heldUntil,
 	).toBeNull();
 }, 180_000);
 
-it("stops for good when the account moves onto paid overage", async () => {
+const start = async (accountId: string, model: string, prompt = "Go") => {
 	const threadId = crypto.randomUUID();
 
 	await as(
 		Effect.flatMap(ThreadService, (s) =>
-			s.create({ threadId, title: "Overage", prompt: "Go", accountId: "fake", model: "overage" }),
+			s.create({ threadId, title: model, prompt, accountId, model }),
 		),
 	);
 
-	const log = await waitFor(threadId, ["stopped_billing", "idle", "failed"]);
+	return threadId;
+};
 
-	expect(log.thread.state).toBe("stopped_billing");
+const messageIds = (log: ThreadEvents) =>
+	log.events
+		.filter((event) => event.type === "user_message")
+		.map((event) => (event.payload as { messageId: string }).messageId);
 
-	expect(log.events.find((event) => event.type === "engine_stopped")?.payload).toEqual({
+it("holds a sibling cut off mid-turn and resends its prompt at the reset, without a duplicate", async () => {
+	const sibling = await start("fake-shared", "slow", "Long job");
+
+	await waitFor(sibling, ["running"]);
+
+	const limited = await start("fake-shared", "rate-limit");
+	const onHold = await waitFor(sibling, ["held_quota", "idle", "failed"]);
+
+	expect(onHold.thread.state).toBe("held_quota");
+
+	expect((await waitFor(limited, ["held_quota", "idle", "failed"])).thread.state).toBe(
+		"held_quota",
+	);
+
+	const resumed = await waitFor(sibling, ["idle", "failed"]);
+
+	expect(resumed.thread.state).toBe("idle");
+	// One hold each, and the cut-off prompt went again instead of a "continue" on top of it.
+	expect(resumed.events.filter((event) => event.type === "quota_hold")).toHaveLength(1);
+	expect(messageIds(resumed)).toHaveLength(1);
+	expect(JSON.stringify(resumed.events)).toContain("Picked up where I left off.");
+	expect((await waitFor(limited, ["idle", "failed"])).thread.state).toBe("idle");
+}, 180_000);
+
+it("stops every thread on the account at paid overage and refuses new work on it", async () => {
+	const sibling = await start("fake-billing", "slow");
+
+	await waitFor(sibling, ["running"]);
+
+	const paid = await start("fake-billing", "overage");
+
+	expect((await waitFor(paid, ["stopped_billing", "idle", "failed"])).thread.state).toBe(
+		"stopped_billing",
+	);
+
+	const stopped = await waitFor(sibling, ["stopped_billing", "idle", "failed"]);
+
+	expect(stopped.thread.state).toBe("stopped_billing");
+
+	expect(stopped.events.findLast((event) => event.type === "engine_stopped")?.payload).toEqual({
 		reason: "The account moved onto overage usage",
 	});
 
 	const refused = await runtime.runPromiseExit(
-		Effect.flatMap(ThreadService, (s) => s.message({ threadId, text: "keep going" })).pipe(
+		Effect.flatMap(ThreadService, (s) =>
+			s.create({
+				threadId: crypto.randomUUID(),
+				title: "After",
+				prompt: "Hi",
+				accountId: "fake-billing",
+				model: "echo",
+			}),
+		).pipe(Effect.provideService(CurrentPrincipal, owner)),
+	);
+
+	const refusedMessage = await runtime.runPromiseExit(
+		Effect.flatMap(ThreadService, (s) => s.message({ threadId: paid, text: "keep going" })).pipe(
 			Effect.provideService(CurrentPrincipal, owner),
 		),
 	);
 
-	expect(refused).toMatchObject({
-		_tag: "Failure",
-		cause: { reasons: [{ error: { _tag: "ThreadConflict" } }] },
+	for (const exit of [refused, refusedMessage]) {
+		expect(exit).toMatchObject({
+			_tag: "Failure",
+			cause: { reasons: [{ error: { _tag: "ThreadConflict" } }] },
+		});
+	}
+}, 180_000);
+
+it("fails a thread held five times in a row", async () => {
+	const threadId = await start("fake-limited", "always-limited");
+	const log = await waitFor(threadId, ["failed", "idle"], Date.now() + 150_000);
+
+	expect(log.thread.state).toBe("failed");
+	expect(log.events.filter((event) => event.type === "quota_hold")).toHaveLength(5);
+
+	expect(
+		log.events.at(-1)?.type === "engine_stopped" || log.events.at(-1)?.type === "engine_exited",
+	).toBe(true);
+}, 180_000);
+
+it("starts fresh after a launch that never reported a session", async () => {
+	const threadId = await start("fake", "crash");
+
+	expect((await waitFor(threadId, ["failed", "idle"])).thread.state).toBe("failed");
+
+	await as(Effect.flatMap(ThreadService, (s) => s.message({ threadId, text: "Try again" })));
+	await sleep(300);
+
+	const log = await waitFor(threadId, ["failed", "idle"]);
+
+	expect(
+		log.events
+			.filter((event) => event.type === "engine_started")
+			.map((event) => (event.payload as { resume: boolean }).resume),
+	).toEqual([false, false]);
+}, 180_000);
+
+it("counts a turn that echoes no message IDs as taking in what was delivered", async () => {
+	const threadId = await start("fake", "no-echo");
+	const log = await waitFor(threadId, ["idle", "failed"]);
+
+	expect(log.thread.state).toBe("idle");
+
+	expect(log.events.find((event) => event.type === "turn_end")?.payload).toEqual({
+		ok: true,
+		consumed: messageIds(log),
 	});
+}, 180_000);
+
+it("removes a stopped thread's container and workspace volume", async () => {
+	const threadId = await start("fake", "slow");
+
+	await waitFor(threadId, ["running"]);
+	await as(Effect.flatMap(ThreadService, (s) => s.stop({ threadId })));
+
+	const removed = async (deadline: number): Promise<ThreadEvents> => {
+		const log = await waitFor(threadId, ["stopped"]);
+
+		if (log.events.some((event) => event.type === "workspace_removed")) {
+			return log;
+		}
+
+		if (Date.now() > deadline) {
+			throw new Error(JSON.stringify(log.events.map((e) => e.type)));
+		}
+
+		await sleep(250);
+
+		return removed(deadline);
+	};
+
+	const log = await removed(Date.now() + 60_000);
+
+	const docker = process.env.GROVE_SANDBOX_DOCKER ?? "docker";
+	const volumes = execFileSync(docker, ["volume", "ls", "-q"], { encoding: "utf8" });
+	const containers = execFileSync(docker, ["ps", "-a", "--format", "{{.Names}}"], {
+		encoding: "utf8",
+	});
+
+	expect(volumes).not.toContain(`grove-ws-${threadId}`);
+	expect(containers).not.toContain(`grove-thread-${threadId}`);
+	expect(log.thread.state).toBe("stopped");
 }, 180_000);
