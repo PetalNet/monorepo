@@ -69,6 +69,8 @@ const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 		"run",
 		"-i",
 		"--rm",
+		// An init process forwards signals, so removing the container stops the engine at once.
+		"--init",
 		"--name",
 		name,
 		"--label",

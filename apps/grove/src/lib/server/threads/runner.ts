@@ -7,6 +7,9 @@ import { decide, parseFrame, userMessageLine, type Billing } from "./engine";
 import { makeThreadLog } from "./log";
 import { Sandbox, containerName, type RunningEngine } from "./sandbox";
 
+/** After this many holds without a successful turn, the thread fails rather than retrying. */
+const MAX_CONSECUTIVE_HOLDS = 5;
+
 interface Running {
 	/** Set once the container has started; output only follows the first message sent to it. */
 	engine: RunningEngine | undefined;
@@ -64,6 +67,24 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 					from grove_threads t join grove_engine_accounts a on a.id = t.account_id
 					where t.state = 'queued' order by t.created_at`,
 			});
+			const consecutiveHolds = SqlSchema.findAll({
+				Request: Schema.String,
+				Result: Schema.Struct({ count: Schema.Finite }),
+				execute: (threadId) => sql`
+					select count(*)::int as count from grove_thread_events
+					where thread_id = ${threadId} and type = 'quota_hold' and seq > coalesce((
+						select max(seq) from grove_thread_events
+						where thread_id = ${threadId} and type = 'turn_end' and (payload->>'ok')::boolean), 0)`,
+			});
+			const dueHeld = SqlSchema.findAll({
+				Request: Schema.Void,
+				Result: Schema.Struct({ id: Schema.String, on_behalf_of: Schema.String }),
+				execute: () => sql`
+					select t.id::text, t.on_behalf_of_actor_id as on_behalf_of
+					from grove_threads t join grove_engine_accounts a on a.id = t.account_id
+					where t.state = 'held_quota' and t.held_until <= now()
+						and (a.held_until is null or a.held_until <= now())`,
+			});
 			const inFlight = SqlSchema.findAll({
 				Request: Schema.Void,
 				Result: Schema.Struct({ id: Schema.String }),
@@ -83,8 +104,93 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 					yield* running.engine?.stop ?? Effect.void;
 				});
 
+			/**
+			 * The quota brake: a limit holds the whole account, so every thread on it waits for the
+			 * reset; none moves to another account. A thread held too often in a row fails instead.
+			 */
+			const hold = (threadId: string, running: Running, until: number, reason: string) =>
+				Effect.gen(function* () {
+					const heldUntil = new Date(until).toISOString();
+
+					yield* sql`
+						update grove_engine_accounts
+						set held_until = greatest(coalesce(held_until, ${heldUntil}::timestamptz), ${heldUntil}::timestamptz)
+						where id = ${running.accountId}`;
+
+					const others = [...engines].filter(
+						([id, other]) =>
+							id !== threadId && other.accountId === running.accountId && !other.closing,
+					);
+
+					for (const [id, other] of [[threadId, running] as const, ...others]) {
+						other.closing = true;
+
+						const holds = yield* consecutiveHolds(id);
+
+						yield* (holds[0]?.count ?? 0) >= MAX_CONSECUTIVE_HOLDS
+							? log.append(
+									id,
+									[
+										{
+											type: "engine_stopped",
+											payload: {
+												reason: `Held ${String(MAX_CONSECUTIVE_HOLDS)} times in a row: ${reason}`,
+											},
+										},
+									],
+									{ state: "failed", heldUntil: null, containerId: null },
+								)
+							: log.append(
+									id,
+									[
+										{
+											type: "quota_hold",
+											payload: { until: heldUntil, reason, account: running.accountId },
+										},
+									],
+									{ state: "held_quota", heldUntil, containerId: null },
+								);
+
+						yield* other.engine?.stop ?? Effect.void;
+					}
+				});
+
+			/** At the reset, each held thread continues with a message recorded as its owner's. */
+			const resumeHeld = Effect.gen(function* () {
+				yield* sql`update grove_engine_accounts set held_until = null where held_until <= now()`;
+
+				const due = yield* dueHeld(undefined);
+
+				yield* Effect.forEach(
+					due,
+					(row) =>
+						log.append(
+							row.id,
+							[
+								{
+									type: "user_message",
+									payload: {
+										messageId: crypto.randomUUID(),
+										text: "continue",
+										from: "grove",
+										onBehalfOf: row.on_behalf_of,
+										reason: "Quota reset",
+									},
+								},
+							],
+							{ state: "queued", heldUntil: null },
+						),
+					{ discard: true, concurrency: 1 },
+				);
+			});
+
 			const deliver = (threadId: string, running: Running) =>
 				Effect.gen(function* () {
+					// An engine being stopped must not take in a message its successor needs.
+					if (running.closing) {
+						return;
+					}
+
 					const pending = yield* log.unconsumed(threadId);
 
 					for (const message of pending) {
@@ -118,14 +224,27 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 
 					const decision = decide(frame, running.billing, Date.now());
 
+					if (running.closing && decision.action !== "turn_end") {
+						return;
+					}
+
 					switch (decision.action) {
 						case "none": {
 							return;
 						}
 						case "turn_end": {
 							yield* log.append(threadId, [
-								{ type: "turn_end", payload: { consumed: decision.consumed } },
+								{
+									type: "turn_end",
+									payload: { ok: decision.ok, consumed: decision.consumed },
+								},
 							]);
+
+							// The engine is already being stopped (held, failed or stopped): record
+							// what it took in, so nothing is sent twice, and change nothing else.
+							if (running.closing) {
+								return;
+							}
 
 							const pending = yield* log.unconsumed(threadId);
 
@@ -145,11 +264,14 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 
 							return;
 						}
-						// The quota brake lands in the next slice; until then a limit or paid usage
-						// stops the thread rather than letting it run on.
-						case "hold":
+						case "hold": {
+							yield* hold(threadId, running, decision.until, decision.reason);
+
+							return;
+						}
+						// Paid usage is a hard stop that needs the account owner, never a hold.
 						case "stop_billing": {
-							yield* finish(threadId, running, "failed", decision.reason);
+							yield* finish(threadId, running, "stopped_billing", decision.reason);
 						}
 					}
 				}).pipe(Effect.catchCause((cause) => Effect.logError("Grove engine frame", cause)));
@@ -225,6 +347,8 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 				});
 
 			const tick = Effect.gen(function* () {
+				yield* resumeHeld;
+
 				// Stop engines whose thread was stopped; deliver messages sent mid-turn.
 				for (const [threadId, running] of engines) {
 					const rows = yield* threadState(threadId);

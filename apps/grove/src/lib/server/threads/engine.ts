@@ -14,7 +14,7 @@ export type Frame = { readonly type?: unknown } & Record<string, unknown>;
 /** What a frame means for the thread. Only the brake and the turn boundary change state. */
 export type BrakeDecision =
 	| { readonly action: "none" }
-	| { readonly action: "turn_end"; readonly consumed: readonly string[] }
+	| { readonly action: "turn_end"; readonly ok: boolean; readonly consumed: readonly string[] }
 	| { readonly action: "hold"; readonly until: number; readonly reason: string }
 	| { readonly action: "stop_billing"; readonly reason: string }
 	| { readonly action: "fail"; readonly reason: string };
@@ -104,7 +104,11 @@ export const decide = (frame: Frame, billing: Billing, now: number): BrakeDecisi
 		const consumed = strings(frame.user_message_uuids);
 		const single = typeof frame.user_message_uuid === "string" ? [frame.user_message_uuid] : [];
 
-		return { action: "turn_end", consumed: consumed.length > 0 ? consumed : single };
+		return {
+			action: "turn_end",
+			ok: frame.is_error !== true,
+			consumed: consumed.length > 0 ? consumed : single,
+		};
 	}
 
 	return { action: "none" };
