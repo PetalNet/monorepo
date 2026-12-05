@@ -5,8 +5,8 @@ const text = (max: number) => Schema.String.check(Schema.isMaxLength(max));
 
 /**
  * The browser reports an unexpected error it rendered as an error page, so it reaches the server's
- * log next to server errors. Only signed-in browsers report, and the text is JSON-encoded: it is the
- * browser's, and must stay one log line.
+ * log next to server errors. Only signed-in browsers report, and the text is JSON-encoded: it is
+ * the browser's, and must stay one log line.
  */
 export const reportClientError = command(
 	Schema.toStandardSchemaV1(
