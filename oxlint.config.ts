@@ -220,11 +220,6 @@ export const lintConfig = {
 			},
 		},
 		{
-			files: ["apps/grove/migrations/runner.ts", "apps/grove/test/mcp-ingress.test.ts"],
-			// New in @effect/tsgo 0.74. Grove is mid-rework; moving these raw queries to SqlSchema belongs to that work.
-			rules: { "effecttsgo/sql-tagged-row-type-to-sql-schema": "off" },
-		},
-		{
 			files: ["apps/petalboard/**"],
 			// Prisma names its aggregate fields with a leading underscore.
 			rules: { "eslint/no-underscore-dangle": ["error", { allow: ["_count", "_sum"] }] },

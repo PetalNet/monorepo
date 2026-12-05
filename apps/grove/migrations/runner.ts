@@ -2,7 +2,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { Data, Effect, Redacted } from "effect";
+import { Data, Effect, Redacted, Schema } from "effect";
+import * as SqlSchema from "effect/sql/SqlSchema";
 
 class MigrationError extends Data.TaggedError("MigrationError")<{
 	readonly message: string;
@@ -189,10 +190,11 @@ export const migrate = (direction: "up" | "down" = "up", steps = 1) =>
 				yield* sql`select pg_advisory_xact_lock(1735551078)`;
 				yield* ensureMigrationTable();
 
-				const applied = yield* sql<{
-					name: string;
-					checksum: string | null;
-				}>`select name, checksum from effect_qb_migrations order by id`;
+				const applied = yield* SqlSchema.findAll({
+					Request: Schema.Void,
+					Result: Schema.Struct({ name: Schema.String, checksum: Schema.NullOr(Schema.String) }),
+					execute: () => sql`select name, checksum from effect_qb_migrations order by id`,
+				})(undefined);
 
 				for (const row of applied) {
 					const file = files.find((candidate) => candidate.name === row.name);
