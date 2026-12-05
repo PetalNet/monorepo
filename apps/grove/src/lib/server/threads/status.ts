@@ -25,7 +25,12 @@ export const statusLine = (newEvents: readonly NewEvent[]): string | undefined =
 		}
 
 		const line = renderEvent(event.type, event.payload).findLast(
-			(candidate) => candidate.kind !== "user" && !candidate.text.startsWith("→"),
+			(candidate) =>
+				candidate.text.trim() !== "" &&
+				candidate.kind !== "user" &&
+				// The engine's startup frame is metadata, not something the thread did.
+				!(candidate.kind === "system" && event.type === "engine") &&
+				!(candidate.kind === "tool" && candidate.text.startsWith("→")),
 		);
 		const text = line?.text.replaceAll(/\s+/g, " ").trim();
 

@@ -32,6 +32,9 @@ if [ "$action" = revoke ]; then
 	exit 0
 fi
 
+# Each Grove session lasts 7 days and refreshes on use; Grove ends a test actor's session 10 minutes
+# after it was minted (TEST_SESSION_LIFETIME_MS), whatever its expiry says.
+
 # The browser identity's issuer is the configured OIDC issuer without trailing slashes.
 issuer=$(docker exec grove node -e 'process.stdout.write(process.env.GROVE_OIDC_ISSUER.replace(/\/+$/, ""))')
 token=$(docker exec grove node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')
@@ -62,6 +65,24 @@ insert into grove_actor_capabilities (actor_id, capability)
 		'thread.events', 'thread.message', 'thread.stop'
 	]) as c
 	on conflict do nothing;
+-- Every insert above is a no-op when its row exists, so make sure each one points at the test
+-- actor: if grove-smoke were ever bound to another actor, the session would run as that actor.
+set local grove.issuer to :'issuer';
+do $$
+begin
+	if (select "userId" from account where "providerId" = 'grove-oidc' and "accountId" = 'grove-smoke')
+			is distinct from 'grove-smoke'
+		or (select actor_id from grove_persons where better_auth_user_id = 'grove-smoke')
+			is distinct from 'person-grove-smoke'
+		or (select actor_id from grove_external_identities
+				where issuer = current_setting('grove.issuer') and subject = 'grove-smoke')
+			is distinct from 'person-grove-smoke'
+		or not exists (select from grove_test_actors where actor_id = 'person-grove-smoke')
+	then
+		raise exception 'grove-smoke is bound to something other than the test actor person-grove-smoke';
+	end if;
+end
+$$;
 insert into session (id, "userId", token, "expiresAt")
 	values (gen_random_uuid()::text, 'grove-smoke', :'token', now() + interval '10 minutes');
 commit;

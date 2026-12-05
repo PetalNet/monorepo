@@ -11,7 +11,7 @@ import { Context, Data, Effect, Layer, ManagedRuntime } from "effect";
 import { ActorAuthority, type AuthorityError, type PersonPrincipal } from "./actors/authority";
 import { BetterAuth, type BetterAuthApiError, BetterAuthLayer } from "./better-auth";
 import { makeAuthDatabase, makeDatabase } from "./db/client";
-import { accounts as accountsTable, authTables } from "./db/tables";
+import { accounts as accountsTable, authTables, persons, testActors } from "./db/tables";
 import { GROVE_OIDC_PROVIDER_ID, personName, groveOidc } from "./oidc";
 
 export interface GroveBrowserAuthConfig {
@@ -125,6 +125,13 @@ interface GroveAuthShape {
 
 export class GroveAuth extends Context.Service<GroveAuth, GroveAuthShape>()("grove/GroveAuth") {}
 
+/**
+ * How long a test actor's (grove-smoke's) session lasts from when it was minted. Better Auth's
+ * refresh pushes `expiresAt` out to 7 days on first use, so this counts from `createdAt`, which
+ * refresh never changes.
+ */
+export const TEST_SESSION_LIFETIME_MS = 10 * 60 * 1000;
+
 const isBrowserAuthPath = (url: string) => new URL(url).pathname.startsWith("/api/auth/");
 
 export const GroveAuthLayer = (configuredIssuer: string) =>
@@ -158,6 +165,20 @@ export const GroveAuthLayer = (configuredIssuer: string) =>
 					const account = accounts.at(0);
 
 					if (!account || accounts.length !== 1) {
+						return null;
+					}
+
+					const test = yield* db
+						.select({ actorId: testActors.actor_id })
+						.from(persons)
+						.innerJoin(testActors, eq(testActors.actor_id, persons.actor_id))
+						.where(eq(persons.better_auth_user_id, current.user.id))
+						.pipe(Effect.mapError((cause) => new BrowserAuthDatabaseError({ cause })));
+
+					if (
+						test.length > 0 &&
+						Date.now() - new Date(current.session.createdAt).getTime() > TEST_SESSION_LIFETIME_MS
+					) {
 						return null;
 					}
 

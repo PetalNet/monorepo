@@ -1,5 +1,6 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import type { RequestEvent } from "@sveltejs/kit";
+import { makeSignature } from "better-auth/crypto";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -321,6 +322,53 @@ describe("production Grove browser auth composition", () => {
 				browserAuth.updateAccount(new Headers({ cookie: sessionCookies }), "Unauthorized rename"),
 			),
 		).rejects.toThrow();
+
+		// grove-smoke's session ends 10 minutes after it was minted, even though Better Auth's
+		// refresh has moved its expiry out to 7 days.
+		await runtime.runPromise(
+			Effect.all(
+				[
+					sql`insert into "user" (id, name, email, "emailVerified")
+						values ('grove-smoke', 'Grove smoke', 'grove-smoke@grove.invalid', true)`,
+					sql`insert into account (id, "userId", "accountId", "providerId")
+						values ('grove-smoke', 'grove-smoke', 'grove-smoke', ${GROVE_OIDC_PROVIDER_ID})`,
+					sql`insert into grove_actors (id, kind, name)
+						values ('person-grove-smoke', 'person', 'Grove smoke')`,
+					sql`insert into grove_test_actors (actor_id) values ('person-grove-smoke')`,
+					sql`insert into grove_persons (actor_id, better_auth_user_id)
+						values ('person-grove-smoke', 'grove-smoke')`,
+					sql`insert into grove_external_identities (actor_id, issuer, subject, use)
+						values ('person-grove-smoke', ${issuer}, 'grove-smoke', 'browser')`,
+					sql`insert into session (id, "userId", token, "expiresAt", "createdAt") values
+						('smoke-fresh', 'grove-smoke', 'smoke-fresh', now() + interval '7 days', now() - interval '9 minutes'),
+						('smoke-stale', 'grove-smoke', 'smoke-stale', now() + interval '7 days', now() - interval '11 minutes')`,
+				],
+				{ discard: true, concurrency: 1 },
+			),
+		);
+
+		const cookieFor = async (token: string) =>
+			new Headers({
+				cookie: `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${await makeSignature(token, authConfig.secret)}`)}`,
+			});
+
+		activeEvent = eventFor(new Request(`${origin}/`));
+
+		await expect(
+			runtime.runPromise(browserAuth.hydrateSession(await cookieFor("smoke-fresh"))),
+		).resolves.toMatchObject({ actor: { actorId: "person-grove-smoke" } });
+
+		await expect(
+			runtime.runPromise(browserAuth.hydrateSession(await cookieFor("smoke-stale"))),
+		).resolves.toBeNull();
+
+		// A real person's day-old session still works.
+		await runtime.runPromise(sql`insert into session (id, "userId", token, "expiresAt", "createdAt")
+			values ('person-old', ${hydrated?.user.id ?? ""}, 'person-old', now() + interval '6 days', now() - interval '1 day')`);
+
+		await expect(
+			runtime.runPromise(browserAuth.hydrateSession(await cookieFor("person-old"))),
+		).resolves.toMatchObject({ actor: { actorId: hydrated?.actor.actorId } });
 
 		includeIssuedAt = false;
 		const missingIssuedAt = await beginAuthorization();

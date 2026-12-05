@@ -132,6 +132,27 @@ it("starts threads on a fixed account, idempotently, on behalf of the person beh
 			{ seq: 2, type: "user_message", text: "Make CI green" },
 		]);
 
+		// Readings from one append share a timestamp; the later one (by seq) is the current one.
+		await runtime.runPromise(
+			Effect.flatMap(
+				PgClient.PgClient,
+				(sql) => sql`insert into grove_thread_events (thread_id, seq, id, type, payload) values
+					(${input.threadId}, 3, ${crypto.randomUUID()}, 'engine',
+						${JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.9 } })}::jsonb),
+					(${input.threadId}, 4, ${crypto.randomUUID()}, 'engine',
+						${JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } })}::jsonb)`,
+			),
+		);
+
+		const usage = await as(
+			owner,
+			Effect.flatMap(ThreadService, (s) => s.usage),
+		);
+
+		expect(
+			Exit.isSuccess(usage) && usage.value.accounts.find((a) => a.accountId === "max")?.limits,
+		).toEqual([expect.objectContaining({ type: "five_hour", status: "rejected" })]);
+
 		// A test actor (grove-smoke) runs only fake-engine threads and sees only its own.
 		const smoke = await runtime.runPromise(
 			Effect.flatMap(ActorAuthority, (authority) =>
@@ -197,6 +218,30 @@ it("starts threads on a fixed account, idempotently, on behalf of the person beh
 				cause: { reasons: [{ error: { _tag: "ThreadNotFound" } }] },
 			});
 		}
+
+		// Fake-only holds after creation too: if the account turns into a real engine, the smoke
+		// thread cannot run another turn on it.
+		await runtime.runPromise(
+			Effect.flatMap(
+				PgClient.PgClient,
+				(sql) => sql`update grove_engine_accounts set engine = 'claude' where id = 'fake'`,
+			),
+		);
+
+		const smokeMessage = await as(
+			smoke,
+			Effect.flatMap(ThreadService, (s) =>
+				s.message({
+					threadId: Exit.isSuccess(smokeOnFake) ? smokeOnFake.value.threadId : "",
+					text: "again",
+				}),
+			),
+		);
+
+		expect(smokeMessage).toMatchObject({
+			_tag: "Failure",
+			cause: { reasons: [{ error: { _tag: "ActorDenied" } }] },
+		});
 
 		// The owner still sees everything, the smoke thread included.
 		const ownerList = await as(

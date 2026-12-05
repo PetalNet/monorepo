@@ -1,0 +1,1 @@
+CREATE INDEX "grove_thread_events_engine_created_at_idx" ON "grove_thread_events" ("created_at" timestamptz_ops) WHERE (type = 'engine'::text);

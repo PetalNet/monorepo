@@ -843,6 +843,10 @@ export const grove_thread_events = pgTable(
 			foreignColumns: [grove_threads.id],
 			name: "grove_thread_events_thread_id_fkey",
 		}),
+		// Engine usage reads recent engine events by time (limits, the last day's turns).
+		index("grove_thread_events_engine_created_at_idx")
+			.using("btree", table.created_at.asc().nullsLast().op("timestamptz_ops"))
+			.where(sql`(type = 'engine'::text)`),
 	],
 );
 
