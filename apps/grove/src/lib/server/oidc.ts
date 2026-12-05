@@ -11,6 +11,26 @@ export interface GroveOidcConfig {
 	readonly callbackOrigin: string;
 }
 
+/**
+ * A person's display name: the provider's name, else its preferred username, else the email's local
+ * part, trimmed to Grove's 80 characters. Providers may leave the name empty (Authentik does when a
+ * user has none), and that must not block sign-in.
+ */
+export const personName = (candidates: {
+	readonly name?: unknown;
+	readonly preferredUsername?: unknown;
+	readonly email?: unknown;
+}) => {
+	const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+	const local = text(candidates.email).split("@")[0] ?? "";
+	const chosen =
+		[text(candidates.name), text(candidates.preferredUsername), local].find(
+			(value) => value !== "",
+		) ?? "Person";
+
+	return chosen.slice(0, 80).trim();
+};
+
 const withoutTrailingSlash = (value: string) => value.replace(/\/+$/, "");
 
 const oidcDiscoveryUrl = (issuer: string) =>
@@ -35,7 +55,14 @@ export const groveOidc = (config: GroveOidcConfig) => {
 				pkce: true,
 				scopes: ["openid", "profile", "email"],
 				requireEmailVerification: true,
-				mapProfileToUser: (profile) => ({ emailVerified: profile.emailVerified }),
+				mapProfileToUser: (profile) => ({
+					emailVerified: profile.emailVerified,
+					name: personName({
+						name: profile.name,
+						preferredUsername: profile.preferred_username,
+						email: profile.email,
+					}),
+				}),
 			},
 		],
 	});
