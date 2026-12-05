@@ -242,6 +242,25 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 					.where(eq(threads.id, threadId))
 					.pipe(Effect.map((rows) => rows.at(0)));
 
+			/** A smoke check must never spend a real plan, when it starts a thread or later. */
+			const refuseRealEngineForTest = (who: { readonly test: boolean }, accountId: string) =>
+				Effect.gen(function* () {
+					if (!who.test) {
+						return;
+					}
+
+					const account = (yield* db
+						.select({ engine: accounts.engine })
+						.from(accounts)
+						.where(eq(accounts.id, accountId))).at(0);
+
+					if (account?.engine !== "fake") {
+						return yield* new ActorDenied({
+							reason: "A test actor may use only fake engine accounts",
+						});
+					}
+				});
+
 			/** Paid usage stopped the account: nothing more runs on it until its owner clears the stop. */
 			const refuseBillingStopped = (accountId: string) =>
 				Effect.gen(function* () {
@@ -310,7 +329,8 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 										})
 										.from(threads)
 										.groupBy(threads.account_id),
-									// The newest reading of each limit type on each account.
+									// The newest reading of each limit type on each account. Claude's longest limit
+									// window is a week, so an older reading has reset and says nothing.
 									limits: db
 										.selectDistinctOn(
 											[
@@ -329,12 +349,15 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 											and(
 												eq(events.type, "engine"),
 												querySql`${events.payload}->>'type' = 'rate_limit_event'`,
+												querySql`${events.created_at} > now() - interval '7 days'`,
 											),
 										)
 										.orderBy(
 											threads.account_id,
 											querySql`${events.payload}->'rate_limit_info'->>'rateLimitType'`,
 											desc(events.created_at),
+											// One append writes its events with one timestamp; seq orders them.
+											desc(events.seq),
 										),
 									turns: db
 										.select({
@@ -402,7 +425,7 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 								}
 
 								const account = (yield* db
-									.select({ id: accounts.id, engine: accounts.engine })
+									.select({ id: accounts.id })
 									.from(accounts)
 									.where(eq(accounts.id, input.accountId))).at(0);
 
@@ -412,13 +435,7 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 									});
 								}
 
-								// A smoke check must never spend a real plan.
-								if (who.test && account.engine !== "fake") {
-									return yield* new ActorDenied({
-										reason: "A test actor may use only fake engine accounts",
-									});
-								}
-
+								yield* refuseRealEngineForTest(who, account.id);
 								yield* refuseBillingStopped(account.id);
 
 								yield* db.insert(threads).values({
@@ -521,6 +538,7 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 								Effect.flatMap(visibleTo(who)),
 							);
 
+							yield* refuseRealEngineForTest(who, thread.accountId);
 							yield* refuseBillingStopped(thread.accountId);
 
 							const messageId = crypto.randomUUID();
