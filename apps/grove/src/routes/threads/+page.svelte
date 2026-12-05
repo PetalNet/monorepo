@@ -37,7 +37,9 @@
 			{#each list.threads as thread (thread.threadId)}
 				<li class="list-row border-base-300 border-b px-0 py-4">
 					<div class="list-col-grow min-w-0">
-						<h2 class="font-medium">{thread.title}</h2>
+						<h2 class="font-medium">
+							<a class="link" href="/threads/{thread.threadId}">{thread.title}</a>
+						</h2>
 						<p class="mt-1 text-sm">
 							{stateLabel[thread.state] ?? thread.state}{thread.heldUntil
 								? ` until ${new Date(thread.heldUntil).toLocaleString()}`

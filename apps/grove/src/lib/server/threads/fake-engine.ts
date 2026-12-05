@@ -1,0 +1,216 @@
+/**
+ * A fake `claude` that replays scripted stream-json turns, so the quota brake can be tested without
+ * burning a real limit. It runs inside the same sandbox container a real engine does.
+ *
+ * Provenance of the frames: `system/init`, `command_lifecycle` and the error `result` are trimmed
+ * from a real Claude Code 2.1.337 run recorded on 2026-12-05 (not signed in, so its only turn was
+ * an authentication failure). The working turns and every `rate_limit_event` are synthesized from
+ * the Agent SDK's documented shapes: a recording of a real rejection needs a signed-in account at
+ * its limit. `"$RESET"` is replaced with now plus `resetInSeconds` when the frame is sent.
+ */
+
+type Turn = readonly Record<string, unknown>[];
+
+export interface FakeScenario {
+	/** Turns played in order, one per user message, on a fresh session. */
+	readonly first: readonly Turn[];
+	/** Turns played after `--resume`. */
+	readonly resumed: readonly Turn[];
+}
+
+const init = {
+	type: "system",
+	subtype: "init",
+	cwd: "/workspace",
+	tools: ["Task", "Bash", "Edit", "Read", "Write", "WebFetch", "WebSearch"],
+	mcp_servers: [],
+	model: "claude-opus-5-5",
+	permissionMode: "bypassPermissions",
+	apiKeySource: "none",
+	claude_code_version: "2.1.337",
+	output_style: "default",
+	served_by_anthropic: true,
+};
+
+const text = (value: string) => ({
+	type: "assistant",
+	message: {
+		role: "assistant",
+		type: "message",
+		model: "claude-opus-5-5",
+		content: [{ type: "text", text: value }],
+	},
+	parent_tool_use_id: null,
+});
+
+const toolUse = (id: string, command: string) => ({
+	type: "assistant",
+	message: {
+		role: "assistant",
+		type: "message",
+		model: "claude-opus-5-5",
+		content: [{ type: "tool_use", id, name: "Bash", input: { command } }],
+	},
+	parent_tool_use_id: null,
+});
+
+const toolResult = (id: string, content: string) => ({
+	type: "user",
+	message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] },
+	parent_tool_use_id: null,
+});
+
+const rateLimit = (info: Record<string, unknown>) => ({
+	type: "rate_limit_event",
+	rate_limit_info: info,
+});
+
+const result = (fields: Record<string, unknown>) => ({
+	type: "result",
+	subtype: "success",
+	is_error: false,
+	num_turns: 1,
+	duration_ms: 1200,
+	duration_api_ms: 1100,
+	total_cost_usd: 0.04,
+	permission_denials: [],
+	terminal_reason: "completed",
+	...fields,
+});
+
+export const fakeScenarios = {
+	/** Works, gets rejected at the five-hour limit, and finishes after `--resume`. */
+	"rate-limit": {
+		first: [
+			[
+				init,
+				text("I'll look at the repository first."),
+				toolUse("toolu_fake_1", "ls"),
+				toolResult("toolu_fake_1", "README.md\npackage.json\nsrc"),
+				rateLimit({ status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.92 }),
+				text("Reading the README next."),
+				rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: "$RESET" }),
+				result({
+					is_error: true,
+					api_error_status: 429,
+					terminal_reason: "api_error",
+					result: "Claude usage limit reached.",
+				}),
+			],
+		],
+		resumed: [
+			[
+				init,
+				text("Continuing after the reset: the README describes the project."),
+				result({ result: "Done." }),
+			],
+		],
+	},
+	/** Goes onto paid overage, which must stop the thread for good. */
+	overage: {
+		first: [
+			[
+				init,
+				text("Starting."),
+				rateLimit({
+					status: "allowed",
+					rateLimitType: "overage",
+					overageStatus: "allowed",
+					resetsAt: "$RESET",
+				}),
+				text("Still working on paid usage."),
+				result({ result: "Done." }),
+			],
+		],
+		resumed: [],
+	},
+	/** A turn that ends normally; later turns echo. */
+	echo: {
+		first: [[init, text("Hello from the fake engine."), result({ result: "Hello." })]],
+		resumed: [[init, text("Resumed."), result({ result: "Resumed." })]],
+	},
+	/** Authenticated with an API key: a plan thread must refuse it. */
+	"api-key": {
+		first: [[{ ...init, apiKeySource: "ANTHROPIC_API_KEY" }, text("Hi."), result({})]],
+		resumed: [],
+	},
+} satisfies Record<string, FakeScenario>;
+
+export type FakeScenarioName = keyof typeof fakeScenarios;
+
+export const isFakeScenario = (name: string): name is FakeScenarioName =>
+	Object.hasOwn(fakeScenarios, name);
+
+/**
+ * The engine program, run as `node -e <source> <scenario JSON> <session> <resume> <resetIn>`. Plain
+ * JavaScript so it runs in any image with Node and needs no bind mount.
+ */
+export const fakeEngineSource = String.raw`
+const [scenarioJson, sessionId, resume, resetIn] = process.argv.slice(1);
+const scenario = JSON.parse(scenarioJson);
+const turns = resume === "1" ? scenario.resumed : scenario.first;
+const pending = [];
+let next = 0;
+let busy = false;
+let buffer = "";
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const write = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
+const stamp = (frame) => {
+	const json = JSON.stringify(frame).replaceAll('"$RESET"', String(Math.floor(Date.now() / 1000) + Number(resetIn)));
+	return { ...JSON.parse(json), session_id: sessionId, uuid: crypto.randomUUID() };
+};
+const play = async () => {
+	if (busy) return;
+	busy = true;
+	while (pending.length > 0) {
+		const taken = pending.splice(0);
+		const turn = turns[next++] ?? [
+			{ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "The fake engine has no more scripted turns." }] }, parent_tool_use_id: null },
+			{ type: "result", subtype: "success", is_error: false, num_turns: 1, result: "No more turns." },
+		];
+		for (const frame of turn) {
+			await sleep(40);
+			const sent = stamp(frame);
+			if (sent.type === "result") {
+				// Messages sent mid-turn are taken in by this turn, as claude does.
+				taken.push(...pending.splice(0));
+				sent.user_message_uuid = taken.at(-1);
+				sent.user_message_uuids = taken;
+			}
+			write(sent);
+		}
+	}
+	busy = false;
+};
+process.stdin.on("data", (chunk) => {
+	buffer += chunk;
+	let index;
+	while ((index = buffer.indexOf("\n")) >= 0) {
+		const line = buffer.slice(0, index);
+		buffer = buffer.slice(index + 1);
+		if (line.trim() === "") continue;
+		const message = JSON.parse(line);
+		if (message.type === "user") pending.push(message.uuid);
+	}
+	void play();
+});
+process.stdin.on("end", async () => {
+	while (busy) await sleep(20);
+	process.exit(0);
+});
+`;
+
+export const fakeEngineArgs = (input: {
+	readonly scenario: FakeScenarioName;
+	readonly sessionId: string;
+	readonly resume: boolean;
+	readonly resetInSeconds: number;
+}) => [
+	"node",
+	"-e",
+	fakeEngineSource,
+	JSON.stringify(fakeScenarios[input.scenario]),
+	input.sessionId,
+	input.resume ? "1" : "0",
+	String(input.resetInSeconds),
+];

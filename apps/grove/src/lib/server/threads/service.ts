@@ -1,12 +1,17 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { desc, eq, sql as querySql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, sql as querySql } from "drizzle-orm";
 import { Context, Data, Effect, Layer } from "effect";
 
 import type {
 	EngineAccounts,
 	EngineAccountsConfig,
+	MessageReceipt,
 	ThreadCreate,
+	ThreadEvents,
+	ThreadEventsQuery,
 	ThreadList,
+	ThreadMessage,
+	ThreadRef,
 	ThreadSummary,
 } from "../../threads/schema";
 import {
@@ -25,6 +30,7 @@ import {
 	grove_thread_events as events,
 	grove_threads as threads,
 } from "../db/tables";
+import { makeThreadLog } from "./log";
 
 export class ThreadNotFound extends Data.TaggedError("ThreadNotFound")<{
 	readonly message: string;
@@ -46,6 +52,10 @@ export interface ThreadServiceShape {
 	readonly accounts: RequestEffect<EngineAccounts>;
 	readonly create: (input: ThreadCreate) => RequestEffect<ThreadSummary>;
 	readonly list: RequestEffect<ThreadList>;
+	readonly events: (input: ThreadEventsQuery) => RequestEffect<ThreadEvents>;
+	/** Queue a message: the runner delivers it mid-turn, or restarts an idle thread with it. */
+	readonly message: (input: ThreadMessage) => RequestEffect<MessageReceipt>;
+	readonly stop: (input: ThreadRef) => RequestEffect<ThreadSummary>;
 }
 
 /** @effect-expect-leaking CurrentPrincipal */
@@ -74,6 +84,9 @@ export const ThreadServiceBuildLayer = Layer.succeed(ThreadService, {
 	accounts: unavailable(),
 	create: unavailable,
 	list: unavailable(),
+	events: unavailable,
+	message: unavailable,
+	stop: unavailable,
 });
 
 const summaryColumns = {
@@ -110,6 +123,7 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 			const sql = yield* PgClient.PgClient;
 			const db = yield* makeDatabase(sql);
 			const authority = yield* ActorAuthority;
+			const log = yield* makeThreadLog;
 
 			// The configured accounts are the source of truth for labels, volumes and caps; a hold
 			// recorded by the brake survives a restart.
@@ -280,6 +294,96 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 						Effect.map((rows) => ({ threads: rows.map(toSummary) })),
 					),
 				),
+
+				events: (input) =>
+					guarded(
+						Effect.gen(function* () {
+							yield* actor("thread.events");
+							const thread = yield* readSummary(input.threadId);
+
+							if (!thread) {
+								return yield* new ThreadNotFound({ message: "Unknown thread" });
+							}
+
+							const rows = yield* db
+								.select({
+									seq: events.seq,
+									type: events.type,
+									payload: events.payload,
+									createdAt: querySql<string>`${events.created_at}::text`,
+								})
+								.from(events)
+								.where(
+									and(eq(events.thread_id, input.threadId), gt(events.seq, input.after ?? "0")),
+								)
+								.orderBy(asc(events.seq))
+								.limit(1000);
+
+							return {
+								thread: toSummary(thread),
+								events: rows.map((row) => ({ ...row, seq: Number(row.seq) })),
+							};
+						}),
+					),
+
+				message: (input) =>
+					guarded(
+						Effect.gen(function* () {
+							const who = yield* actor("thread.message");
+							const thread = yield* readSummary(input.threadId);
+
+							if (!thread) {
+								return yield* new ThreadNotFound({ message: "Unknown thread" });
+							}
+
+							if (thread.state === "stopped" || thread.state === "stopped_billing") {
+								return yield* new ThreadConflict({ message: `The thread is ${thread.state}` });
+							}
+
+							const messageId = crypto.randomUUID();
+
+							yield* log.append(
+								input.threadId,
+								[
+									{
+										type: "user_message",
+										payload: {
+											messageId,
+											text: input.text,
+											from: who.actorId,
+											onBehalfOf: who.onBehalfOf,
+										},
+									},
+								],
+								// An idle or failed thread runs again; a running one gets it mid-turn.
+								thread.state === "idle" || thread.state === "failed" ? { state: "queued" } : {},
+							);
+
+							return { threadId: input.threadId, messageId };
+						}),
+					),
+
+				stop: (input) =>
+					guarded(
+						Effect.gen(function* () {
+							const who = yield* actor("thread.stop");
+							const appended = yield* log.append(
+								input.threadId,
+								[{ type: "stop_requested", payload: { by: who.actorId } }],
+								{ state: "stopped" },
+							);
+
+							if (!appended) {
+								return yield* new ThreadNotFound({ message: "Unknown thread" });
+							}
+
+							const thread = yield* readSummary(input.threadId);
+
+							return thread
+								? toSummary(thread)
+								: yield* Effect.die("The thread vanished after stopping");
+						}),
+					),
 			};
 		}),
 	);

@@ -27,6 +27,7 @@
 					"effect/FileSystem#FileSystem",
 					"effect/Path#Path",
 					"effect/http",
+					"effect/process",
 					"effect/http-api",
 					"effect/sql"
 				]

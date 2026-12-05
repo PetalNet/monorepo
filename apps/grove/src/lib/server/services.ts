@@ -2,9 +2,13 @@ import { building } from "$app/env";
 import {
 	DATABASE_URL,
 	GROVE_ENGINE_ACCOUNTS,
+	GROVE_FAKE_ENGINE_IMAGE,
 	GROVE_HOME_OWNER_ISSUER,
 	GROVE_HOME_OWNER_SUBJECT,
+	GROVE_SANDBOX_DOCKER,
+	GROVE_SANDBOX_IMAGE,
 } from "$app/env/private";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { mapOperationErrors } from "@petalnet/effect-api";
 import { Effect, Layer, Match, Redacted } from "effect";
@@ -19,6 +23,8 @@ import { projectErrors } from "./projects/api";
 import type { ProjectError } from "./projects/service";
 import { ProjectServiceLayer, ProjectServiceBuildLayer } from "./projects/service";
 import { threadErrors } from "./threads/api";
+import { ThreadRunnerLayer } from "./threads/runner";
+import { SandboxLayer } from "./threads/sandbox";
 import type { ThreadError } from "./threads/service";
 import { ThreadServiceBuildLayer, ThreadServiceLayer } from "./threads/service";
 
@@ -59,8 +65,21 @@ export const GroveServicesLayer = Layer.unwrap(
 				ProjectServiceLayer,
 				ThreadServiceLayer({ accounts: GROVE_ENGINE_ACCOUNTS ?? [] }),
 			).pipe(Layer.provide(actorAuthority));
+			// One supervisor per Grove process starts each queued thread's engine in its own
+			// container on the host's Docker daemon (Docker-outside-of-Docker).
+			const runner = ThreadRunnerLayer({ tickMillis: 1000 }).pipe(
+				Layer.provide(
+					SandboxLayer({
+						docker: GROVE_SANDBOX_DOCKER ?? "docker",
+						sandboxImage: GROVE_SANDBOX_IMAGE ?? "grove-sandbox:latest",
+						fakeImage: GROVE_FAKE_ENGINE_IMAGE ?? "node:24-alpine",
+						fakeResetInSeconds: 60,
+					}),
+				),
+				Layer.provide(NodeServices.layer),
+			);
 
-			domain = Layer.merge(actorAuthority, consumers).pipe(
+			domain = Layer.mergeAll(actorAuthority, consumers, runner).pipe(
 				Layer.provide(
 					PgClient.layer({
 						url: Redacted.make(DATABASE_URL),
