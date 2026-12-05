@@ -46,7 +46,20 @@
 	let tileLayer: TileLayer | undefined;
 	let L: typeof import("leaflet") | undefined;
 	let markersByCollege = new SvelteMap<string, Marker>();
-	let clusterGroup: import("leaflet").MarkerClusterGroup | null = null;
+	// leaflet.markercluster 2 types its classes against Leaflet 2's own typings, so under @types/leaflet 1.9
+	// its group loses every Layer member. Narrow it once here to what we use, as for leaflet.heat below.
+	type ClusterGroup = import("leaflet").FeatureGroup & {
+		zoomToShowLayer: (layer: Marker, callback: () => void) => void;
+	};
+	type ClusterGroupConstructor = new (options: {
+		iconCreateFunction: (cluster: {
+			getAllChildMarkers: () => Marker[];
+		}) => import("leaflet").DivIcon;
+		showCoverageOnHover: boolean;
+		maxClusterRadius: number;
+	}) => ClusterGroup;
+	let MarkerClusterGroupClass: ClusterGroupConstructor | undefined;
+	let clusterGroup: ClusterGroup | null = null;
 	// leaflet.heat 1.x types extend a generic L.Layer<Options> that @types/leaflet 1.9 does not
 	// declare, so its declared class loses every Layer member. Narrow it once here to what we use.
 	type HeatLayerConstructor = new (
@@ -99,9 +112,11 @@
 		const init = async () => {
 			const LModule = await import("leaflet");
 
-			// markercluster extends L and leaflet.heat extends L.Layer, so they load after it and before anything touches the map.
-			await import("leaflet.markercluster");
+			// leaflet.heat extends L.Layer, so it loads after Leaflet and before anything touches the map.
 			HeatLayerClass = (await import("leaflet.heat")).HeatLayer as unknown as HeatLayerConstructor;
+
+			MarkerClusterGroupClass = (await import("leaflet.markercluster"))
+				.MarkerClusterGroup as unknown as ClusterGroupConstructor;
 
 			if (teardown.signal.aborted) {
 				return;
@@ -131,7 +146,7 @@
 		};
 	});
 
-	function getClusterTotalCount(cluster: import("leaflet").MarkerCluster): number {
+	function getClusterTotalCount(cluster: { getAllChildMarkers: () => Marker[] }): number {
 		let total = 0;
 		const childMarkers = cluster.getAllChildMarkers();
 
@@ -148,7 +163,7 @@
 		const leaflet = L;
 		const leafletMap = map;
 
-		if (!leaflet || !leafletMap || !HeatLayerClass) {
+		if (!leaflet || !leafletMap || !HeatLayerClass || !MarkerClusterGroupClass) {
 			return;
 		}
 
@@ -161,7 +176,7 @@
 		markersByCollege.clear();
 
 		// Create cluster group with custom icon
-		clusterGroup = leaflet.markerClusterGroup({
+		clusterGroup = new MarkerClusterGroupClass({
 			iconCreateFunction: (cluster) => {
 				const totalCount = getClusterTotalCount(cluster);
 				const size = totalCount >= 50 ? 56 : totalCount >= 20 ? 48 : 40;

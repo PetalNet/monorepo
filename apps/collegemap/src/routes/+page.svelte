@@ -6,7 +6,6 @@
 	import { groupUsersByCollege, type UserWithCollege } from "#lib/collegeGroups.ts";
 
 	import "leaflet/dist/leaflet.css";
-	import "leaflet.markercluster/dist/MarkerCluster.css";
 	import { getLogoUrl } from "#lib/collegeLogos.ts";
 	import ExportButton from "#lib/components/ExportButton.svelte";
 	import Map from "#lib/components/Map.svelte";
