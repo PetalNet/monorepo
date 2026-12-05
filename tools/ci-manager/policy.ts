@@ -13,6 +13,35 @@ const cargoInputs = /^(?:Cargo\.(?:toml|lock)$|rust-toolchain(?:\.toml)?$|\.carg
 const scanInfrastructure =
 	/^(?:\.github\/workflows\/(?:ci|codeql(?:-full)?)\.yml$|\.github\/(?:actions|codeql)\/|tools\/ci-manager\/|mise\.(?:toml|lock)$)/u;
 
+// Python sources and manifests, as CodeQL discovers them: PY_EXTENSIONS, with .pyi as a conservative stub trigger.
+// https://github.com/github/codeql/blob/codeql-cli/v2.27.1/python/extractor/semmle/util.py#L11-L17
+const pythonFiles = [
+	/\.(?:py|pyw|pyi)$/u,
+	/(?:^|\/)(?:pyproject\.toml|(?:requirements|constraints)(?:[-.][^/]*)?\.txt|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock|setup\.cfg|tox\.ini|\.python-version)$/u,
+];
+
+// Root files are global Turbo dependencies, so any of them marks the uv workspace affected.
+// Only these root and shared inputs reach the Python tests.
+const pythonInputs = [
+	checkInfrastructure,
+	...pythonFiles,
+	// janet-voice-head's usage lookup runs this TypeScript entry point.
+	/^packages\/usage\/src\//u,
+];
+
+// `reason` is Turbo's affected reason type, such as FileChanged or GlobalDepsChanged.
+export interface AffectedPackage {
+	readonly name: string;
+	readonly reason: string;
+}
+
+export function selectPython(paths: readonly string[], affected: readonly AffectedPackage[]) {
+	return (
+		paths.some((path) => pythonInputs.some((input) => input.test(path))) ||
+		affected.some((item) => item.name === "petalnet-python" && item.reason !== "GlobalDepsChanged")
+	);
+}
+
 // These app workflows consume Cargo configuration and their affected package graph.
 const appCheck = (owner: RegExp): JobRule => ({
 	inputs: [checkInfrastructure, cargoInputs, owner],
@@ -36,14 +65,7 @@ const rules: Record<Exclude<keyof SelectionDecisions, "js" | "python">, JobRule>
 		],
 	},
 	"codeql-python": {
-		inputs: [
-			scanInfrastructure,
-			// Python default discovery: PY_EXTENSIONS; .pyi is a conservative stub trigger.
-			// https://github.com/github/codeql/blob/codeql-cli/v2.27.1/python/extractor/semmle/util.py#L11-L17
-			/\.(?:py|pyw|pyi)$/u,
-			/(?:^|\/)(?:pyproject\.toml|(?:requirements|constraints)(?:[-.][^/]*)?\.txt|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock|setup\.cfg|tox\.ini|\.python-version)$/u,
-			/^apps\/manager\/docs\/contracts\/schemas\//u,
-		],
+		inputs: [scanInfrastructure, ...pythonFiles, /^apps\/manager\/docs\/contracts\/schemas\//u],
 	},
 	actions: { inputs: [scanInfrastructure, /^\.github\/workflows\//u] },
 	rust: {
