@@ -2,6 +2,8 @@ import { building, dev } from "$app/env";
 import { defineEnvVars } from "@sveltejs/kit/env";
 import { Schema } from "effect";
 
+import { EngineAccountsConfig } from "./lib/threads/schema";
+
 const authSecret = Schema.String.check(Schema.isMinLength(32));
 
 const safeUrl = Schema.NonEmptyString.check(
@@ -111,5 +113,12 @@ export const variables = defineEnvVars({
 		schema: Schema.toStandardSchemaV1(
 			building ? Schema.optional(Schema.NonEmptyString) : Schema.NonEmptyString,
 		),
+	},
+	GROVE_ENGINE_ACCOUNTS: {
+		public: false,
+		static: false,
+		description:
+			"JSON array of engine accounts threads may run on: id, label, engine (claude or fake), billing (plan or api_key), configVolume and optional maxRunning. Names where each login lives, never a credential.",
+		schema: Schema.toStandardSchemaV1(Schema.optional(Schema.fromJsonString(EngineAccountsConfig))),
 	},
 });

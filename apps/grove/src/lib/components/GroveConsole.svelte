@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from "$app/state";
+	import Bot from "@lucide/svelte/icons/bot";
 	import Library from "@lucide/svelte/icons/library";
 	import ListTodo from "@lucide/svelte/icons/list-todo";
 	import Plus from "@lucide/svelte/icons/plus";
@@ -47,6 +48,9 @@
 						aria-current={library ? "page" : undefined}
 						><Library size={20} aria-hidden={true} />Library</a
 					>
+				</li>
+				<li>
+					<a href="/threads"><Bot size={20} aria-hidden={true} />Threads</a>
 				</li>
 			</ul>
 		</nav>

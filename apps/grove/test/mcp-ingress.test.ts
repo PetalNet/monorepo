@@ -697,6 +697,9 @@ describe("MCP protected-resource ingress", () => {
 			"task.complete",
 			"library.search",
 			"library.getVersion",
+			"thread.accounts",
+			"thread.create",
+			"thread.list",
 		]);
 	});
 

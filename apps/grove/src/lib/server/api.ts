@@ -11,6 +11,7 @@ import { authenticationErrors, browserAuthentication } from "./authentication";
 import { authenticateMachine } from "./mcp/ingress";
 import { projectOperations } from "./projects/api";
 import { GroveServicesLayer, mapGroveFailure } from "./services";
+import { threadOperations } from "./threads/api";
 
 import groveTheme from "../../theme.css?inline";
 import docsStyles from "./api-docs.css?inline";
@@ -20,7 +21,7 @@ export const groveApi = createServer({
 	title: "Grove API",
 	version: "1.0.0",
 	basePath: "/api/v1",
-	operations: [enrollAgentSelfOperation, ...projectOperations],
+	operations: [enrollAgentSelfOperation, ...projectOperations, ...threadOperations],
 	services: GroveServicesLayer,
 	mapFailure: mapGroveFailure,
 	auth: {
