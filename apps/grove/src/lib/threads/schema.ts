@@ -5,7 +5,7 @@ const boundedTrimmed = (maximum: number) =>
 const optionalTrimmed = (maximum: number) =>
 	Schema.optional(Schema.Trim.check(Schema.isMaxLength(maximum)));
 
-const ThreadState = Schema.Literals([
+export const ThreadState = Schema.Literals([
 	"queued",
 	"starting",
 	"running",
@@ -15,6 +15,7 @@ const ThreadState = Schema.Literals([
 	"stopped_billing",
 	"failed",
 ]);
+export type ThreadState = typeof ThreadState.Type;
 
 export const ThreadCreate = Schema.Struct({
 	/** Chosen by the caller, so a retried start is idempotent. */
@@ -74,3 +75,39 @@ export const EngineAccountsConfig = Schema.Array(
 	}),
 );
 export type EngineAccountsConfig = typeof EngineAccountsConfig.Type;
+
+export const ThreadRef = Schema.Struct({ threadId: Schema.String.check(Schema.isUUID()) });
+export type ThreadRef = typeof ThreadRef.Type;
+
+export const ThreadMessage = Schema.Struct({
+	threadId: Schema.String.check(Schema.isUUID()),
+	text: boundedTrimmed(16_000),
+});
+export type ThreadMessage = typeof ThreadMessage.Type;
+
+export const ThreadEventsQuery = Schema.Struct({
+	threadId: Schema.String.check(Schema.isUUID()),
+	/** Return only events after this sequence number. */
+	after: Schema.optional(
+		Schema.String.check(
+			Schema.makeFilter((value) => /^\d{1,15}$/.test(value) || "expected a sequence number"),
+		),
+	),
+});
+export type ThreadEventsQuery = typeof ThreadEventsQuery.Type;
+
+const ThreadEvent = Schema.Struct({
+	seq: Schema.Finite,
+	type: Schema.String,
+	payload: Schema.Unknown,
+	createdAt: Schema.String,
+});
+
+export const ThreadEvents = Schema.Struct({
+	thread: ThreadSummary,
+	events: Schema.Array(ThreadEvent),
+});
+export type ThreadEvents = typeof ThreadEvents.Type;
+
+export const MessageReceipt = Schema.Struct({ threadId: Schema.String, messageId: Schema.String });
+export type MessageReceipt = typeof MessageReceipt.Type;

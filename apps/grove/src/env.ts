@@ -121,4 +121,24 @@ export const variables = defineEnvVars({
 			"JSON array of engine accounts threads may run on: id, label, engine (claude or fake), billing (plan or api_key), configVolume and optional maxRunning. Names where each login lives, never a credential.",
 		schema: Schema.toStandardSchemaV1(Schema.optional(Schema.fromJsonString(EngineAccountsConfig))),
 	},
+	GROVE_SANDBOX_DOCKER: {
+		public: false,
+		static: false,
+		description:
+			"Docker CLI Grove starts engine containers with (Docker-outside-of-Docker); DOCKER_HOST picks the daemon. Default: docker.",
+		schema: Schema.toStandardSchemaV1(Schema.optional(Schema.NonEmptyString)),
+	},
+	GROVE_SANDBOX_IMAGE: {
+		public: false,
+		static: false,
+		description:
+			"Image with Node, git and the unmodified claude binary, for claude engine accounts.",
+		schema: Schema.toStandardSchemaV1(Schema.optional(Schema.NonEmptyString)),
+	},
+	GROVE_FAKE_ENGINE_IMAGE: {
+		public: false,
+		static: false,
+		description: "Any image with Node, for fake engine accounts. Default: node:24-alpine.",
+		schema: Schema.toStandardSchemaV1(Schema.optional(Schema.NonEmptyString)),
+	},
 });

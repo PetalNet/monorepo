@@ -700,6 +700,9 @@ describe("MCP protected-resource ingress", () => {
 			"thread.accounts",
 			"thread.create",
 			"thread.list",
+			"thread.events",
+			"thread.message",
+			"thread.stop",
 		]);
 	});
 

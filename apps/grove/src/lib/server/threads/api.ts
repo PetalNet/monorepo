@@ -3,9 +3,14 @@ import { Effect } from "effect";
 
 import {
 	EngineAccounts,
+	MessageReceipt,
 	ThreadCreate,
+	ThreadEvents,
+	ThreadEventsQuery,
 	ThreadList,
 	ThreadListQuery,
+	ThreadMessage,
+	ThreadRef,
 	ThreadSummary,
 } from "../../threads/schema";
 import { authorityErrors } from "../actors/api";
@@ -63,6 +68,37 @@ export const threadOperations = [
 		input: ThreadListQuery,
 		output: ThreadList,
 		handler: () => Effect.flatMap(ThreadService, (service) => service.list),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "thread.events",
+		description: "Read a thread's event log after a sequence number, with its current state.",
+		method: "GET",
+		path: "/threads/:threadId/events",
+		input: ThreadEventsQuery,
+		output: ThreadEvents,
+		handler: (input) => Effect.flatMap(ThreadService, (service) => service.events(input)),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "thread.message",
+		description:
+			"Send a message to a thread: delivered mid-turn when it is running, or starting its next turn when idle.",
+		method: "POST",
+		path: "/threads/:threadId/messages",
+		input: ThreadMessage,
+		output: MessageReceipt,
+		handler: (input) => Effect.flatMap(ThreadService, (service) => service.message(input)),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "thread.stop",
+		description: "Stop a thread and remove its engine container.",
+		method: "POST",
+		path: "/threads/:threadId/stop",
+		input: ThreadRef,
+		output: ThreadSummary,
+		handler: (input) => Effect.flatMap(ThreadService, (service) => service.stop(input)),
 		errors: threadErrors,
 	}),
 ] as const;
