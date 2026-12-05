@@ -13,6 +13,8 @@ import {
 	uuid,
 	uniqueIndex,
 	primaryKey,
+	bigint,
+	integer,
 } from "drizzle-orm/pg-core";
 
 const user = pgTable(
@@ -729,6 +731,98 @@ const grove_agent_access = pgTable(
 			"grove_agent_access_check",
 			sql`(valid AND (invalid_reason IS NULL)) OR ((NOT valid) AND (invalid_reason IS NOT NULL))`,
 		),
+	],
+);
+
+// Engine accounts name where a login lives (a Docker volume on the sandbox host), never the
+// credential itself. Rows are upserted from GROVE_ENGINE_ACCOUNTS at startup.
+export const grove_engine_accounts = pgTable(
+	"grove_engine_accounts",
+	{
+		id: text().primaryKey().notNull(),
+		label: text().notNull(),
+		engine: text().notNull(),
+		billing: text().notNull(),
+		config_volume: text().notNull(),
+		max_running: integer().default(2).notNull(),
+		held_until: timestamp({ withTimezone: true, mode: "string" }),
+		created_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
+	},
+	() => [
+		check(
+			"grove_engine_accounts_engine_check",
+			sql`engine = ANY (ARRAY['claude'::text, 'fake'::text])`,
+		),
+		check(
+			"grove_engine_accounts_billing_check",
+			sql`billing = ANY (ARRAY['plan'::text, 'api_key'::text])`,
+		),
+		check("grove_engine_accounts_max_running_check", sql`max_running > 0`),
+	],
+);
+
+// A thread's state is a projection of its event log, written in the same transaction as each event.
+export const grove_threads = pgTable(
+	"grove_threads",
+	{
+		id: uuid().primaryKey().notNull(),
+		title: text().notNull(),
+		account_id: text().notNull(),
+		model: text(),
+		repository: text(),
+		created_by_actor_id: text().notNull(),
+		on_behalf_of_actor_id: text().notNull(),
+		session_id: uuid().notNull(),
+		state: text().default("queued").notNull(),
+		held_until: timestamp({ withTimezone: true, mode: "string" }),
+		container_id: text(),
+		last_seq: bigint({ mode: "string" }).default("0").notNull(),
+		created_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
+		updated_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
+	},
+	(table) => [
+		unique("grove_threads_session_id_key").on(table.session_id),
+		index("grove_threads_state_idx").using("btree", table.state.asc().nullsLast().op("text_ops")),
+		foreignKey({
+			columns: [table.account_id],
+			foreignColumns: [grove_engine_accounts.id],
+			name: "grove_threads_account_id_fkey",
+		}),
+		foreignKey({
+			columns: [table.created_by_actor_id],
+			foreignColumns: [grove_actors.id],
+			name: "grove_threads_created_by_actor_id_fkey",
+		}),
+		foreignKey({
+			columns: [table.on_behalf_of_actor_id],
+			foreignColumns: [grove_actors.id],
+			name: "grove_threads_on_behalf_of_actor_id_fkey",
+		}),
+		check(
+			"grove_threads_state_check",
+			sql`state = ANY (ARRAY['queued'::text, 'starting'::text, 'running'::text, 'idle'::text, 'held_quota'::text, 'stopped'::text, 'stopped_billing'::text, 'failed'::text])`,
+		),
+	],
+);
+
+export const grove_thread_events = pgTable(
+	"grove_thread_events",
+	{
+		thread_id: uuid().notNull(),
+		seq: bigint({ mode: "string" }).notNull(),
+		id: uuid().notNull(),
+		type: text().notNull(),
+		payload: jsonb().notNull(),
+		created_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.thread_id, table.seq], name: "grove_thread_events_pkey" }),
+		unique("grove_thread_events_id_key").on(table.id),
+		foreignKey({
+			columns: [table.thread_id],
+			foreignColumns: [grove_threads.id],
+			name: "grove_thread_events_thread_id_fkey",
+		}),
 	],
 );
 
