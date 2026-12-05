@@ -1,5 +1,10 @@
 import { building } from "$app/env";
-import { DATABASE_URL, GROVE_HOME_OWNER_ISSUER, GROVE_HOME_OWNER_SUBJECT } from "$app/env/private";
+import {
+	DATABASE_URL,
+	GROVE_ENGINE_ACCOUNTS,
+	GROVE_HOME_OWNER_ISSUER,
+	GROVE_HOME_OWNER_SUBJECT,
+} from "$app/env/private";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { mapOperationErrors } from "@petalnet/effect-api";
 import { Effect, Layer, Match, Redacted } from "effect";
@@ -13,8 +18,11 @@ import type { AuthenticationRequired } from "./authorization";
 import { projectErrors } from "./projects/api";
 import type { ProjectError } from "./projects/service";
 import { ProjectServiceLayer, ProjectServiceBuildLayer } from "./projects/service";
+import { threadErrors } from "./threads/api";
+import type { ThreadError } from "./threads/service";
+import { ThreadServiceBuildLayer, ThreadServiceLayer } from "./threads/service";
 
-type GroveFailure = AuthenticationRequired | ProjectError | BrowserSessionError;
+type GroveFailure = AuthenticationRequired | ProjectError | ThreadError | BrowserSessionError;
 
 const required = (value: unknown, name: string) => {
 	if (typeof value !== "string" || value.length === 0) {
@@ -33,6 +41,7 @@ export const GroveServicesLayer = Layer.unwrap(
 				GroveAuthBuildLayer,
 				ActorAuthorityBuildLayer,
 				ProjectServiceBuildLayer,
+				ThreadServiceBuildLayer,
 			);
 		} else {
 			if (!DATABASE_URL) {
@@ -45,9 +54,11 @@ export const GroveServicesLayer = Layer.unwrap(
 					subject: required(GROVE_HOME_OWNER_SUBJECT, "GROVE_HOME_OWNER_SUBJECT"),
 				},
 			});
-			const consumers = Layer.merge(GroveAuthLive, ProjectServiceLayer).pipe(
-				Layer.provide(actorAuthority),
-			);
+			const consumers = Layer.mergeAll(
+				GroveAuthLive,
+				ProjectServiceLayer,
+				ThreadServiceLayer({ accounts: GROVE_ENGINE_ACCOUNTS ?? [] }),
+			).pipe(Layer.provide(actorAuthority));
 
 			domain = Layer.merge(actorAuthority, consumers).pipe(
 				Layer.provide(
@@ -73,5 +84,5 @@ export const mapGroveFailure = (failure: GroveFailure) =>
 			}),
 			BrowserAuthDatabaseError: ({ message }) => ({ status: 503, message, log: true }),
 		}),
-		Match.orElse(mapOperationErrors(projectErrors)),
+		Match.orElse(mapOperationErrors({ ...projectErrors, ...threadErrors })),
 	);

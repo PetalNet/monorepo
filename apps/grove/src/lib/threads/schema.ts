@@ -1,0 +1,76 @@
+import { Schema } from "effect";
+
+const boundedTrimmed = (maximum: number) =>
+	Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(maximum));
+const optionalTrimmed = (maximum: number) =>
+	Schema.optional(Schema.Trim.check(Schema.isMaxLength(maximum)));
+
+const ThreadState = Schema.Literals([
+	"queued",
+	"starting",
+	"running",
+	"idle",
+	"held_quota",
+	"stopped",
+	"stopped_billing",
+	"failed",
+]);
+
+export const ThreadCreate = Schema.Struct({
+	/** Chosen by the caller, so a retried start is idempotent. */
+	threadId: Schema.String.check(Schema.isUUID()),
+	title: boundedTrimmed(256),
+	prompt: boundedTrimmed(16_000),
+	/** Fixed for the thread's life: Grove never moves a thread to another account. */
+	accountId: boundedTrimmed(64),
+	/** The engine's model flag; for the fake engine, the scenario to replay. */
+	model: optionalTrimmed(128),
+	/** A git URL the sandbox clones into the thread's workspace. */
+	repository: optionalTrimmed(512),
+});
+export type ThreadCreate = typeof ThreadCreate.Type;
+
+export const ThreadSummary = Schema.Struct({
+	threadId: Schema.String,
+	title: Schema.String,
+	accountId: Schema.String,
+	model: Schema.NullOr(Schema.String),
+	repository: Schema.NullOr(Schema.String),
+	state: ThreadState,
+	heldUntil: Schema.NullOr(Schema.String),
+	onBehalfOf: Schema.String,
+	lastSeq: Schema.Finite,
+	createdAt: Schema.String,
+	updatedAt: Schema.String,
+});
+export type ThreadSummary = typeof ThreadSummary.Type;
+
+export const ThreadListQuery = Schema.Struct({});
+export const ThreadList = Schema.Struct({ threads: Schema.Array(ThreadSummary) });
+export type ThreadList = typeof ThreadList.Type;
+
+const EngineAccount = Schema.Struct({
+	accountId: Schema.String,
+	label: Schema.String,
+	engine: Schema.Literals(["claude", "fake"]),
+	billing: Schema.Literals(["plan", "api_key"]),
+	maxRunning: Schema.Finite,
+	heldUntil: Schema.NullOr(Schema.String),
+});
+
+export const EngineAccounts = Schema.Struct({ accounts: Schema.Array(EngineAccount) });
+export type EngineAccounts = typeof EngineAccounts.Type;
+
+/** `GROVE_ENGINE_ACCOUNTS`: the accounts this Grove may run threads on. */
+export const EngineAccountsConfig = Schema.Array(
+	Schema.Struct({
+		id: boundedTrimmed(64),
+		label: boundedTrimmed(128),
+		engine: Schema.Literals(["claude", "fake"]),
+		billing: Schema.Literals(["plan", "api_key"]),
+		/** Docker volume holding the account's `CLAUDE_CONFIG_DIR`; Grove never reads it. */
+		configVolume: boundedTrimmed(128),
+		maxRunning: Schema.optional(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
+	}),
+);
+export type EngineAccountsConfig = typeof EngineAccountsConfig.Type;
