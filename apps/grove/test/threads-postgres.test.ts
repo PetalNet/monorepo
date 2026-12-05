@@ -1,6 +1,6 @@
 import "./api-env";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { Effect, Exit, Layer, ManagedRuntime, Redacted } from "effect";
 import { expect, it } from "vitest";
 
 import {
@@ -20,6 +20,7 @@ it("starts threads on a fixed account, idempotently, on behalf of the person beh
 		ThreadServiceLayer({
 			accounts: [
 				{ id: "max", label, engine: "claude", billing: "plan", configVolume: "grove-claude-max" },
+				{ id: "fake", label: "Fake", engine: "fake", billing: "plan", configVolume: "unused" },
 			],
 		}).pipe(Layer.provideMerge(actors));
 	const runtime = ManagedRuntime.make(layer("Claude Max"));
@@ -131,6 +132,80 @@ it("starts threads on a fixed account, idempotently, on behalf of the person beh
 			{ seq: 2, type: "user_message", text: "Make CI green" },
 		]);
 
+		// A test actor (grove-smoke) runs only fake-engine threads and sees only its own.
+		const smoke = await runtime.runPromise(
+			Effect.flatMap(ActorAuthority, (authority) =>
+				authority.bindBrowserIdentity({
+					issuer: identity.issuer,
+					subject: "grove-smoke",
+					authUserId: "grove-smoke",
+					name: "Grove smoke",
+					emailVerified: true,
+				}),
+			),
+		);
+
+		await runtime.runPromise(
+			Effect.flatMap(
+				PgClient.PgClient,
+				(sql) => sql`insert into grove_test_actors (actor_id) values (${smoke.actorId})`,
+			),
+		);
+
+		const smokeOnClaude = await as(
+			smoke,
+			Effect.flatMap(ThreadService, (s) =>
+				s.create({ ...input, threadId: crypto.randomUUID(), title: "Smoke" }),
+			),
+		);
+
+		expect(smokeOnClaude).toMatchObject({
+			_tag: "Failure",
+			cause: { reasons: [{ error: { _tag: "ActorDenied" } }] },
+		});
+
+		const smokeOnFake = await as(
+			smoke,
+			Effect.flatMap(ThreadService, (s) =>
+				s.create({ ...input, threadId: crypto.randomUUID(), title: "Smoke", accountId: "fake" }),
+			),
+		);
+
+		expect(smokeOnFake).toMatchObject({ _tag: "Success", value: { onBehalfOf: smoke.actorId } });
+
+		const smokeList = await as(
+			smoke,
+			Effect.flatMap(ThreadService, (s) => s.list),
+		);
+
+		expect(smokeList).toMatchObject({ _tag: "Success", value: { threads: [{ title: "Smoke" }] } });
+		expect(Exit.isSuccess(smokeList) && smokeList.value.threads).toHaveLength(1);
+
+		const peeks = await Promise.all(
+			[
+				Effect.flatMap(ThreadService, (s) => s.events({ threadId: input.threadId })),
+				Effect.flatMap(ThreadService, (s) => s.message({ threadId: input.threadId, text: "hi" })),
+				Effect.flatMap(ThreadService, (s) => s.stop({ threadId: input.threadId })),
+			].map((peek) =>
+				as(smoke, peek as Effect.Effect<unknown, unknown, ThreadService | CurrentPrincipal>),
+			),
+		);
+
+		for (const peek of peeks) {
+			expect(peek).toMatchObject({
+				_tag: "Failure",
+				cause: { reasons: [{ error: { _tag: "ThreadNotFound" } }] },
+			});
+		}
+
+		// The owner still sees everything, the smoke thread included.
+		const ownerList = await as(
+			owner,
+			Effect.flatMap(ThreadService, (s) => s.list),
+		);
+
+		expect(Exit.isSuccess(ownerList) && ownerList.value.threads).toHaveLength(3);
+
 		// The configured label wins on restart; the account row is updated, not duplicated.
 		await runtime.dispose();
 		const restarted = ManagedRuntime.make(layer("Claude Max 5x"));
@@ -141,6 +216,14 @@ it("starts threads on a fixed account, idempotently, on behalf of the person beh
 		);
 
 		expect(accounts.accounts).toEqual([
+			{
+				accountId: "fake",
+				label: "Fake",
+				engine: "fake",
+				billing: "plan",
+				maxRunning: 2,
+				heldUntil: null,
+			},
 			{
 				accountId: "max",
 				label: "Claude Max 5x",

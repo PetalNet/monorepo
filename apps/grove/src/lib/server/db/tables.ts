@@ -97,6 +97,22 @@ const grove_persons = pgTable(
 	],
 );
 
+/** A test actor (grove-smoke) runs only on fake engine accounts and sees only its own threads. */
+const grove_test_actors = pgTable(
+	"grove_test_actors",
+	{
+		actor_id: text().primaryKey().notNull(),
+		created_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
+	},
+	(table) => [
+		foreignKey({
+			columns: [table.actor_id],
+			foreignColumns: [grove_actors.id],
+			name: "grove_test_actors_actor_id_fkey",
+		}).onDelete("cascade"),
+	],
+);
+
 const grove_hosts = pgTable(
 	"grove_hosts",
 	{
@@ -839,6 +855,7 @@ export {
 	verification as verifications,
 	grove_actors as actors,
 	grove_persons as persons,
+	grove_test_actors as testActors,
 	grove_hosts as hosts,
 	grove_agents as agents,
 	grove_actor_capabilities as capabilities,
