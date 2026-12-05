@@ -86,7 +86,10 @@ describe("makeEffectSvelteKitRuntime", () => {
 			Value,
 			Effect.acquireRelease(
 				Effect.sync(() => ++acquisitions),
-				() => Effect.sync(() => void ++releases),
+				() =>
+					Effect.sync(() => {
+						releases++;
+					}),
 			),
 		);
 		const runtime = makeEffectSvelteKitRuntime(layer);
