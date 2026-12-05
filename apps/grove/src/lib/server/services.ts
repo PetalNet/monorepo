@@ -23,6 +23,7 @@ import { projectErrors } from "./projects/api";
 import type { ProjectError } from "./projects/service";
 import { ProjectServiceLayer, ProjectServiceBuildLayer } from "./projects/service";
 import { threadErrors } from "./threads/api";
+import { EngineConnectBuildLayer, EngineConnectLayer } from "./threads/connect";
 import { ThreadRunnerLayer } from "./threads/runner";
 import { SandboxLayer } from "./threads/sandbox";
 import type { ThreadError } from "./threads/service";
@@ -48,6 +49,7 @@ export const GroveServicesLayer = Layer.unwrap(
 				ActorAuthorityBuildLayer,
 				ProjectServiceBuildLayer,
 				ThreadServiceBuildLayer,
+				EngineConnectBuildLayer,
 			);
 		} else {
 			if (!DATABASE_URL) {
@@ -67,19 +69,20 @@ export const GroveServicesLayer = Layer.unwrap(
 			).pipe(Layer.provide(actorAuthority));
 			// One supervisor per Grove process starts each queued thread's engine in its own
 			// container on the host's Docker daemon (Docker-outside-of-Docker).
-			const runner = ThreadRunnerLayer({ tickMillis: 1000 }).pipe(
-				Layer.provide(
-					SandboxLayer({
-						docker: GROVE_SANDBOX_DOCKER ?? "docker",
-						sandboxImage: GROVE_SANDBOX_IMAGE ?? "grove-sandbox:latest",
-						fakeImage: GROVE_FAKE_ENGINE_IMAGE ?? "node:24-alpine",
-						fakeResetInSeconds: 60,
-					}),
-				),
-				Layer.provide(NodeServices.layer),
+			const sandbox = SandboxLayer({
+				docker: GROVE_SANDBOX_DOCKER ?? "docker",
+				sandboxImage: GROVE_SANDBOX_IMAGE ?? "grove-sandbox:latest",
+				fakeImage: GROVE_FAKE_ENGINE_IMAGE ?? "node:24-alpine",
+				fakeResetInSeconds: 60,
+			}).pipe(Layer.provide(NodeServices.layer));
+			const runner = ThreadRunnerLayer({ tickMillis: 1000 }).pipe(Layer.provide(sandbox));
+			// Signs a claude account in from the UI with claude's own login, run in the sandbox image.
+			const connect = EngineConnectLayer({ accounts: GROVE_ENGINE_ACCOUNTS ?? [] }).pipe(
+				Layer.provide(sandbox),
+				Layer.provide(actorAuthority),
 			);
 
-			domain = Layer.mergeAll(actorAuthority, consumers, runner).pipe(
+			domain = Layer.mergeAll(actorAuthority, consumers, runner, connect).pipe(
 				Layer.provide(
 					PgClient.layer({
 						url: Redacted.make(DATABASE_URL),

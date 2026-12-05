@@ -74,6 +74,12 @@ const DEFAULT_CAPABILITIES = [
 	"thread.stop",
 ] as const;
 
+/**
+ * Granted to people only, never to agents: connecting an engine account puts a subscription login
+ * into Grove, which only its owner may do.
+ */
+const PERSON_CAPABILITIES = [...DEFAULT_CAPABILITIES, "account.connect"] as const;
+
 export interface ExternalIdentity {
 	readonly issuer: string;
 	readonly subject: string;
@@ -579,7 +585,7 @@ export const ActorAuthorityLayer = (config: ActorAuthorityConfig) =>
 									use: "browser" as const,
 								});
 
-								yield* insertDefaultCapabilities(actorIdValue);
+								yield* insertDefaultCapabilities(actorIdValue, PERSON_CAPABILITIES);
 							}
 
 							if (isOwnerIdentity(config.homeOwner, input)) {
