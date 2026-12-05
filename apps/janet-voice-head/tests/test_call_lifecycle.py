@@ -1,3 +1,6 @@
+import ctypes
+import os
+import signal
 import sys
 import threading
 
@@ -61,6 +64,17 @@ class CallLifecycleTest(HeadCase):
         self.configure_unload()
         self.open()
         self.stop_head()
+        self.assertTrue(self.unloaded.exists())
+
+    def test_shutdown_still_runs_when_sigterm_lands_on_a_worker_thread(self):
+        # systemd signals the process, and the kernel may hand that to any thread, not only the main one.
+        self.configure_unload()
+        self.open()
+        pid = self.head.pid
+        tgkill = ctypes.CDLL(None, use_errno=True).tgkill
+        for tid in (int(task) for task in os.listdir(f"/proc/{pid}/task") if int(task) != pid):
+            tgkill(pid, tid, signal.SIGTERM)
+        self.head.wait(timeout=10)
         self.assertTrue(self.unloaded.exists())
 
     def test_merge_failure_does_not_keep_gpu_reserved(self):
