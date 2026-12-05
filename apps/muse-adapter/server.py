@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 import uvicorn
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from starlette.responses import JSONResponse
 
 from grants import PromptError
@@ -19,12 +19,7 @@ from turns import Refused, Turns, request_uuid
 def application(turns, token):
     if len(token) < 32:
         raise ValueError("A dedicated bearer token is required")
-    mcp = FastMCP(
-        "Muse finished turns",
-        stateless_http=True,
-        json_response=True,
-        max_request_body_size=65536,
-    )
+    mcp = MCPServer("Muse finished turns")
 
     async def send(prompt, request_id, conversation_id=None):
         try:
@@ -147,7 +142,9 @@ def application(turns, token):
                 status_code=400,
             )
 
-    app = mcp.streamable_http_app()
+    app = mcp.streamable_http_app(
+        stateless_http=True, json_response=True, max_request_body_size=65536
+    )
 
     async def authenticated(scope, receive, send):
         if scope["type"] == "http":
