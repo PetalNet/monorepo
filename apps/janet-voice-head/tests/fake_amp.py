@@ -120,8 +120,15 @@ def answer(prompt: str) -> None:
         time.sleep(0.12)
         return assistant([text("Hello there.\n")], "end_turn", {"input_tokens": 3, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 20, "output_tokens": 2})
     if "buy milk" in said:
-        # A reply whose relay block is written after the caller has already cut it off.
-        time.sleep(1)
+        # A reply whose relay block is written after the caller has already cut it off. With --fake-relay-gate the
+        # test says when, so the relay lands after whatever it waits on rather than after a guessed delay.
+        if "--fake-relay-gate" in argv:
+            gate = Path(argv[argv.index("--fake-relay-gate") + 1])
+            deadline = time.monotonic() + 60
+            while not gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+        else:
+            time.sleep(1)
         return assistant([text("Sure, I will have main remind you.\n<relay>\nask: remind Parker to buy milk\ncommitment: main will remind him\n</relay>")], "end_turn")
     if "count" in said:
         # Long enough to be cut off before the whole message exists.

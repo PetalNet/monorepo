@@ -189,7 +189,10 @@ def main() -> None:
     stop = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stop.set())
-    stop.wait()
+    # The kernel may deliver SIGTERM to any thread, and CPython runs the handler only when the main thread next wakes.
+    # An untimed wait would then sleep through it, so the main thread wakes now and then to run a pending handler.
+    while not stop.wait(0.5):
+        pass
     handler.head.close()
 
 
