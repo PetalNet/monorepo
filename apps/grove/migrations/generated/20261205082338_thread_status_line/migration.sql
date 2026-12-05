@@ -1,0 +1,1 @@
+ALTER TABLE "grove_threads" ADD COLUMN "status_line" text;

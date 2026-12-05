@@ -779,6 +779,7 @@ export const grove_threads = pgTable(
 		state: text().default("queued").notNull(),
 		held_until: timestamp({ withTimezone: true, mode: "string" }),
 		container_id: text(),
+		status_line: text(),
 		last_seq: bigint({ mode: "string" }).default("0").notNull(),
 		created_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
 		updated_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),

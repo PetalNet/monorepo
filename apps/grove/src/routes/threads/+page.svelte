@@ -14,6 +14,11 @@
 		stopped_billing: "Stopped: billing",
 		failed: "Failed",
 	};
+	const attentionLabel: Record<string, string> = {
+		needs_you: "Needs you",
+		held: "Held",
+		error: "Error",
+	};
 </script>
 
 <svelte:head><title>Threads · Grove</title></svelte:head>
@@ -35,12 +40,18 @@
 					<div class="list-col-grow min-w-0">
 						<h2 class="font-medium">
 							<a class="link" href="/threads/{thread.threadId}">{thread.title}</a>
+							{#if attentionLabel[thread.attention]}<span
+									class="badge badge-sm ml-2"
+									class:badge-error={thread.attention === "error"}
+									data-attention={thread.attention}>{attentionLabel[thread.attention]}</span
+								>{/if}
 						</h2>
 						<p class="mt-1 text-sm">
 							{stateLabel[thread.state] ?? thread.state}{thread.heldUntil
 								? ` until ${new Date(thread.heldUntil).toLocaleString()}`
 								: ""} · {thread.accountId}{thread.model ? ` · ${thread.model}` : ""}
 						</p>
+						{#if thread.statusLine}<p class="mt-1 truncate text-sm">{thread.statusLine}</p>{/if}
 						<p class="font-mono text-xs break-all">{thread.threadId}</p>
 					</div>
 				</li>

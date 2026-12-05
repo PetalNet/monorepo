@@ -15,6 +15,7 @@ import {
 import { ThreadRunnerLayer } from "../src/lib/server/threads/runner";
 import { SandboxLayer } from "../src/lib/server/threads/sandbox";
 import { ThreadService, ThreadServiceLayer } from "../src/lib/server/threads/service";
+import { renderEvent } from "../src/lib/threads/render";
 import type { ThreadEvents } from "../src/lib/threads/schema";
 import { startGrovePostgres, stopGrovePostgres } from "./postgres";
 
@@ -113,6 +114,9 @@ it("runs the fake engine in a container, logs its frames, and resumes on a follo
 	const first = await waitFor(threadId, ["idle", "failed"]);
 
 	expect(first.thread.state).toBe("idle");
+	// An idle thread waits on its person; the list shows what it did last.
+	expect(first.thread.attention).toBe("needs_you");
+	expect(first.thread.statusLine).toBe("Turn done: Hello.");
 
 	const prompt = first.events.find((event) => event.type === "user_message");
 	const types = first.events.map((event) => event.type);
@@ -165,6 +169,7 @@ it("fails closed when a plan thread's engine authenticates with an API key", asy
 	const log = await waitFor(threadId, ["failed", "idle"]);
 
 	expect(log.thread.state).toBe("failed");
+	expect(log.thread.attention).toBe("error");
 
 	expect(log.events.find((event) => event.type === "engine_stopped")?.payload).toEqual({
 		reason: "Plan thread authenticated with ANTHROPIC_API_KEY, not the plan login",
@@ -190,6 +195,7 @@ it("holds the whole account at a rejected limit and resumes every thread at the 
 
 	expect(onHold.thread.state).toBe("held_quota");
 	expect(onHold.thread.heldUntil).not.toBeNull();
+	expect(onHold.thread.attention).toBe("held");
 
 	const accounts = await as(Effect.flatMap(ThreadService, (s) => s.accounts));
 
@@ -261,6 +267,25 @@ const start = async (accountId: string, model: string, prompt = "Go") => {
 
 	return threadId;
 };
+
+it("shows a sub-agent's work nested under the Task call that started it", async () => {
+	const threadId = await start("fake", "sub-agent");
+	const log = await waitFor(threadId, ["idle", "failed"]);
+
+	expect(log.thread.state).toBe("idle");
+
+	const lines = log.events.flatMap((event) => renderEvent(event.type, event.payload));
+
+	// Only the sub-agent's own frames nest; the Task call and its final result are the main agent's.
+	expect(lines.filter((line) => line.subAgent).map((line) => line.text)).toEqual([
+		"Listing the top level.",
+		'Bash {"command":"ls"}',
+		"→ README.md\npackage.json",
+	]);
+
+	expect(lines.find((line) => line.text.startsWith("Task "))?.subAgent).toBeUndefined();
+	expect(log.thread.statusLine).toBe("Turn done: Surveyed.");
+}, 120_000);
 
 const messageIds = (log: ThreadEvents) =>
 	log.events
