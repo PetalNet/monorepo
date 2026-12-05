@@ -172,11 +172,7 @@ export const SandboxLayer = (config: SandboxConfig) =>
 				);
 			const remove = (name: string) => runDocker(["rm", "-f", name]).pipe(Effect.ignore);
 			/** A short command with an account's volume, in the sandbox image. */
-			const withAccount = (
-				configVolume: string,
-				access: "ro" | "rw",
-				command: readonly string[],
-			) =>
+			const withAccount = (configVolume: string, access: "ro" | "rw", command: readonly string[]) =>
 				runDocker([
 					"run",
 					"--rm",

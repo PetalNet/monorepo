@@ -16,8 +16,8 @@ import { startGrovePostgres, stopGrovePostgres } from "./postgres";
 
 /**
  * Stands in for `grove-connect` (`claude setup-token`) in the sandbox image: it prints the sign-in
- * URL, refuses a code without a `#` the way claude 2.1.337 does, and exits after storing a token for
- * a full code.
+ * URL, refuses a code without a `#` the way claude 2.1.337 does, and exits after storing a token
+ * for a full code.
  */
 const loggedIn = new Set<string>();
 const loginArgs: { configVolume: string }[] = [];
