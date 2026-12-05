@@ -66,6 +66,12 @@ const DEFAULT_CAPABILITIES = [
 	"task.complete",
 	"library.search",
 	"library.getVersion",
+	"thread.accounts",
+	"thread.create",
+	"thread.list",
+	"thread.events",
+	"thread.message",
+	"thread.stop",
 ] as const;
 
 export interface ExternalIdentity {

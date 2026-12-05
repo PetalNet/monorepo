@@ -85,3 +85,10 @@ review history. These domain triggers are exercised separately from schema diff.
 `0005_remove_sprouts.sql` drops the Sprouts demo table and removes its five
 capability grants. Project data and unrelated grants are preserved. Rollback
 restores the empty demo schema and default grants, not discarded demo data.
+
+`0006_threads.sql` starts Grove's thread store (milestone 1). Engine accounts name
+where a login lives (a Docker volume on the sandbox host), never the credential.
+A thread is an append-only event log, numbered per thread by the server, with its
+state and hold time kept on `grove_threads` as a projection written in the same
+transaction. It grants the six `thread.*` capabilities. Downgrade refuses to erase
+thread history.
