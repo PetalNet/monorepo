@@ -128,8 +128,8 @@ catalogs:
       specifier: 5.1.2
       version: 5.1.2
     antislop-ai:
-      specifier: ^3.2.20
-      version: 3.2.20
+      specifier: ^4.0.0
+      version: 4.0.1
     drizzle-kit:
       specifier: ^0.31.8
       version: 0.31.10
@@ -388,7 +388,7 @@ importers:
         version: typescript@7.0.2
       antislop-ai:
         specifier: catalog:dev
-        version: 3.2.20
+        version: 4.0.1
       eslint:
         specifier: catalog:dev
         version: 10.5.0(jiti@2.7.0)
@@ -1714,12 +1714,12 @@ packages:
     resolution: {integrity: sha512-CuNiSqg7+e1cO/GjffyMOm5Tt2jUF9CWHHnvQ/UkqvtkGfHdgwEC0wpmq7fkN3gxwpRnrAN0WzO3vREKmNolMQ==}
     engines: {node: '>=18'}
 
-  '@clack/core@1.5.1':
-    resolution: {integrity: sha512-iHTrHA8MtVuLl2TfZySmcKv1qO2PoyC9Z7pfSDozEuV5vtY3/wcOPKJXlqJ5Oq2Cx5DDGQGAMVx6HZfRRoVEbQ==}
+  '@clack/core@1.6.0':
+    resolution: {integrity: sha512-4GZynIB2IIe431odxesswvWTCP6orvqd6e2b07b3VFWBQRqUqIHc/EPIZwFoKS692QBp+ooPuXKaJV8g4kXuYA==}
     engines: {node: '>= 20.12.0'}
 
-  '@clack/prompts@1.8.1':
-    resolution: {integrity: sha512-dlT1m5e/0yUL0kRNcQn7yGLVThkgbB0Ga/1AmfDDC/8ik6AIiSf2QLQO2zPYvefsHP0aFgxO93cVLCCfDp7kzQ==}
+  '@clack/prompts@1.9.0':
+    resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
     engines: {node: '>= 20.12.0'}
 
   '@dimforge/rapier3d-compat@0.12.0':
@@ -4667,9 +4667,9 @@ packages:
     resolution: {integrity: sha512-KwIVkfFfJSSzBmZhDGuTmkhWqTdyB5oNVzzznBJbBZ5bZtHiqSrcugRF0RKJKT4Ss3d7ZrcjnlFVDlQNmtWfWw==}
     engines: {node: '>=14'}
 
-  antislop-ai@3.2.20:
-    resolution: {integrity: sha512-/CFY1HzdKZ+BzmBbG3cGqOljZj2wsXKHesv4K0gu6hMpOIde8PCXd9X2CUv+HNrePlHCAMlvIWFjUnHvbG4rOA==}
-    engines: {node: '>=18'}
+  antislop-ai@4.0.1:
+    resolution: {integrity: sha512-Ex58HBjrzkqbs38HHhm6kNpncHONgfLFXDRU1euMBXL0wo2veP+q5oIYKnx8pVP+tPiH8aKZKkucOK3xUcV/YA==}
+    engines: {dsh: '>=0.2.0-rc.1 <0.3.0', node: '>=20.12.0'}
     hasBin: true
 
   archiver-utils@5.0.2:
@@ -7678,8 +7678,9 @@ packages:
     resolution: {integrity: sha512-2wcC/oGxHis/BoHkkPwldgiPSYcpZK3JU28WoMVv55yHJgcZ8rlXvuG9iZggz+sU1d4bRgIGASwyWqjxu3FM0g==}
     engines: {node: '>=18'}
 
-  sisteransi@1.0.5:
-    resolution: {integrity: sha512-bLGGlR1QxBcynn2d5YmDX4MGjlZvy2MRBDRNHLJ8VI6l6+9FUiyTFNJ0IveOSP0bcXgVDPRcfGqA0pjaqUpfVg==}
+  sisteransi@2.0.1:
+    resolution: {integrity: sha512-Xeg0ma58PRiVJnAZKotI4Re8LKcjRIvle3ynYviPguyb7NVYgMqnhCf0zQxxkKj26vxL0ZPsC9cicDyRDeZbwA==}
+    engines: {node: '>=20'}
 
   smart-buffer@4.2.0:
     resolution: {integrity: sha512-94hK0Hh8rPqQl2xXc3HsaBoOXKV20MToPkcXvwbISWLEs+64sBq5kFgn2kJDHb1Pry9yrP0dxrCI9RRci7RXKg==}
@@ -8572,17 +8573,18 @@ snapshots:
     dependencies:
       fontkitten: 1.0.3
 
-  '@clack/core@1.5.1':
+  '@clack/core@1.6.0':
     dependencies:
-      fast-wrap-ansi: 0.2.2
-      sisteransi: 1.0.5
-
-  '@clack/prompts@1.8.1':
-    dependencies:
-      '@clack/core': 1.5.1
       fast-string-width: 3.0.2
       fast-wrap-ansi: 0.2.2
-      sisteransi: 1.0.5
+      sisteransi: 2.0.1
+
+  '@clack/prompts@1.9.0':
+    dependencies:
+      '@clack/core': 1.6.0
+      fast-string-width: 3.0.2
+      fast-wrap-ansi: 0.2.2
+      sisteransi: 2.0.1
 
   '@dimforge/rapier3d-compat@0.12.0': {}
 
@@ -10878,9 +10880,9 @@ snapshots:
 
   ansis@4.5.0: {}
 
-  antislop-ai@3.2.20:
+  antislop-ai@4.0.1:
     dependencies:
-      '@clack/prompts': 1.8.1
+      '@clack/prompts': 1.9.0
       picocolors: 1.1.1
 
   archiver-utils@5.0.2:
@@ -14031,7 +14033,7 @@ snapshots:
       mrmime: 2.0.1
       totalist: 3.0.1
 
-  sisteransi@1.0.5: {}
+  sisteransi@2.0.1: {}
 
   smart-buffer@4.2.0: {}
 
