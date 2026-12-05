@@ -67,12 +67,10 @@ pub fn create_token(secret: &str, user_id: &str, is_admin: bool) -> Result<Strin
         exp: (now + Duration::days(TOKEN_LIFETIME_DAYS)).timestamp(),
         iat: now.timestamp(),
     };
-    encode(
-        &Header::new(jsonwebtoken::Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|e| AppError::Internal(format!("token encode: {e}")))
+    let key = EncodingKey::from_secret(secret.as_bytes())
+        .map_err(|e| AppError::Internal(format!("token key: {e}")))?;
+    encode(&Header::new(jsonwebtoken::Algorithm::HS256), &claims, &key)
+        .map_err(|e| AppError::Internal(format!("token encode: {e}")))
 }
 
 /// Signature/expiry verification only. Callers almost always want
@@ -80,13 +78,11 @@ pub fn create_token(secret: &str, user_id: &str, is_admin: bool) -> Result<Strin
 pub fn verify_token(secret: &str, token: &str) -> Result<Claims, AppError> {
     let mut validation = Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.validate_exp = true;
-    decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map(|d| d.claims)
-    .map_err(|_| AppError::Unauthorized)
+    let key = DecodingKey::from_secret(secret.as_bytes())
+        .map_err(|e| AppError::Internal(format!("token key: {e}")))?;
+    decode::<Claims>(token, &key, &validation)
+        .map(|d| d.claims)
+        .map_err(|_| AppError::Unauthorized)
 }
 
 /// The authenticated caller, attached to a live (non-revoked) account.
