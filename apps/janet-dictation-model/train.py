@@ -45,7 +45,7 @@ def partial_encoder(encoder, features, context):
     for layer in encoder.layers:
         if encoder.training and torch.rand(()) < encoder.layerdrop:
             continue
-        hidden = layer(hidden, attention_mask=None, layer_head_mask=None)[0]
+        hidden = layer(hidden, attention_mask=None)
     return encoder.layer_norm(hidden)
 
 
@@ -171,8 +171,8 @@ def main():
         parser.error("epochs, accumulation, and learning rate must be positive")
     if args.resume is None and (args.output / "last.pt").exists():
         parser.error("output already contains last.pt; pass --resume or use another output")
-    if transformers.__version__ != "4.46.3":
-        raise RuntimeError("install transformers==4.46.3 for the verified Whisper encoder interface")
+    if transformers.__version__ != "5.26.0":
+        raise RuntimeError("install transformers==5.26.0 for the verified Whisper encoder interface")
     if args.resume and args.resume.resolve().parent != args.output.resolve():
         parser.error("--resume must point to last.pt inside --output")
     gpu_name = configure_gpu(args.gpu, args.memory_fraction)
