@@ -386,4 +386,33 @@ describe("production Grove browser auth composition", () => {
 
 		expect(failure.cause.message).toContain("pinned issuer");
 	});
+
+	// Authentik's per-provider issuer ends in a slash, and its discovery repeats it exactly.
+	it("accepts a provider whose issuer ends in a slash", async () => {
+		globalThis.fetch = (input) => {
+			const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+
+			if (url !== `${issuer}/.well-known/openid-configuration`) {
+				throw new Error(`Unexpected OIDC request: ${url}`);
+			}
+
+			return Promise.resolve(
+				Response.json({
+					issuer: `${issuer}/`,
+					authorization_endpoint: `${issuer}/authorize`,
+					token_endpoint: `${issuer}/token`,
+					jwks_uri: `${issuer}/jwks`,
+					id_token_signing_alg_values_supported: ["RS256"],
+				}),
+			);
+		};
+
+		const built = await runtime.runPromiseExit(
+			BetterAuth.pipe(
+				Effect.provide(GroveBetterAuthLayer({ ...authConfig, issuer: `${issuer}/` })),
+			),
+		);
+
+		expect(built).toMatchObject({ _tag: "Success" });
+	});
 });

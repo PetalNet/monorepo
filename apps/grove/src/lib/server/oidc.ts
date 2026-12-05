@@ -50,7 +50,8 @@ export const groveOidc = (config: GroveOidcConfig) => {
 
 			if (
 				!provider?.idToken ||
-				provider.issuer !== issuer ||
+				// Grove keeps issuers without a trailing slash; some providers (Authentik) publish one.
+				withoutTrailingSlash(provider.issuer ?? "") !== issuer ||
 				provider.requiresIdTokenNonce !== true
 			) {
 				throw new Error("Grove OIDC discovery did not match the pinned issuer and nonce policy");
