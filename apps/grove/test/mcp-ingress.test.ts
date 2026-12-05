@@ -22,6 +22,7 @@ import {
 	Stream,
 } from "effect";
 import { HttpServerResponse, HttpRouter } from "effect/http";
+import * as SqlSchema from "effect/sql/SqlSchema";
 import { exportJWK, generateKeyPair, SignJWT, type JWK, type JWTPayload } from "jose";
 import { afterAll, beforeAll, describe, expect, vi } from "vitest";
 
@@ -912,13 +913,13 @@ describe("MCP protected-resource ingress", () => {
 			created.result.structuredContent,
 		);
 		const versions = await runtime.runPromise(
-			Effect.flatMap(
-				PgClient.PgClient,
-				(sql) =>
-					sql<{
-						actor_id: string;
-						actor_kind: string;
-					}>`select actor_id, actor_kind from grove_object_versions where id = ${receipt.versionId} and object_id = ${receipt.objectId}`,
+			Effect.flatMap(PgClient.PgClient, (sql) =>
+				SqlSchema.findAll({
+					Request: Schema.Void,
+					Result: Schema.Struct({ actor_id: Schema.String, actor_kind: Schema.String }),
+					execute: () =>
+						sql`select actor_id, actor_kind from grove_object_versions where id = ${receipt.versionId} and object_id = ${receipt.objectId}`,
+				})(undefined),
 			),
 		);
 
