@@ -30,7 +30,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   cache:
-    image: ducktors/turborepo-remote-cache:3.0.3@sha256:2ad6692bf9c5eed7a3c12f606820abd0af3b2b0f081c7d3bf40f2a015fe27a2f
+    image: ducktors/turborepo-remote-cache:3.0.4@sha256:7ac5454278e4fba2fef21f99a24c23311538dad023f2f27b3867eeab17131006
     restart: unless-stopped
     logging: *logging
     command:
