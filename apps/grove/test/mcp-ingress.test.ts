@@ -10,6 +10,7 @@ import {
 } from "@petalnet/effect-api";
 import { createMcpAuthentication } from "@petalnet/effect-api/better-auth";
 import { http } from "@petalnet/effect-sveltekit";
+import { and, eq } from "drizzle-orm";
 import {
 	Cause,
 	Context,
@@ -22,7 +23,6 @@ import {
 	Stream,
 } from "effect";
 import { HttpServerResponse, HttpRouter } from "effect/http";
-import * as SqlSchema from "effect/sql/SqlSchema";
 import { exportJWK, generateKeyPair, SignJWT, type JWK, type JWTPayload } from "jose";
 import { afterAll, beforeAll, describe, expect, vi } from "vitest";
 
@@ -44,6 +44,8 @@ import {
 } from "../src/lib/server/actors/authority";
 import { CurrentPrincipal } from "../src/lib/server/actors/authority";
 import { groveApi } from "../src/lib/server/api";
+import { makeDatabase } from "../src/lib/server/db/client";
+import { grove_object_versions as objectVersions } from "../src/lib/server/db/tables";
 import { authenticateMachine } from "../src/lib/server/mcp/ingress";
 import type { ProjectService } from "../src/lib/server/projects/service";
 import { ProjectServiceLayer, ProjectServiceBuildLayer } from "../src/lib/server/projects/service";
@@ -916,13 +918,18 @@ describe("MCP protected-resource ingress", () => {
 			created.result.structuredContent,
 		);
 		const versions = await runtime.runPromise(
-			Effect.flatMap(PgClient.PgClient, (sql) =>
-				SqlSchema.findAll({
-					Request: Schema.Void,
-					Result: Schema.Struct({ actor_id: Schema.String, actor_kind: Schema.String }),
-					execute: () =>
-						sql`select actor_id, actor_kind from grove_object_versions where id = ${receipt.versionId} and object_id = ${receipt.objectId}`,
-				})(undefined),
+			Effect.flatMap(PgClient.PgClient, makeDatabase).pipe(
+				Effect.flatMap((db) =>
+					db
+						.select({ actor_id: objectVersions.actor_id, actor_kind: objectVersions.actor_kind })
+						.from(objectVersions)
+						.where(
+							and(
+								eq(objectVersions.id, receipt.versionId),
+								eq(objectVersions.object_id, receipt.objectId),
+							),
+						),
+				),
 			),
 		);
 

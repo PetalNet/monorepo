@@ -1,8 +1,14 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { Effect, Layer, Schedule, Schema } from "effect";
-import * as SqlSchema from "effect/sql/SqlSchema";
+import { and, asc, eq, inArray, isNull, lte, or, sql as querySql } from "drizzle-orm";
+import { Effect, Layer, Schedule } from "effect";
 
 import type { ThreadState } from "../../threads/schema";
+import { makeDatabase } from "../db/client";
+import {
+	grove_engine_accounts as accounts,
+	grove_thread_events as events,
+	grove_threads as threads,
+} from "../db/tables";
 import { decide, parseFrame, userMessageLine, type Billing } from "./engine";
 import { makeThreadLog } from "./log";
 import { Sandbox, containerName, type RunningEngine } from "./sandbox";
@@ -29,21 +35,19 @@ interface Running {
 	sawFrame: boolean;
 }
 
-const QueuedRow = Schema.Struct({
-	id: Schema.String,
-	account_id: Schema.String,
-	session_id: Schema.String,
-	model: Schema.NullOr(Schema.String),
-	repository: Schema.NullOr(Schema.String),
-	engine: Schema.Literals(["claude", "fake"]),
-	billing: Schema.Literals(["plan", "api_key"]),
-	config_volume: Schema.String,
-	max_running: Schema.Finite,
-	account_held: Schema.Boolean,
-	resume: Schema.Boolean,
-});
-
-type QueuedRow = typeof QueuedRow.Type;
+interface QueuedRow {
+	readonly id: string;
+	readonly account_id: string;
+	readonly session_id: string;
+	readonly model: string | null;
+	readonly repository: string | null;
+	readonly engine: "claude" | "fake";
+	readonly billing: Billing;
+	readonly config_volume: string;
+	readonly max_running: number;
+	readonly account_held: boolean;
+	readonly resume: boolean;
+}
 
 /**
  * Runs queued threads, one engine container each, on this Grove's Docker host. One supervisor per
@@ -52,68 +56,93 @@ type QueuedRow = typeof QueuedRow.Type;
 export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 	Layer.effectDiscard(
 		Effect.gen(function* () {
-			const sql = yield* PgClient.PgClient;
+			const db = yield* makeDatabase(yield* PgClient.PgClient);
 			const log = yield* makeThreadLog;
 			const sandbox = yield* Sandbox;
 			const engines = new Map<string, Running>();
-			const threadState = SqlSchema.findAll({
-				Request: Schema.String,
-				Result: Schema.Struct({ state: Schema.String }),
-				execute: (threadId) => sql`select state from grove_threads where id = ${threadId}`,
-			});
-			const queuedThreads = SqlSchema.findAll({
-				Request: Schema.Void,
-				Result: QueuedRow,
-				execute: () => sql`
-					select t.id::text, t.account_id, t.session_id::text, t.model, t.repository,
-						a.engine, a.billing, a.config_volume, a.max_running,
-						coalesce(a.held_until > now(), false) as account_held,
-						-- Resume only a session the engine reported starting, not one whose launch failed.
-						exists(select 1 from grove_thread_events e
-							where e.thread_id = t.id and e.type = 'engine'
-								and e.payload->>'type' = 'system' and e.payload->>'subtype' = 'init') as resume
-					from grove_threads t join grove_engine_accounts a on a.id = t.account_id
-					where t.state = 'queued' and a.billing_stopped_at is null order by t.created_at`,
-			});
-			const consecutiveHolds = SqlSchema.findAll({
-				Request: Schema.String,
-				Result: Schema.Struct({ count: Schema.Finite }),
-				execute: (threadId) => sql`
-					select count(*)::int as count from grove_thread_events
-					where thread_id = ${threadId} and type = 'quota_hold' and seq > coalesce((
-						select max(seq) from grove_thread_events
-						where thread_id = ${threadId} and type = 'turn_end' and (payload->>'ok')::boolean), 0)`,
-			});
-			const dueHeld = SqlSchema.findAll({
-				Request: Schema.Void,
-				Result: Schema.Struct({ id: Schema.String, on_behalf_of: Schema.String }),
-				execute: () => sql`
-					select t.id::text, t.on_behalf_of_actor_id as on_behalf_of
-					from grove_threads t join grove_engine_accounts a on a.id = t.account_id
-					where t.state = 'held_quota' and t.held_until <= now()
-						and (a.held_until is null or a.held_until <= now())`,
-			});
-			const unstartedOnAccount = SqlSchema.findAll({
-				Request: Schema.String,
-				Result: Schema.Struct({ id: Schema.String }),
-				execute: (accountId) => sql`
-					select id::text from grove_threads
-					where account_id = ${accountId} and state in ('queued', 'held_quota')`,
-			});
-			const stoppedWithWorkspace = SqlSchema.findAll({
-				Request: Schema.Void,
-				Result: Schema.Struct({ id: Schema.String }),
-				execute: () => sql`
-					select t.id::text from grove_threads t where t.state = 'stopped'
-						and not exists(select 1 from grove_thread_events e
-							where e.thread_id = t.id and e.type = 'workspace_removed')`,
-			});
-			const inFlight = SqlSchema.findAll({
-				Request: Schema.Void,
-				Result: Schema.Struct({ id: Schema.String }),
-				execute: () =>
-					sql`select id::text from grove_threads where state in ('starting', 'running')`,
-			});
+			const threadState = (threadId: string) =>
+				db.select({ state: threads.state }).from(threads).where(eq(threads.id, threadId));
+			const queuedThreads = db
+				.select({
+					id: threads.id,
+					account_id: threads.account_id,
+					session_id: threads.session_id,
+					model: threads.model,
+					repository: threads.repository,
+					engine: accounts.engine,
+					billing: accounts.billing,
+					config_volume: accounts.config_volume,
+					max_running: accounts.max_running,
+					account_held: querySql<boolean>`coalesce(${accounts.held_until} > now(), false)`,
+					// Resume only a session the engine reported starting, not one whose launch failed.
+					resume: querySql<boolean>`exists(select 1 from ${events}
+						where ${events.thread_id} = ${threads.id} and ${events.type} = 'engine'
+							and ${events.payload}->>'type' = 'system' and ${events.payload}->>'subtype' = 'init')`,
+				})
+				.from(threads)
+				.innerJoin(accounts, eq(accounts.id, threads.account_id))
+				.where(and(eq(threads.state, "queued"), isNull(accounts.billing_stopped_at)))
+				.orderBy(asc(threads.created_at))
+				.pipe(
+					Effect.map((rows) =>
+						rows.map((row): QueuedRow => ({
+							...row,
+							engine: row.engine as QueuedRow["engine"],
+							billing: row.billing as Billing,
+						})),
+					),
+				);
+			/** Holds since the thread's last successful turn. */
+			const consecutiveHolds = (threadId: string) =>
+				db
+					.select({ count: querySql<number>`count(*)::int` })
+					.from(events)
+					.where(
+						and(
+							eq(events.thread_id, threadId),
+							eq(events.type, "quota_hold"),
+							querySql`${events.seq} > coalesce((
+								select max(${events.seq}) from ${events}
+								where ${events.thread_id} = ${threadId} and ${events.type} = 'turn_end'
+									and (${events.payload}->>'ok')::boolean), 0)`,
+						),
+					)
+					.pipe(Effect.map((rows) => rows[0]?.count ?? 0));
+			const dueHeld = db
+				.select({ id: threads.id, on_behalf_of: threads.on_behalf_of_actor_id })
+				.from(threads)
+				.innerJoin(accounts, eq(accounts.id, threads.account_id))
+				.where(
+					and(
+						eq(threads.state, "held_quota"),
+						lte(threads.held_until, querySql`now()`),
+						or(isNull(accounts.held_until), lte(accounts.held_until, querySql`now()`)),
+					),
+				);
+			const unstartedOnAccount = (accountId: string) =>
+				db
+					.select({ id: threads.id })
+					.from(threads)
+					.where(
+						and(
+							eq(threads.account_id, accountId),
+							inArray(threads.state, ["queued", "held_quota"]),
+						),
+					);
+			const stoppedWithWorkspace = db
+				.select({ id: threads.id })
+				.from(threads)
+				.where(
+					and(
+						eq(threads.state, "stopped"),
+						querySql`not exists(select 1 from ${events}
+							where ${events.thread_id} = ${threads.id} and ${events.type} = 'workspace_removed')`,
+					),
+				);
+			const inFlight = db
+				.select({ id: threads.id })
+				.from(threads)
+				.where(inArray(threads.state, ["starting", "running"]));
 
 			/** Stop an engine, then record why; the container is gone before the log says so. */
 			const finish = (threadId: string, running: Running, state: ThreadState, reason: string) =>
@@ -153,10 +182,12 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 
 					const heldUntil = new Date(until).toISOString();
 
-					yield* sql`
-						update grove_engine_accounts
-						set held_until = greatest(coalesce(held_until, ${heldUntil}::timestamptz), ${heldUntil}::timestamptz)
-						where id = ${running.accountId}`;
+					yield* db
+						.update(accounts)
+						.set({
+							held_until: querySql`greatest(coalesce(${accounts.held_until}, ${heldUntil}::timestamptz), ${heldUntil}::timestamptz)`,
+						})
+						.where(eq(accounts.id, running.accountId));
 
 					yield* Effect.forEach(
 						group,
@@ -164,9 +195,7 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 							Effect.gen(function* () {
 								yield* other.engine?.stop ?? Effect.void;
 
-								const holds = yield* consecutiveHolds(id);
-
-								yield* (holds[0]?.count ?? 0) >= MAX_CONSECUTIVE_HOLDS
+								yield* (yield* consecutiveHolds(id)) >= MAX_CONSECUTIVE_HOLDS
 									? log.append(
 											id,
 											[
@@ -206,11 +235,13 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 						other.closing = true;
 					}
 
-					yield* sql`
-						update grove_engine_accounts
-						set billing_stopped_at = coalesce(billing_stopped_at, now()),
-							billing_stop_reason = coalesce(billing_stop_reason, ${reason})
-						where id = ${running.accountId}`;
+					yield* db
+						.update(accounts)
+						.set({
+							billing_stopped_at: querySql`coalesce(${accounts.billing_stopped_at}, now())`,
+							billing_stop_reason: querySql`coalesce(${accounts.billing_stop_reason}, ${reason})`,
+						})
+						.where(eq(accounts.id, running.accountId));
 
 					yield* Effect.forEach(
 						group,
@@ -240,9 +271,12 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 
 			/** At the reset, each held thread continues with a message recorded as its owner's. */
 			const resumeHeld = Effect.gen(function* () {
-				yield* sql`update grove_engine_accounts set held_until = null where held_until <= now()`;
+				yield* db
+					.update(accounts)
+					.set({ held_until: null })
+					.where(lte(accounts.held_until, querySql`now()`));
 
-				const due = yield* dueHeld(undefined);
+				const due = yield* dueHeld;
 
 				yield* Effect.forEach(
 					// An engine still being removed would collide with its successor's container name.
@@ -486,13 +520,13 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 				}
 
 				// A stopped thread is done for good: remove its workspace once its engine is gone.
-				for (const row of yield* stoppedWithWorkspace(undefined)) {
+				for (const row of yield* stoppedWithWorkspace) {
 					if (!engines.has(row.id) && (yield* sandbox.discard(row.id))) {
 						yield* log.append(row.id, [{ type: "workspace_removed", payload: {} }]);
 					}
 				}
 
-				const queued = yield* queuedThreads(undefined);
+				const queued = yield* queuedThreads;
 
 				for (const row of queued) {
 					const active = [...engines.values()].filter(
@@ -506,7 +540,7 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 			});
 
 			// Engines die with Grove: a turn in flight at a restart has an unknown outcome.
-			const interrupted = yield* inFlight(undefined);
+			const interrupted = yield* inFlight;
 
 			// The interrupted prompt counts as taken in, so a later message does not send it again;
 			// the transcript shows the abort and the owner can ask again.
