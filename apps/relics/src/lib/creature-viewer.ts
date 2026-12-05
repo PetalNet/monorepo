@@ -168,7 +168,7 @@ export interface CreatureViewer {
 function disposeObject(root: THREE.Object3D) {
 	const geometries = new Set<THREE.BufferGeometry>();
 	const materials = new Set<THREE.Material>();
-	const textures = new Set<THREE.Texture>();
+	const textures = new Set<{ dispose: () => void }>();
 
 	root.traverse((object) => {
 		if (!isMesh(object)) {
@@ -591,7 +591,7 @@ export function createCreatureViewer({
 			renderer.toneMappingExposure = 0.9;
 			renderer.shadowMap.enabled = true;
 			renderer.shadowMap.autoUpdate = false;
-			renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+			renderer.shadowMap.type = THREE.PCFShadowMap;
 			camera.position.set(4.1, 3.2, 7);
 			camera.lookAt(0, 1, 0);
 			scene.add(world, new THREE.HemisphereLight("#fff8e5", "#afab8e", 2), key);
