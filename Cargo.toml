@@ -77,7 +77,7 @@ strip = true
 
 # Beeper's hungryserv sends `"timeline": {}` (no `events`) for a room the account
 # left, and stock ruma-client-api then rejects every /v3/sync response from a token
-# before the leave. The vendored copy is 0.25.2 (what matrix-sdk 0.19.1 resolves)
+# before the leave. The vendored copy is 0.26.0 (what matrix-sdk 0.20.0 resolves)
 # with `Timeline.events` defaulting to empty; see its src/sync/sync_events/v3.rs.
 [patch.crates-io]
 ruma-client-api = { path = "apps/courier/vendor/ruma-client-api" }

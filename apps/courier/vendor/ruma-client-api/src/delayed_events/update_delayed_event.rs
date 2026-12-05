@@ -1,6 +1,6 @@
 //! `POST /_matrix/client/*/delayed_events/{delayed_id}`
 //!
-//! Send a delayed event update. This can be a updateing/canceling/sending the associated delayed
+//! Send a delayed event update. This can be updating/canceling/sending the associated delayed
 //! event.
 
 use ruma_common::serde::StringEnum;
@@ -14,9 +14,11 @@ use crate::PrivOwnedStr;
 pub enum UpdateAction {
     /// Restart the delayed event timeout. (heartbeat ping)
     Restart,
+
     /// Send the delayed event immediately independent of the timeout state. (deletes all
     /// timers)
     Send,
+
     /// Delete the delayed event and never send it. (deletes all timers)
     Cancel,
 
@@ -24,15 +26,15 @@ pub enum UpdateAction {
     _Custom(PrivOwnedStr),
 }
 
-pub mod unstable_v1;
+pub mod msc4140_v1;
 
-pub mod unstable_v2 {
-    //! `msc3814` ([MSC])
+pub mod msc4140_v2 {
+    //! `/unstable/org.matrix.msc4140/` ([MSC])
     //!
     //! [MSC]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
 
     use ruma_common::{
-        api::{auth_scheme::NoAccessToken, request, response},
+        api::{auth_scheme::AccessToken, request, response},
         metadata,
     };
 
@@ -41,19 +43,19 @@ pub mod unstable_v2 {
     metadata! {
         method: POST,
         rate_limited: true,
-        authentication: NoAccessToken,
+        authentication: AccessToken,
         history: {
             unstable("org.matrix.msc4140") => "/_matrix/client/unstable/org.matrix.msc4140/delayed_events/{delay_id}/{action}",
         }
     }
 
-    /// Request type for the [`update_delayed_event`](crate::delayed_events::update_delayed_event)
-    /// endpoint.
+    /// Request type for the `update_delayed_event` endpoint.
     #[request]
     pub struct Request {
         /// The delay id that we want to update.
         #[ruma_api(path)]
         pub delay_id: String,
+
         /// Which kind of update we want to request for the delayed event.
         #[ruma_api(path)]
         pub action: UpdateAction,
@@ -66,13 +68,11 @@ pub mod unstable_v2 {
         }
     }
 
-    /// Response type for the [`update_delayed_event`](crate::delayed_events::update_delayed_event)
-    /// endpoint.
+    /// Response type for the `update_delayed_event` endpoint.
     #[response]
     pub struct Response {}
     impl Response {
-        /// Creates a new empty response for the
-        /// [`update_delayed_event`](crate::delayed_events::update_delayed_event) endpoint.
+        /// Creates a new empty response.
         pub fn new() -> Self {
             Self {}
         }
@@ -99,7 +99,7 @@ pub mod unstable_v2 {
                 Request::new("1234".to_owned(), UpdateAction::Cancel)
                     .try_into_http_request(
                         "https://homeserver.tld",
-                        SendAccessToken::None,
+                        SendAccessToken::IfRequired("auth_tok"),
                         Cow::Owned(supported),
                     )
                     .unwrap();
@@ -108,13 +108,11 @@ pub mod unstable_v2 {
 
             assert_eq!(
                 "https://homeserver.tld/_matrix/client/unstable/org.matrix.msc4140/delayed_events/1234/cancel",
-                parts.uri.to_string()
+                parts.uri
             );
-            assert_eq!("POST", parts.method.to_string());
-            assert_eq!(
-                json!({}),
-                serde_json::from_str::<JsonValue>(std::str::from_utf8(&body).unwrap()).unwrap()
-            );
+            assert_eq!("POST", parts.method);
+            assert_eq!(parts.headers.get(http::header::AUTHORIZATION).unwrap(), "Bearer auth_tok");
+            assert_eq!(json!({}), serde_json::from_slice::<JsonValue>(&body).unwrap());
         }
     }
 
@@ -142,7 +140,7 @@ pub mod unstable_v2 {
             )
             .unwrap();
 
-            assert_eq!(req.delay_id, "a_delay_id".to_owned());
+            assert_eq!(req.delay_id, "a_delay_id");
             assert_eq!(req.action, UpdateAction::Send);
         }
     }
