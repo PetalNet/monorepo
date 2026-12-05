@@ -2,19 +2,21 @@ import type { Cause } from "effect";
 import { Context, Data, Effect, Exit, Layer, Queue, Scope, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { claudeArgs, claudeLoginArgs } from "./engine";
+import { claudeArgs } from "./engine";
 import { fakeEngineArgs, isFakeScenario } from "./fake-engine";
 
 /**
  * Each thread's engine runs in its own container on the host's Docker daemon
  * (Docker-outside-of-Docker): Grove holds the daemon's socket and starts one sibling container per
- * engine. The container sees only its workspace volume and, for a real engine, the account's config
- * volume. Grove never reads either; the login stays on the host where it was made.
+ * engine. The container sees only its own volumes and, for a real engine, the account's volume.
+ * Grove never reads them; the login stays on the host where it was made.
  *
  * The engine runs with every permission inside its container, so the container is the boundary: no
- * capabilities, no privilege gain, and a cap on memory, CPU and processes. The account's config
- * volume is shared read-write by that account's threads, because `claude` rotates its login there;
- * a thread can therefore read the login and change the account's settings. Network egress is open.
+ * capabilities, no privilege gain, and a cap on memory, CPU and processes. The account's volume
+ * holds only the long-lived token `claude setup-token` made, which needs no rotation, so threads
+ * mount it read-only; each thread keeps its own claude config and sessions in its own volume. A
+ * thread can read the token it runs on but cannot change the account's login or see another
+ * thread's sessions. Network egress is open.
  */
 export interface SandboxConfig {
 	/** The Docker CLI. `DOCKER_HOST` in Grove's environment picks the daemon. */
@@ -66,16 +68,17 @@ export class Sandbox extends Context.Service<
 		/** Remove a thread's container and workspace volume for good; false if it could not yet. */
 		readonly discard: (threadId: string) => Effect.Effect<boolean>;
 		/**
-		 * Run `claude auth login` on an account's config volume. Its output lines (the sign-in URL on
-		 * stdout, complaints about a pasted code on stderr) reach `onLine`; the code goes to `send`.
+		 * Run `claude setup-token` for an account's volume (`sandbox/connect.sh`). Its output lines
+		 * (the sign-in URL, then claude's answer to a pasted code) reach `onLine`; the code goes to
+		 * `send`. It exits once the token is stored in the volume.
 		 */
 		readonly login: (
-			account: { readonly configVolume: string; readonly email: string | null },
+			account: { readonly configVolume: string },
 			callbacks: EngineCallbacks,
 		) => Effect.Effect<RunningEngine, SandboxError>;
-		/** `claude auth status --json` for an account's config volume. */
+		/** `claude auth status --json` with an account's token. */
 		readonly authStatus: (configVolume: string) => Effect.Effect<string, SandboxError>;
-		/** `claude auth logout` for an account's config volume. */
+		/** Delete an account's token, so its threads stop until it is connected again. */
 		readonly logout: (configVolume: string) => Effect.Effect<void, SandboxError>;
 	}
 >()("grove/Sandbox") {}
@@ -95,14 +98,15 @@ const hardening = [
 	"--pids-limit=1024",
 ];
 
-const accountConfig = (configVolume: string) => [
+/** The account's volume; only connecting and disconnecting may write it. */
+const accountVolume = (configVolume: string, access: "ro" | "rw") => [
 	"-v",
-	`${configVolume}:/home/node/.claude`,
-	"-e",
-	"CLAUDE_CONFIG_DIR=/home/node/.claude",
+	`${configVolume}:/grove-account:${access}`,
 ];
 
 const workspaceVolume = (threadId: string) => `grove-ws-${threadId}`;
+/** The thread's own claude config: settings, history and the sessions it resumes. */
+const threadConfigVolume = (threadId: string) => `grove-cfg-${threadId}`;
 
 const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 	const name = containerName(spec.threadId);
@@ -140,7 +144,9 @@ const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 
 	return [
 		...common,
-		...accountConfig(spec.configVolume),
+		...accountVolume(spec.configVolume, "ro"),
+		"-v",
+		`${threadConfigVolume(spec.threadId)}:/home/node/.claude`,
 		...(spec.repository ? ["-e", `GROVE_REPOSITORY=${spec.repository}`] : []),
 		config.sandboxImage,
 		...claudeArgs(spec),
@@ -165,24 +171,23 @@ export const SandboxLayer = (config: SandboxConfig) =>
 					}),
 				);
 			const remove = (name: string) => runDocker(["rm", "-f", name]).pipe(Effect.ignore);
-			/** A short `claude` command on an account's config volume, in the sandbox image. */
-			const claude = (configVolume: string, args: readonly string[]) =>
+			/** A short command with an account's volume, in the sandbox image. */
+			const withAccount = (configVolume: string, access: "ro" | "rw", command: readonly string[]) =>
 				runDocker([
 					"run",
 					"--rm",
 					...hardening,
 					"--label",
 					"grove.managed=1",
-					...accountConfig(configVolume),
+					...accountVolume(configVolume, access),
 					config.sandboxImage,
-					"claude",
-					...args,
+					...command,
 				]).pipe(
 					Effect.mapError((error) => new SandboxError({ message: error.message })),
 					Effect.flatMap((result) =>
 						result.ok
 							? Effect.succeed(result.output)
-							: Effect.fail(new SandboxError({ message: `claude ${args.join(" ")} failed` })),
+							: Effect.fail(new SandboxError({ message: `${command.join(" ")} failed` })),
 					),
 				);
 			/** One long-lived container whose stdin Grove writes and whose output lines it reads. */
@@ -261,7 +266,15 @@ export const SandboxLayer = (config: SandboxConfig) =>
 					}).pipe(Effect.ignore),
 				discard: (threadId) =>
 					remove(containerName(threadId)).pipe(
-						Effect.andThen(runDocker(["volume", "rm", "-f", workspaceVolume(threadId)])),
+						Effect.andThen(
+							runDocker([
+								"volume",
+								"rm",
+								"-f",
+								workspaceVolume(threadId),
+								threadConfigVolume(threadId),
+							]),
+						),
 						Effect.map((result) => result.ok),
 						Effect.orElseSucceed(() => false),
 					),
@@ -279,16 +292,20 @@ export const SandboxLayer = (config: SandboxConfig) =>
 							name,
 							"--label",
 							"grove.managed=1",
-							...accountConfig(account.configVolume),
+							...accountVolume(account.configVolume, "rw"),
 							config.sandboxImage,
-							...claudeLoginArgs(account.email),
+							"grove-connect",
 						],
 						"all",
 						callbacks,
 					);
 				},
-				authStatus: (configVolume) => claude(configVolume, ["auth", "status", "--json"]),
-				logout: (configVolume) => claude(configVolume, ["auth", "logout"]).pipe(Effect.asVoid),
+				authStatus: (configVolume) =>
+					withAccount(configVolume, "ro", ["claude", "auth", "status", "--json"]),
+				logout: (configVolume) =>
+					withAccount(configVolume, "rw", ["rm", "-f", "/grove-account/oauth-token"]).pipe(
+						Effect.asVoid,
+					),
 			};
 		}),
 	);

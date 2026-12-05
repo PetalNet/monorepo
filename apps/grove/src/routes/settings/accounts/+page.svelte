@@ -20,6 +20,8 @@
 			await action();
 		} catch (cause) {
 			error = { accountId, message: cause instanceof Error ? cause.message : "That did not work." };
+			// A refused code ends the sign-in, so show what is left of it.
+			await connections.refresh();
 		} finally {
 			busy = "";
 		}
@@ -35,8 +37,8 @@
 	<a class="link" href="/settings">Back to settings</a>
 	<h1 class="mt-8 mb-2 text-2xl font-medium">Engine accounts</h1>
 	<p class="mb-8 text-sm">
-		Connect each Claude subscription once. Grove runs Claude Code's own sign-in and stores the login
-		on that account only; threads on the account use it.
+		Connect each Claude subscription once. Grove runs Claude Code's own sign-in and stores the
+		long-lived token it makes on that account only; threads on the account use it read-only.
 	</p>
 	{#if data.accounts.length === 0}<p>No Claude accounts are configured.</p>{/if}
 	<ul class="grid gap-6">

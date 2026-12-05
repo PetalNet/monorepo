@@ -15,11 +15,12 @@ import { Sandbox, SandboxError } from "../src/lib/server/threads/sandbox";
 import { startGrovePostgres, stopGrovePostgres } from "./postgres";
 
 /**
- * Stands in for `claude auth login` in the sandbox image: it prints the sign-in URL, refuses a code
- * without a `#` the way claude 2.1.337 does, and exits after writing a login for a full code.
+ * Stands in for `grove-connect` (`claude setup-token`) in the sandbox image: it prints the sign-in
+ * URL, refuses a code without a `#` the way claude 2.1.337 does, and exits after storing a token
+ * for a full code.
  */
 const loggedIn = new Set<string>();
-const loginArgs: { configVolume: string; email: string | null }[] = [];
+const loginArgs: { configVolume: string }[] = [];
 
 const FakeSandbox = Layer.succeed(Sandbox, {
 	start: () => Effect.die("unused"),
@@ -52,8 +53,8 @@ const FakeSandbox = Layer.succeed(Sandbox, {
 			: Effect.succeed(
 					JSON.stringify({
 						loggedIn: loggedIn.has(configVolume),
-						authMethod: loggedIn.has(configVolume) ? "claude.ai" : "none",
-						loginExpiresAt: loggedIn.has(configVolume) ? 1_893_456_000_000 : null,
+						authMethod: loggedIn.has(configVolume) ? "oauth_token" : "none",
+						loginExpiresAt: null,
 					}),
 				),
 	logout: (configVolume) => Effect.sync(() => loggedIn.delete(configVolume)),
@@ -119,9 +120,9 @@ it("connects a claude account through claude's own sign-in, then disconnects it"
 	const started = await ok(Effect.flatMap(EngineConnect, (s) => s.begin({ accountId: "max" })));
 
 	expect(started.loginUrl).toBe("https://claude.ai/oauth/authorize?code=true&state=fake");
-	expect(loginArgs.at(-1)).toEqual({ configVolume: "vol-max", email: "owner@example.com" });
+	expect(loginArgs.at(-1)).toEqual({ configVolume: "vol-max" });
 
-	// A code claude refuses keeps the sign-in open for another try, with claude's own reason.
+	// A code claude refuses ends the sign-in, with claude's own reason; the person starts again.
 	const refused = await as(
 		owner,
 		Effect.flatMap(EngineConnect, (s) => s.complete({ accountId: "max", code: "half" })),
@@ -134,14 +135,20 @@ it("connects a claude account through claude's own sign-in, then disconnects it"
 		},
 	});
 
+	expect(
+		(await ok(Effect.flatMap(EngineConnect, (s) => s.connections))).accounts[0]?.loginUrl,
+	).toBeNull();
+
+	await ok(Effect.flatMap(EngineConnect, (s) => s.begin({ accountId: "max" })));
+
 	const connected = await ok(
 		Effect.flatMap(EngineConnect, (s) => s.complete({ accountId: "max", code: "abc#def" })),
 	);
 
 	expect(connected).toMatchObject({
 		connected: true,
-		method: "claude.ai",
-		expiresAt: new Date(1_893_456_000_000).toISOString(),
+		method: "oauth_token",
+		expiresAt: null,
 		loginUrl: null,
 	});
 
