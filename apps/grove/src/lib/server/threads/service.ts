@@ -27,6 +27,8 @@ import {
 } from "../actors/authority";
 import { makeDatabase } from "../db/client";
 import {
+	actors as actorRows,
+	testActors,
 	grove_engine_accounts as accounts,
 	grove_thread_events as events,
 	grove_threads as threads,
@@ -186,19 +188,43 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 				{ discard: true, concurrency: 1 },
 			).pipe(Effect.orDie);
 
-			/** Authorize and name who the work is on behalf of: a person, or an agent's owner. */
+			/**
+			 * Authorize and name who the work is on behalf of: a person, or an agent's owner. `test` is
+			 * true when that person is a test actor, which may touch only its own fake-engine threads.
+			 */
 			const actor = (operation: string) =>
 				Effect.flatMap(CurrentPrincipal, (principal) =>
 					principal.kind === "person" || principal.kind === "agent"
 						? authority.authorizeActor(principal, operation).pipe(
-								Effect.as({
-									actorId: principal.actorId,
-									onBehalfOf:
-										principal.kind === "agent" ? principal.ownerPersonId : principal.actorId,
+								Effect.andThen(() => {
+									const onBehalfOf =
+										principal.kind === "agent" ? principal.ownerPersonId : principal.actorId;
+
+									return db
+										.select({ test: testActors.actor_id })
+										.from(actorRows)
+										.leftJoin(testActors, eq(testActors.actor_id, actorRows.id))
+										.where(eq(actorRows.id, onBehalfOf))
+										.pipe(
+											Effect.map((rows) => ({
+												actorId: principal.actorId,
+												onBehalfOf,
+												// An unknown owner counts as a test actor: fail closed.
+												test: rows.length === 0 || rows[0].test !== null,
+											})),
+										);
 								}),
 							)
 						: Effect.fail(new ActorDenied({ reason: "An enrolled actor is required" })),
 				);
+
+			/** A test actor sees another's thread as missing, so it can neither read nor run it. */
+			const visibleTo =
+				(who: { readonly test: boolean; readonly onBehalfOf: string }) =>
+				(thread: SummaryRow | undefined) =>
+					thread && (!who.test || thread.onBehalfOf === who.onBehalfOf)
+						? Effect.succeed(thread)
+						: Effect.fail(new ThreadNotFound({ message: "Unknown thread" }));
 
 			const guarded = <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal>) =>
 				effect.pipe(
@@ -376,13 +402,20 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 								}
 
 								const account = (yield* db
-									.select({ id: accounts.id })
+									.select({ id: accounts.id, engine: accounts.engine })
 									.from(accounts)
 									.where(eq(accounts.id, input.accountId))).at(0);
 
 								if (!account) {
 									return yield* new ThreadNotFound({
 										message: `Unknown engine account ${input.accountId}`,
+									});
+								}
+
+								// A smoke check must never spend a real plan.
+								if (who.test && account.engine !== "fake") {
+									return yield* new ActorDenied({
+										reason: "A test actor may use only fake engine accounts",
 									});
 								}
 
@@ -439,8 +472,13 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 
 				list: guarded(
 					actor("thread.list").pipe(
-						Effect.andThen(
-							db.select(summaryColumns).from(threads).orderBy(desc(threads.created_at)).limit(200),
+						Effect.andThen((who) =>
+							db
+								.select(summaryColumns)
+								.from(threads)
+								.where(who.test ? eq(threads.on_behalf_of_actor_id, who.onBehalfOf) : undefined)
+								.orderBy(desc(threads.created_at))
+								.limit(200),
 						),
 						Effect.map((rows) => ({ threads: rows.map(toSummary) })),
 					),
@@ -449,12 +487,10 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 				events: (input) =>
 					guarded(
 						Effect.gen(function* () {
-							yield* actor("thread.events");
-							const thread = yield* readSummary(input.threadId);
-
-							if (!thread) {
-								return yield* new ThreadNotFound({ message: "Unknown thread" });
-							}
+							const who = yield* actor("thread.events");
+							const thread = yield* readSummary(input.threadId).pipe(
+								Effect.flatMap(visibleTo(who)),
+							);
 
 							const rows = yield* db
 								.select({
@@ -481,11 +517,9 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 					guarded(
 						Effect.gen(function* () {
 							const who = yield* actor("thread.message");
-							const thread = yield* readSummary(input.threadId);
-
-							if (!thread) {
-								return yield* new ThreadNotFound({ message: "Unknown thread" });
-							}
+							const thread = yield* readSummary(input.threadId).pipe(
+								Effect.flatMap(visibleTo(who)),
+							);
 
 							yield* refuseBillingStopped(thread.accountId);
 
@@ -529,6 +563,9 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 					guarded(
 						Effect.gen(function* () {
 							const who = yield* actor("thread.stop");
+
+							yield* readSummary(input.threadId).pipe(Effect.flatMap(visibleTo(who)));
+
 							const appended = yield* log.append(
 								input.threadId,
 								[{ type: "stop_requested", payload: { by: who.actorId } }],
