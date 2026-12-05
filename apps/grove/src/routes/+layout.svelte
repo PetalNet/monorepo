@@ -3,6 +3,7 @@
 	import { onMount, type Snippet } from "svelte";
 
 	import favicon from "#lib/assets/favicon.svg";
+	import AppShell from "#lib/components/AppShell.svelte";
 
 	import "../app.css";
 
@@ -42,4 +43,8 @@
 
 <ModeWatcher synchronousModeChanges />
 
-{@render children()}
+{#if data.signedIn}
+	<AppShell>{@render children()}</AppShell>
+{:else}
+	{@render children()}
+{/if}

@@ -20,8 +20,7 @@
 <svelte:head><title>Account settings · Grove</title></svelte:head>
 
 <main class="mx-auto w-full max-w-xl px-4 py-8 sm:px-8">
-	<a class="link" href="/">Back to console</a>
-	<h1 class="mt-8 mb-8 text-2xl font-medium">Account settings</h1>
+	<h1 class="mb-8 text-2xl font-medium">Account settings</h1>
 	{#if account.error}<div class="mb-4 flex flex-wrap items-center gap-4">
 			<p class="text-error" role="alert">
 				{user
