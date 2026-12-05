@@ -37,9 +37,27 @@ fi
 
 # The browser identity's issuer is the configured OIDC issuer without trailing slashes.
 issuer=$(docker exec grove node -e 'process.stdout.write(process.env.GROVE_OIDC_ISSUER.replace(/\/+$/, ""))')
-token=$(docker exec grove node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')
+# The token never appears in a command's arguments, where `ps` on the host would show it: the grove
+# container generates it and signs the cookie in one step (Better Auth signs with HMAC-SHA256 of
+# the token, base64-encoded), and psql reads it from stdin. printf is a shell builtin.
+{
+	read -r token
+	read -r cookie
+} < <(docker exec grove node -e '
+const { createHmac, randomBytes } = require("node:crypto");
+const token = randomBytes(32).toString("base64url");
+const signature = createHmac("sha256", process.env.BETTER_AUTH_SECRET).update(token).digest("base64");
+process.stdout.write(`${token}\n${encodeURIComponent(`${token}.${signature}`)}\n`);
+')
 
-psql -v issuer="$issuer" -v token="$token" <<'SQL'
+if [ -z "${token:-}" ] || [ -z "${cookie:-}" ]; then
+	echo "could not generate a session token in the grove container" >&2
+	exit 1
+fi
+
+{
+	printf '\\set token %s\n' "$token"
+	cat <<'SQL'
 begin;
 insert into "user" (id, name, email, "emailVerified")
 	values ('grove-smoke', 'Grove smoke', 'grove-smoke@grove.invalid', true)
@@ -87,12 +105,7 @@ insert into session (id, "userId", token, "expiresAt")
 	values (gen_random_uuid()::text, 'grove-smoke', :'token', now() + interval '10 minutes');
 commit;
 SQL
+} | psql -v issuer="$issuer"
 
-# Better Auth signs the cookie with HMAC-SHA256 of the token, base64-encoded.
-docker exec -e TOKEN="$token" grove node -e '
-const { createHmac } = require("node:crypto");
-const token = process.env.TOKEN;
-const signature = createHmac("sha256", process.env.BETTER_AUTH_SECRET).update(token).digest("base64");
-process.stdout.write(encodeURIComponent(`${token}.${signature}`) + "\n");
-'
+printf '%s\n' "$cookie"
 REMOTE
