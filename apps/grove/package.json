@@ -19,6 +19,7 @@
 	},
 	"dependencies": {
 		"@effect/sql-pg": "catalog:",
+		"drizzle-orm": "catalog:",
 		"effect": "catalog:"
 	},
 	"devDependencies": {
@@ -37,7 +38,6 @@
 		"better-auth": "catalog:",
 		"daisyui": "catalog:prod",
 		"drizzle-kit": "catalog:",
-		"drizzle-orm": "catalog:",
 		"fontless": "catalog:",
 		"jose": "catalog:",
 		"mode-watcher": "catalog:",

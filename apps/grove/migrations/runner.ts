@@ -2,8 +2,22 @@ import { readdir, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { Data, Effect, Redacted, Schema } from "effect";
-import * as SqlSchema from "effect/sql/SqlSchema";
+import { asc, eq } from "drizzle-orm";
+import * as PgDrizzle from "drizzle-orm/effect-postgres";
+import { bigint, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { Data, Effect, Redacted } from "effect";
+
+/** The ledger of applied migrations. Created by `ensureMigrationTable`, never by Drizzle. */
+const ledger = pgTable("effect_qb_migrations", {
+	id: bigint({ mode: "string" }).primaryKey().generatedAlwaysAsIdentity(),
+	name: text().notNull().unique(),
+	checksum: text(),
+	applied_at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
+});
+
+const ledgerDatabase = Effect.flatMap(PgClient.PgClient, (pg) =>
+	PgDrizzle.makeWithDefaults().pipe(Effect.provideService(PgClient.PgClient, pg)),
+);
 
 class MigrationError extends Data.TaggedError("MigrationError")<{
 	readonly message: string;
@@ -171,11 +185,11 @@ const ensureMigrationTable = () =>
 
 export const applyMigrationFiles = (files: readonly MigrationFile[]) =>
 	Effect.gen(function* () {
-		const sql = yield* PgClient.PgClient;
+		const db = yield* ledgerDatabase;
 
 		for (const file of files) {
 			yield* executeScript(file.sql);
-			yield* sql`insert into effect_qb_migrations (name, checksum) values (${file.name}, ${file.checksum})`;
+			yield* db.insert(ledger).values({ name: file.name, checksum: file.checksum });
 		}
 	});
 
@@ -183,6 +197,7 @@ export const migrate = (direction: "up" | "down" = "up", steps = 1) =>
 	Effect.gen(function* () {
 		const files = yield* readMigrationFilesEffect(import.meta.dirname);
 		const sql = yield* PgClient.PgClient;
+		const db = yield* ledgerDatabase;
 
 		yield* sql.withTransaction(
 			Effect.gen(function* () {
@@ -190,11 +205,10 @@ export const migrate = (direction: "up" | "down" = "up", steps = 1) =>
 				yield* sql`select pg_advisory_xact_lock(1735551078)`;
 				yield* ensureMigrationTable();
 
-				const applied = yield* SqlSchema.findAll({
-					Request: Schema.Void,
-					Result: Schema.Struct({ name: Schema.String, checksum: Schema.NullOr(Schema.String) }),
-					execute: () => sql`select name, checksum from effect_qb_migrations order by id`,
-				})(undefined);
+				const applied = yield* db
+					.select({ name: ledger.name, checksum: ledger.checksum })
+					.from(ledger)
+					.orderBy(asc(ledger.id));
 
 				for (const row of applied) {
 					const file = files.find((candidate) => candidate.name === row.name);
@@ -210,7 +224,10 @@ export const migrate = (direction: "up" | "down" = "up", steps = 1) =>
 					}
 
 					if (row.checksum === null) {
-						yield* sql`update effect_qb_migrations set checksum=${file.checksum} where name=${row.name}`;
+						yield* db
+							.update(ledger)
+							.set({ checksum: file.checksum })
+							.where(eq(ledger.name, row.name));
 					}
 				}
 
@@ -227,7 +244,7 @@ export const migrate = (direction: "up" | "down" = "up", steps = 1) =>
 						}
 
 						yield* executeScript(file.downSql);
-						yield* sql`delete from effect_qb_migrations where name=${file.name}`;
+						yield* db.delete(ledger).where(eq(ledger.name, file.name));
 					}
 				}
 			}),

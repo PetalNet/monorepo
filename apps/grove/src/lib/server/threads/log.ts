@@ -1,7 +1,6 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { eq, sql as querySql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
-import * as SqlSchema from "effect/sql/SqlSchema";
+import { and, asc, eq, inArray, sql as querySql } from "drizzle-orm";
+import { Effect } from "effect";
 
 import type { ThreadState } from "../../threads/schema";
 import { makeDatabase } from "../db/client";
@@ -94,21 +93,22 @@ export const makeThreadLog = Effect.gen(function* () {
 			}),
 		);
 
-	const userMessages = SqlSchema.findAll({
-		Request: Schema.String,
-		Result: Schema.Struct({ message_id: Schema.String, text: Schema.String }),
-		execute: (threadId) => sql`
-			select payload->>'messageId' as message_id, payload->>'text' as text
-			from grove_thread_events where thread_id = ${threadId} and type = 'user_message'
-			order by seq`,
-	});
-	const consumedIds = SqlSchema.findAll({
-		Request: Schema.String,
-		Result: Schema.Struct({ id: Schema.String }),
-		execute: (threadId) => sql`
-			select jsonb_array_elements_text(payload->'consumed') as id
-			from grove_thread_events where thread_id = ${threadId} and type in ('turn_end', 'turn_aborted')`,
-	});
+	const userMessages = (threadId: string) =>
+		db
+			.select({
+				message_id: querySql<string>`${events.payload}->>'messageId'`,
+				text: querySql<string>`${events.payload}->>'text'`,
+			})
+			.from(events)
+			.where(and(eq(events.thread_id, threadId), eq(events.type, "user_message")))
+			.orderBy(asc(events.seq));
+	const consumedIds = (threadId: string) =>
+		db
+			.select({ id: querySql<string>`jsonb_array_elements_text(${events.payload}->'consumed')` })
+			.from(events)
+			.where(
+				and(eq(events.thread_id, threadId), inArray(events.type, ["turn_end", "turn_aborted"])),
+			);
 
 	/** Messages the engine has not yet confirmed taking in, oldest first. */
 	const unconsumed = (threadId: string) =>
