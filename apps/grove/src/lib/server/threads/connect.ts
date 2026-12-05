@@ -15,9 +15,9 @@ import { ThreadConflict, ThreadNotFound, type ThreadError } from "./service";
 type RequestEffect<A> = Effect.Effect<A, ThreadError, CurrentPrincipal>;
 
 export interface EngineConnectShape {
-	/** Every claude account and whether its config volume holds a login. */
+	/** Every claude account and whether its volume holds a token. */
 	readonly connections: RequestEffect<AccountConnections>;
-	/** Start `claude auth login` for an account and return the claude.ai sign-in URL. */
+	/** Start `claude setup-token` for an account and return the claude.ai sign-in URL. */
 	readonly begin: (input: AccountRef) => RequestEffect<AccountConnection>;
 	/** Pass the code claude.ai showed to the waiting login; the account is connected once it exits. */
 	readonly complete: (input: AccountLoginCode) => RequestEffect<AccountConnection>;
@@ -53,15 +53,15 @@ interface Login {
 const URL_TIMEOUT = Duration.seconds(60);
 const CODE_TIMEOUT = Duration.seconds(60);
 /** Output after a code that is not followed by an exit this soon is a refusal. */
-const REFUSAL_GRACE = Duration.seconds(3);
+const REFUSAL_GRACE = Duration.seconds(5);
 /** A sign-in nobody finishes is abandoned. */
 const LOGIN_LIFETIME = Duration.minutes(15);
 
 /**
  * Connects a Claude subscription to an engine account from Grove's UI. Grove runs Anthropic's
- * unmodified `claude auth login` on the account's config volume and only relays its sign-in URL and
- * the code the person pastes back: the OAuth flow, its client and the credentials it writes are
- * claude's own. Grove never reads the credentials.
+ * unmodified `claude setup-token` for the account's volume and only relays its sign-in URL and the
+ * code the person pastes back: the OAuth flow and its client are claude's own, and the long-lived
+ * token it prints goes straight into the volume. Grove never reads it.
  */
 export const EngineConnectLayer = (config: { readonly accounts: EngineAccountsConfig }) =>
 	Layer.effect(
@@ -133,7 +133,7 @@ export const EngineConnectLayer = (config: { readonly accounts: EngineAccountsCo
 
 						const engine = yield* sandbox
 							.login(
-								{ configVolume: entry.configVolume, email: entry.email ?? null },
+								{ configVolume: entry.configVolume },
 								{
 									onLine: (line) =>
 										Effect.gen(function* () {
@@ -199,7 +199,8 @@ export const EngineConnectLayer = (config: { readonly accounts: EngineAccountsCo
 
 						login.refused = yield* Deferred.make<string>();
 						login.answering = true;
-						yield* login.engine.send(`${input.code.trim()}\n`);
+						// claude's terminal UI takes Enter as a carriage return.
+						yield* login.engine.send(`${input.code.trim()}\r`);
 
 						// claude exits once it has the credentials; output without an exit is a refusal.
 						const outcome = yield* Deferred.await(login.exited).pipe(
@@ -224,10 +225,12 @@ export const EngineConnectLayer = (config: { readonly accounts: EngineAccountsCo
 							),
 						);
 
+						// After a refusal `claude setup-token` waits to start over with a new URL, so this
+						// sign-in is spent either way.
 						if (!outcome.exited) {
-							login.answering = false;
+							yield* end(entry.id);
 
-							return yield* conflict(outcome.reason);
+							return yield* conflict(`${outcome.reason} Start the sign-in again.`);
 						}
 
 						logins.delete(entry.id);

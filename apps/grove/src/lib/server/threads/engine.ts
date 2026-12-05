@@ -147,20 +147,7 @@ export const claudeArgs = (input: {
 	...(input.model ? ["--model", input.model] : []),
 ];
 
-/**
- * Sign an account in with the unmodified `claude`: it prints the claude.ai sign-in URL and reads
- * the code the person pastes back. Grove only relays both; the OAuth flow and its client are
- * claude's.
- */
-export const claudeLoginArgs = (email: string | null) => [
-	"claude",
-	"auth",
-	"login",
-	"--claudeai",
-	...(email ? ["--email", email] : []),
-];
-
-/** The sign-in URL in `claude auth login` output. */
+/** The sign-in URL in `claude setup-token` output. */
 export const loginUrl = (line: string) =>
 	/https:\/\/claude\.ai\/oauth\/authorize\S+/.exec(line)?.[0];
 
