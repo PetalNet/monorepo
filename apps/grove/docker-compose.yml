@@ -1,0 +1,42 @@
+# Grove and its Postgres. A host overlay supplies ORIGIN, the OIDC settings, the home owner and
+# GROVE_ENGINE_ACCOUNTS; secrets come from an env file that never enters git.
+services:
+  grove:
+    build:
+      context: ../..
+      dockerfile: apps/grove/Dockerfile
+    depends_on:
+      grove-postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://grove:${GROVE_POSTGRES_PASSWORD:?set GROVE_POSTGRES_PASSWORD}@grove-postgres:5432/grove
+    volumes:
+      # Docker-outside-of-Docker: engine containers are siblings on the host daemon. This socket
+      # is root on the host; only the configured home owner can start threads.
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      # /api/readiness is 503 until the home owner first signs in; any non-5xx page means serving.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/', { redirect: 'manual' }).then((r) => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  grove-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: grove
+      POSTGRES_DB: grove
+      POSTGRES_PASSWORD: ${GROVE_POSTGRES_PASSWORD:?set GROVE_POSTGRES_PASSWORD}
+    volumes:
+      - grove-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "grove", "-d", "grove"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  grove-postgres:
