@@ -12,7 +12,7 @@ import { ActorAuthority, type AuthorityError, type PersonPrincipal } from "./act
 import { BetterAuth, type BetterAuthApiError, BetterAuthLayer } from "./better-auth";
 import { makeAuthDatabase, makeDatabase } from "./db/client";
 import { accounts as accountsTable, authTables } from "./db/tables";
-import { GROVE_OIDC_PROVIDER_ID, groveOidc } from "./oidc";
+import { GROVE_OIDC_PROVIDER_ID, personName, groveOidc } from "./oidc";
 
 export interface GroveBrowserAuthConfig {
 	readonly baseUrl: string;
@@ -196,7 +196,11 @@ export const GroveAuthLayer = (configuredIssuer: string) =>
 
 						const actor = yield* authority.bindBrowserIdentity({
 							...validated.identity,
-							name: validated.current.user.name,
+							// Users created before names had a fallback may still have an empty one.
+							name: personName({
+								name: validated.current.user.name,
+								email: validated.current.user.email,
+							}),
 							emailVerified: validated.current.user.emailVerified,
 						});
 
