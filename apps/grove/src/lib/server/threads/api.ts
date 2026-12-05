@@ -7,6 +7,7 @@ import {
 	AccountLoginCode,
 	AccountRef,
 	EngineAccounts,
+	EngineUsage,
 	MessageReceipt,
 	ThreadCreate,
 	ThreadEvents,
@@ -52,6 +53,17 @@ export const threadOperations = [
 		input: ThreadListQuery,
 		output: EngineAccounts,
 		handler: () => Effect.flatMap(ThreadService, (service) => service.accounts),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "thread.usage",
+		description:
+			"Each engine account's limits as its engine last reported them, its running and queued threads, any hold or billing stop, and its turns in the last 24 hours.",
+		method: "GET",
+		path: "/engine-accounts/usage",
+		input: ThreadListQuery,
+		output: EngineUsage,
+		handler: () => Effect.flatMap(ThreadService, (service) => service.usage),
 		errors: threadErrors,
 	}),
 	operation({

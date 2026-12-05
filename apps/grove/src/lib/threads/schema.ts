@@ -69,6 +69,38 @@ const EngineAccount = Schema.Struct({
 export const EngineAccounts = Schema.Struct({ accounts: Schema.Array(EngineAccount) });
 export type EngineAccounts = typeof EngineAccounts.Type;
 
+/** The latest reading the engine reported for one of the plan's limits. */
+const RateLimitReading = Schema.Struct({
+	/** Such as five_hour or seven_day, as Claude Code names it. */
+	type: Schema.String,
+	/** Allowed, allowed_warning or rejected. */
+	status: Schema.String,
+	/** 0 to 1, when the engine reported it. */
+	utilization: Schema.NullOr(Schema.Finite),
+	resetsAt: Schema.NullOr(Schema.String),
+	seenAt: Schema.String,
+});
+
+const AccountUsage = Schema.Struct({
+	accountId: Schema.String,
+	label: Schema.String,
+	billing: Schema.Literals(["plan", "api_key"]),
+	maxRunning: Schema.Finite,
+	running: Schema.Finite,
+	queued: Schema.Finite,
+	heldUntil: Schema.NullOr(Schema.String),
+	billingStoppedAt: Schema.NullOr(Schema.String),
+	billingStopReason: Schema.NullOr(Schema.String),
+	limits: Schema.Array(RateLimitReading),
+	/** Turns finished in the last 24 hours, and the cost the engine reported for them. */
+	turns24h: Schema.Finite,
+	/** For a plan account this is what the turns would have cost at API prices, not a charge. */
+	reportedCostUsd24h: Schema.Finite,
+});
+
+export const EngineUsage = Schema.Struct({ accounts: Schema.Array(AccountUsage) });
+export type EngineUsage = typeof EngineUsage.Type;
+
 /** `GROVE_ENGINE_ACCOUNTS`: the accounts this Grove may run threads on. */
 export const EngineAccountsConfig = Schema.Array(
 	Schema.Struct({
