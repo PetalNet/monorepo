@@ -468,25 +468,90 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 
 		expect(calls).toEqual([["amp", "usage", "--details"]]);
 
-		// The Amp row alone; a sum of the table would be 1,802,125,835 tokens. Of the subscription
-		// windows only the legacy ChatGPT one: the others are the claude and codex sources' own.
+		// The Amp row alone; a sum of the table would be 1,802,125,835 tokens.
 		expect(report).toMatchObject({
 			status: "ok",
-			limits: [
-				{
-					id: "amp:chatgpt-legacy:7d",
-					usedPct: 100,
-					resetAtMs: Date.parse("2026-12-08T04:34:00Z"),
-				},
-			],
+			limits: [],
 			billed: { rangeDays: 7, usd: 3.28, tokens: 7_838_918 },
 		});
 
 		expect(report.summary).toBe(
-			"individual credits $6.72 · Amp-billed 7d $3.28 (7,838,918 tokens) · legacy ChatGPT paused by Amp at its limit · linked subscriptions not counted here",
+			"individual credits $6.72 · Amp-billed 7d $3.28 (7,838,918 tokens) · linked subscriptions not counted here",
 		);
 
-		expect(report.limits).toHaveLength(1);
+		// Each linked subscription is its own account. The paused legacy one is fully used until it
+		// resumes; an unnamed line is named after its kind.
+		expect(report.subscriptions).toEqual([
+			{
+				service: "claude",
+				account: "Claude Subscription",
+				observedAtMs: NOW - 20_000,
+				limits: [
+					expect.objectContaining({
+						id: "claude:7d",
+						usedPct: 30,
+						resetAtMs: Date.parse("2026-12-08T10:00:00Z"),
+					}),
+				],
+			},
+			{
+				service: "codex",
+				account: "someone's subscription",
+				limits: [
+					expect.objectContaining({
+						id: "codex:7d",
+						usedPct: 100,
+						resetAtMs: Date.parse("2026-12-08T04:34:00Z"),
+						detail: "paused by Amp at its limit",
+					}),
+				],
+			},
+			{
+				service: "codex",
+				account: "ChatGPT",
+				limits: [
+					expect.objectContaining({
+						id: "codex:7d",
+						usedPct: 3,
+						resetAtMs: Date.parse("2026-12-09T05:11:00Z"),
+					}),
+				],
+			},
+		]);
+
+		// Two Claude plans side by side, with a 5-hour window and a model's own weekly limit. A
+		// window whose reset has passed is no longer the current one.
+		const twoPlans = `**Individual credits:** $4.34 remaining
+**Claude Subscription "Claude 100 Builder":** 5-hour limit 90% remaining, resets in 1 hour (2026-11-19T21:00Z); weekly limit 80% remaining, resets in 6 days (2026-11-25T18:00Z); last seen 10 seconds ago while Amp used it - https://ampcode.com/settings/model-routing
+**Claude Subscription "Claude Main":** 5-hour limit 40% remaining, resets in 0 minutes (2026-11-19T20:00Z); weekly limit 12% remaining, resets in 2 days (2026-11-22T10:00Z); Fable weekly limit 83% remaining, resets in 2 days (2026-11-22T10:00Z); last seen 15 hours ago while Amp used it - https://ampcode.com/settings/model-routing
+**ChatGPT Subscription (Legacy) "OAI 20 4mo free":** usage unavailable right now - https://ampcode.com/settings/model-routing
+`;
+
+		expect(
+			parseAmpUsage(twoPlans, NOW).subscriptions?.map(({ account, observedAtMs, limits }) => ({
+				account,
+				observedAtMs,
+				limits: limits.map(({ id, usedPct, resetAtMs }) => ({ id, usedPct, resetAtMs })),
+			})),
+		).toEqual([
+			{
+				account: "Claude 100 Builder",
+				observedAtMs: NOW - 10_000,
+				limits: [
+					{ id: "claude:5h", usedPct: 10, resetAtMs: Date.parse("2026-11-19T21:00:00Z") },
+					{ id: "claude:7d", usedPct: 20, resetAtMs: Date.parse("2026-11-25T18:00:00Z") },
+				],
+			},
+			{
+				account: "Claude Main",
+				observedAtMs: NOW - 15 * 3_600_000,
+				limits: [
+					{ id: "claude:7d", usedPct: 88, resetAtMs: Date.parse("2026-11-22T10:00:00Z") },
+					{ id: "claude:fable", usedPct: 17, resetAtMs: Date.parse("2026-11-22T10:00:00Z") },
+				],
+			},
+			{ account: "OAI 20 4mo free", observedAtMs: undefined, limits: [] },
+		]);
 
 		// Once it resumes, the legacy subscription reports its own remaining share.
 		const resumed = details.replace(
@@ -494,7 +559,7 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 			"weekly limit 87.9% remaining, resets in 5 days",
 		);
 
-		expect(parseAmpUsage(resumed).limits).toEqual([
+		expect(parseAmpUsage(resumed, NOW).subscriptions?.[1]?.limits).toEqual([
 			expect.objectContaining({ usedPct: 12.1, resetAtMs: Date.parse("2026-12-08T04:34:00Z") }),
 		]);
 
@@ -502,7 +567,7 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 		expect(report.summary).not.toContain("1,802,125,835");
 
 		// Only linked usage in the range: Amp billed nothing, which is not the same as unreadable.
-		expect(parseAmpUsage(details.replace(/^\| Amp \|.*\n/mu, "")).billed).toEqual({
+		expect(parseAmpUsage(details.replace(/^\| Amp \|.*\n/mu, ""), NOW).billed).toEqual({
 			rangeDays: 7,
 			usd: 0,
 			tokens: 0,
@@ -511,13 +576,13 @@ Sorted by recorded cost. Amp is usage billed to Amp; other sources are linked mo
 
 	it("reads the Amp credit balance and the local LLM's state without a model call", async () => {
 		expect(
-			parseAmpUsage("**Individual credits:** $6.72 remaining (set up auto-reload)"),
+			parseAmpUsage("**Individual credits:** $6.72 remaining (set up auto-reload)", NOW),
 		).toMatchObject({
 			status: "ok",
 			summary: "individual credits $6.72",
 		});
 
-		expect(parseAmpUsage("Signed in as someone").status).toBe("error");
+		expect(parseAmpUsage("Signed in as someone", NOW).status).toBe("error");
 
 		const routes: Record<string, unknown> = {
 			"/health": { status: "ok" },

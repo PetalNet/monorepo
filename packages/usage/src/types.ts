@@ -30,6 +30,17 @@ export interface QuotaLimit {
 	detail?: string | undefined;
 }
 
+/** One account's windows, as Amp reports a linked subscription. */
+export interface SubscriptionReading {
+	/** `codex` for a ChatGPT subscription, matching the codex source. */
+	service: "claude" | "codex";
+	/** The connection's name in Amp, such as "Claude Main". */
+	account: string;
+	limits: QuotaLimit[];
+	/** When Amp last read the windows; absent when Amp does not say. */
+	observedAtMs?: number | undefined;
+}
+
 export interface ServiceReport {
 	service: ServiceName;
 	status: "ok" | "signed-out" | "error";
@@ -53,6 +64,8 @@ export interface ServiceReport {
 	 * its reading is older than `STALE_MS`. `readAllServices` sets it.
 	 */
 	health?: "ok" | "stale" | "error" | undefined;
+	/** Each linked subscription's windows, one per account. Only `amp` sets it. */
+	subscriptions?: SubscriptionReading[] | undefined;
 	/** The source's own snapshot, for a consumer that reads its native shape. Only `codex` sets it. */
 	raw?: unknown;
 }
