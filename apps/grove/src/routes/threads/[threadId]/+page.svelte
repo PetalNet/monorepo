@@ -69,6 +69,9 @@
 			? ` until ${new Date(thread.heldUntil).toLocaleString()}`
 			: ""} · {thread.accountId}{thread.model ? ` · ${thread.model}` : ""}
 	</p>
+	{#if thread.statusLine}<p class="mt-1 text-sm" data-attention={thread.attention}>
+			{thread.statusLine}
+		</p>{/if}
 	<ol class="border-base-300 mt-6 grid gap-3 border-t pt-6" aria-label="Transcript">
 		{#each lines as line, index (index)}
 			<li
@@ -76,7 +79,11 @@
 				class:font-mono={line.kind === "tool" || line.kind === "system" || line.kind === "brake"}
 				class:text-error={line.kind === "brake"}
 				class:font-medium={line.kind === "user"}
+				class:border-base-300={line.subAgent}
+				class:border-l-2={line.subAgent}
+				class:pl-4={line.subAgent}
 				data-kind={line.kind}
+				data-sub-agent={line.subAgent ? "" : undefined}
 			>
 				{line.kind === "user" ? "You: " : ""}{line.text}
 			</li>

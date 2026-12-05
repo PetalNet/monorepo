@@ -106,7 +106,7 @@ it("migrates a fresh stable auth schema idempotently and rolls back failed multi
 	try {
 		await migrate(container.getConnectionUri());
 		await migrate(container.getConnectionUri());
-		await migrate(container.getConnectionUri(), "down", 8);
+		await migrate(container.getConnectionUri(), "down", 9);
 
 		expect(
 			await runtime.runPromise(
@@ -296,7 +296,7 @@ it("upgrades a durable 0002 project receipt with exact service replay and curren
 
 	try {
 		await migrate(url);
-		await migrate(url, "down", 6);
+		await migrate(url, "down", 7);
 
 		const owner = await runtime.runPromise(
 			Effect.flatMap(ActorAuthority, (authority) =>
@@ -414,7 +414,7 @@ it("upgrades a durable 0002 project receipt with exact service replay and curren
 		await assertSchemaParity(url);
 		// Representable project history survives a round-trip; execution history
 		// refuses downgrade atomically rather than silently discarding provenance.
-		await migrate(url, "down", 6);
+		await migrate(url, "down", 7);
 
 		await runtime.runPromise(
 			Effect.gen(function* () {
@@ -438,7 +438,7 @@ it("upgrades a durable 0002 project receipt with exact service replay and curren
 			}),
 		);
 
-		await migrate(url, "down", 5);
+		await migrate(url, "down", 6);
 		await expect(migrate(url, "down")).rejects.toThrow();
 
 		await runtime.runPromise(
@@ -462,7 +462,7 @@ it("upgrades populated Objects and enforces independent immutable review/complet
 
 	try {
 		await migrate(url);
-		await migrate(url, "down", 7);
+		await migrate(url, "down", 8);
 
 		await runtime.runPromise(
 			Effect.gen(function* () {
@@ -474,7 +474,7 @@ it("upgrades populated Objects and enforces independent immutable review/complet
 		);
 
 		await migrate(url);
-		await migrate(url, "down", 6);
+		await migrate(url, "down", 7);
 
 		await runtime.runPromise(
 			Effect.gen(function* () {
@@ -607,7 +607,7 @@ it("upgrades populated Objects and enforces independent immutable review/complet
 			}),
 		);
 
-		await migrate(url, "down", 4);
+		await migrate(url, "down", 5);
 		await expect(migrate(url, "down")).rejects.toThrow();
 
 		await runtime.runPromise(

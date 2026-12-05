@@ -35,7 +35,8 @@ const init = {
 	served_by_anthropic: true,
 };
 
-const text = (value: string) => ({
+/** `parent` is the Task tool call a sub-agent's frames belong to; null for the main agent. */
+const text = (value: string, parent: string | null = null) => ({
 	type: "assistant",
 	message: {
 		role: "assistant",
@@ -43,24 +44,30 @@ const text = (value: string) => ({
 		model: "claude-opus-5-5",
 		content: [{ type: "text", text: value }],
 	},
-	parent_tool_use_id: null,
+	parent_tool_use_id: parent,
 });
 
-const toolUse = (id: string, command: string) => ({
+const toolUse = (
+	id: string,
+	command: string,
+	parent: string | null = null,
+	name = "Bash",
+	input: Record<string, unknown> = { command },
+) => ({
 	type: "assistant",
 	message: {
 		role: "assistant",
 		type: "message",
 		model: "claude-opus-5-5",
-		content: [{ type: "tool_use", id, name: "Bash", input: { command } }],
+		content: [{ type: "tool_use", id, name, input }],
 	},
-	parent_tool_use_id: null,
+	parent_tool_use_id: parent,
 });
 
-const toolResult = (id: string, content: string) => ({
+const toolResult = (id: string, content: string, parent: string | null = null) => ({
 	type: "user",
 	message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] },
-	parent_tool_use_id: null,
+	parent_tool_use_id: parent,
 });
 
 const rateLimit = (info: Record<string, unknown>) => ({
@@ -126,6 +133,26 @@ export const fakeScenarios = {
 			],
 		],
 		resumed: [],
+	},
+	/** Hands work to a sub-agent (Claude's Task tool), whose frames carry its call's ID. */
+	"sub-agent": {
+		first: [
+			[
+				init,
+				text("I'll ask a sub-agent to survey the repository."),
+				toolUse("toolu_fake_task", "", null, "Task", {
+					description: "Survey the repository",
+					prompt: "List the top-level files.",
+				}),
+				text("Listing the top level.", "toolu_fake_task"),
+				toolUse("toolu_fake_sub_ls", "ls", "toolu_fake_task"),
+				toolResult("toolu_fake_sub_ls", "README.md\npackage.json", "toolu_fake_task"),
+				toolResult("toolu_fake_task", "Two files: README.md and package.json."),
+				text("The sub-agent found two files."),
+				result({ result: "Surveyed." }),
+			],
+		],
+		resumed: [[init, text("Resumed."), result({ result: "Resumed." })]],
 	},
 	/** A turn that ends normally; later turns echo. */
 	echo: {

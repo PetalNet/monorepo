@@ -31,6 +31,7 @@ import {
 	grove_threads as threads,
 } from "../db/tables";
 import { makeThreadLog } from "./log";
+import { attention } from "./status";
 
 export class ThreadNotFound extends Data.TaggedError("ThreadNotFound")<{
 	readonly message: string;
@@ -97,6 +98,7 @@ const summaryColumns = {
 	repository: threads.repository,
 	state: threads.state,
 	heldUntil: threads.held_until,
+	statusLine: threads.status_line,
 	onBehalfOf: threads.on_behalf_of_actor_id,
 	createdBy: threads.created_by_actor_id,
 	lastSeq: threads.last_seq,
@@ -105,7 +107,11 @@ const summaryColumns = {
 };
 
 type SummaryRow = {
-	readonly [K in keyof typeof summaryColumns]: K extends "model" | "repository" | "heldUntil"
+	readonly [K in keyof typeof summaryColumns]: K extends
+		| "model"
+		| "repository"
+		| "heldUntil"
+		| "statusLine"
 		? string | null
 		: string;
 };
@@ -113,6 +119,7 @@ type SummaryRow = {
 const toSummary = ({ createdBy: _createdBy, ...row }: SummaryRow): ThreadSummary => ({
 	...row,
 	state: row.state as ThreadSummary["state"],
+	attention: attention(row.state as ThreadSummary["state"]),
 	lastSeq: Number(row.lastSeq),
 });
 

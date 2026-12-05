@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import type { ThreadState } from "../../threads/schema";
 import { makeDatabase } from "../db/client";
 import { grove_thread_events as events, grove_threads as threads } from "../db/tables";
+import { statusLine } from "./status";
 
 export interface NewEvent {
 	readonly type: string;
@@ -76,10 +77,13 @@ export const makeThreadLog = Effect.gen(function* () {
 					yield* db.insert(events).values(values);
 				}
 
+				const line = statusLine(newEvents);
+
 				yield* db
 					.update(threads)
 					.set({
 						last_seq: String(seq),
+						...(line === undefined ? {} : { status_line: line }),
 						updated_at: querySql`now()`,
 						...(projection.state === undefined ? {} : { state: projection.state }),
 						...(projection.heldUntil === undefined ? {} : { held_until: projection.heldUntil }),

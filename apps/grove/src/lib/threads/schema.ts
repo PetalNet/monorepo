@@ -17,6 +17,10 @@ export const ThreadState = Schema.Literals([
 ]);
 export type ThreadState = typeof ThreadState.Type;
 
+/** What a thread asks of its person: act, wait for a limit, look at an error, or nothing. */
+export const ThreadAttention = Schema.Literals(["working", "needs_you", "held", "error", "none"]);
+export type ThreadAttention = typeof ThreadAttention.Type;
+
 export const ThreadCreate = Schema.Struct({
 	/** Chosen by the caller, so a retried start is idempotent. */
 	threadId: Schema.String.check(Schema.isUUID()),
@@ -39,6 +43,9 @@ export const ThreadSummary = Schema.Struct({
 	repository: Schema.NullOr(Schema.String),
 	state: ThreadState,
 	heldUntil: Schema.NullOr(Schema.String),
+	attention: ThreadAttention,
+	/** The latest thing the thread did, in one line. */
+	statusLine: Schema.NullOr(Schema.String),
 	onBehalfOf: Schema.String,
 	lastSeq: Schema.Finite,
 	createdAt: Schema.String,
