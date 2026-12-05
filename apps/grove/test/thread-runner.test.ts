@@ -228,8 +228,10 @@ it("holds the whole account at a rejected limit and resumes every thread at the 
 	// the prompt taken in) is read first is a race: resume then sends "continue", or the prompt again.
 	const resume = resumed.events.findLast((event) => event.type === "user_message");
 
-	expect(resume?.payload).toMatchObject({ onBehalfOf: owner.actorId });
-	expect(["continue", "Read the repo"]).toContain((resume?.payload as { text: string }).text);
+	const nudge = resume?.payload as { text?: unknown; onBehalfOf?: unknown } | undefined;
+
+	expect(nudge?.onBehalfOf).toBe(owner.actorId);
+	expect(["continue", "Read the repo"]).toContain(nudge?.text);
 
 	expect(
 		resumed.events
