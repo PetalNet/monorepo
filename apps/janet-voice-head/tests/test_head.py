@@ -248,6 +248,10 @@ class EverySoftMergeTest(HeadCase):
         self.wait_for(lambda: self.main.texts("voice-soft"), "the exchange never reached main")
 
     def test_a_relay_after_the_cut_off_of_an_exchange_already_merged_goes_again_under_a_new_key(self):
+        gate = self.root / "relay-gate"
+        self.amp_extra = ["--fake-relay-gate", str(gate)]
+        self.stop_head()
+        self.start_head()
         conv = self.open()
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         self.addCleanup(connection.close)
@@ -257,6 +261,9 @@ class EverySoftMergeTest(HeadCase):
         response = connection.getresponse()
         self.request("POST", f"/v1/conversations/{conv}/interrupt", {"heard_text": ""})
         response.read()
+        # The cut-off exchange is merged on its own first; only then does the model finish writing its relay.
+        self.wait_for(lambda: len(self.main.texts("voice-soft")) == 1, "the cut-off exchange was not merged")
+        gate.touch()
         self.wait_for(lambda: len(self.main.texts("voice-soft")) == 2, "the late ask was not merged again")
         first, late = self.main.texts("voice-soft")
         self.assertNotIn("- remind Parker to buy milk", first)
