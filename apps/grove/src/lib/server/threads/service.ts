@@ -5,6 +5,7 @@ import { Context, Data, Effect, Layer } from "effect";
 import type {
 	EngineAccounts,
 	EngineAccountsConfig,
+	EngineUsage,
 	MessageReceipt,
 	ThreadCreate,
 	ThreadEvents,
@@ -51,6 +52,8 @@ type RequestEffect<A> = Effect.Effect<A, ThreadError, CurrentPrincipal>;
 
 export interface ThreadServiceShape {
 	readonly accounts: RequestEffect<EngineAccounts>;
+	/** Each account's limits as the engine last reported them, its load, and the last day's turns. */
+	readonly usage: RequestEffect<EngineUsage>;
 	readonly create: (input: ThreadCreate) => RequestEffect<ThreadSummary>;
 	readonly list: RequestEffect<ThreadList>;
 	readonly events: (input: ThreadEventsQuery) => RequestEffect<ThreadEvents>;
@@ -83,6 +86,7 @@ const unavailable = () => Effect.die("Thread data is unavailable during build");
 
 export const ThreadServiceBuildLayer = Layer.succeed(ThreadService, {
 	accounts: unavailable(),
+	usage: unavailable(),
 	create: unavailable,
 	list: unavailable(),
 	events: unavailable,
@@ -122,6 +126,35 @@ const toSummary = ({ createdBy: _createdBy, ...row }: SummaryRow): ThreadSummary
 	attention: attention(row.state as ThreadSummary["state"]),
 	lastSeq: Number(row.lastSeq),
 });
+
+/** One `rate_limit_info` the engine reported, or nothing when it is unreadable. */
+const readingOf = (info: unknown, seenAt: string): EngineUsage["accounts"][number]["limits"] => {
+	if (typeof info !== "object" || info === null) {
+		return [];
+	}
+
+	const data = info as Record<string, unknown>;
+	const resets = data.resetsAt;
+	let resetsAt: string | null = null;
+
+	if (typeof resets === "number") {
+		resetsAt = new Date(resets < 1e12 ? resets * 1000 : resets).toISOString();
+	} else if (typeof resets === "string" && !Number.isNaN(Date.parse(resets))) {
+		resetsAt = new Date(resets).toISOString();
+	}
+
+	return typeof data.rateLimitType === "string" && typeof data.status === "string"
+		? [
+				{
+					type: data.rateLimitType,
+					status: data.status,
+					utilization: typeof data.utilization === "number" ? data.utilization : null,
+					resetsAt,
+					seenAt,
+				},
+			]
+		: [];
+};
 
 export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsConfig }) =>
 	Layer.effect(
@@ -220,6 +253,100 @@ export const ThreadServiceLayer = (config: { readonly accounts: EngineAccountsCo
 								engine: row.engine as "claude" | "fake",
 								billing: row.billing as "plan" | "api_key",
 							})),
+						})),
+					),
+				),
+
+				usage: guarded(
+					actor("thread.accounts").pipe(
+						Effect.andThen(
+							Effect.all(
+								{
+									rows: db
+										.select({
+											accountId: accounts.id,
+											label: accounts.label,
+											billing: accounts.billing,
+											maxRunning: accounts.max_running,
+											heldUntil: querySql<string | null>`${accounts.held_until}::text`,
+											billingStoppedAt: querySql<
+												string | null
+											>`${accounts.billing_stopped_at}::text`,
+											billingStopReason: accounts.billing_stop_reason,
+										})
+										.from(accounts)
+										.orderBy(accounts.id),
+									load: db
+										.select({
+											accountId: threads.account_id,
+											running: querySql<string>`count(*) filter (where ${threads.state} in ('starting', 'running'))`,
+											queued: querySql<string>`count(*) filter (where ${threads.state} = 'queued')`,
+										})
+										.from(threads)
+										.groupBy(threads.account_id),
+									// The newest reading of each limit type on each account.
+									limits: db
+										.selectDistinctOn(
+											[
+												threads.account_id,
+												querySql`${events.payload}->'rate_limit_info'->>'rateLimitType'`,
+											],
+											{
+												accountId: threads.account_id,
+												info: querySql<unknown>`${events.payload}->'rate_limit_info'`,
+												seenAt: querySql<string>`${events.created_at}::text`,
+											},
+										)
+										.from(events)
+										.innerJoin(threads, eq(threads.id, events.thread_id))
+										.where(
+											and(
+												eq(events.type, "engine"),
+												querySql`${events.payload}->>'type' = 'rate_limit_event'`,
+											),
+										)
+										.orderBy(
+											threads.account_id,
+											querySql`${events.payload}->'rate_limit_info'->>'rateLimitType'`,
+											desc(events.created_at),
+										),
+									turns: db
+										.select({
+											accountId: threads.account_id,
+											turns: querySql<string>`count(*)`,
+											cost: querySql<string>`coalesce(sum((${events.payload}->>'total_cost_usd')::numeric), 0)`,
+										})
+										.from(events)
+										.innerJoin(threads, eq(threads.id, events.thread_id))
+										.where(
+											and(
+												eq(events.type, "engine"),
+												querySql`${events.payload}->>'type' = 'result'`,
+												querySql`${events.created_at} > now() - interval '24 hours'`,
+											),
+										)
+										.groupBy(threads.account_id),
+								},
+								{ concurrency: 1 },
+							),
+						),
+						Effect.map(({ rows, load, limits, turns }) => ({
+							accounts: rows.map((row) => {
+								const loadRow = load.find((entry) => entry.accountId === row.accountId);
+								const turnRow = turns.find((entry) => entry.accountId === row.accountId);
+
+								return {
+									...row,
+									billing: row.billing as "plan" | "api_key",
+									running: Number(loadRow?.running ?? 0),
+									queued: Number(loadRow?.queued ?? 0),
+									limits: limits
+										.filter((entry) => entry.accountId === row.accountId)
+										.flatMap((entry) => readingOf(entry.info, entry.seenAt)),
+									turns24h: Number(turnRow?.turns ?? 0),
+									reportedCostUsd24h: Number(turnRow?.cost ?? 0),
+								};
+							}),
 						})),
 					),
 				),

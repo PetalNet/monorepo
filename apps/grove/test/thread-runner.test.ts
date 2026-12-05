@@ -201,6 +201,20 @@ it("holds the whole account at a rejected limit and resumes every thread at the 
 
 	expect(accounts.accounts.find((a) => a.accountId === "fake")?.heldUntil).not.toBeNull();
 
+	// Usage reports the newest reading of each limit, so the rejection replaces the earlier warning.
+	const usage = await as(Effect.flatMap(ThreadService, (s) => s.usage));
+	const fake = usage.accounts.find((a) => a.accountId === "fake");
+
+	expect(fake?.heldUntil).not.toBeNull();
+
+	expect(fake?.limits).toEqual([
+		expect.objectContaining({ type: "five_hour", status: "rejected", utilization: null }),
+	]);
+
+	expect(fake?.limits[0]?.resetsAt).toBe(
+		onHold.thread.heldUntil && new Date(onHold.thread.heldUntil).toISOString(),
+	);
+
 	// A thread started on a held account waits for the reset; it is never moved elsewhere.
 	const waiting = crypto.randomUUID();
 
