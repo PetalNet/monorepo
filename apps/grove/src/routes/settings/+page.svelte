@@ -2,7 +2,6 @@
 	import { page } from "$app/state";
 
 	import { currentAccount, updateAccount } from "#lib/account.remote.ts";
-	import SignOutForm from "#lib/components/SignOutForm.svelte";
 	import ThemeToggle from "#lib/components/ThemeToggle.svelte";
 
 	const account = currentAccount();
@@ -93,5 +92,4 @@
 	</div>
 	<div class="py-4"><a class="link" href="/settings/agents">Agent permissions</a></div>
 	<div class="py-4"><a class="link" href="/settings/accounts">Engine accounts</a></div>
-	<div class="mt-4"><SignOutForm /></div>
 </main>
