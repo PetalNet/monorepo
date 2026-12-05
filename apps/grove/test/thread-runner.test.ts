@@ -45,6 +45,7 @@ beforeAll(async () => {
 				docker: process.env.GROVE_SANDBOX_DOCKER ?? "docker",
 				sandboxImage: "unused",
 				fakeImage: "node:24-alpine",
+				egressAllow: [],
 				fakeResetInSeconds: 4,
 			}),
 		),

@@ -135,6 +135,13 @@ export const variables = defineEnvVars({
 			"Image with Node, git and the unmodified claude binary, for claude engine accounts.",
 		schema: Schema.toStandardSchemaV1(Schema.optional(Schema.NonEmptyString)),
 	},
+	GROVE_EGRESS_ALLOW: {
+		public: false,
+		static: false,
+		description:
+			"Comma-separated hosts engine containers may reach over HTTPS (a leading . also allows subdomains). Default: Claude's API and sign-in, GitHub and npm.",
+		schema: Schema.toStandardSchemaV1(Schema.optional(Schema.NonEmptyString)),
+	},
 	GROVE_FAKE_ENGINE_IMAGE: {
 		public: false,
 		static: false,

@@ -44,6 +44,7 @@
 		"drizzle.config.ts",
 		"migrations/**/*.ts",
 		"dev-oidc.ts",
+		"sandbox/egress.mjs",
 		"src/routes/.well-known/**/*.ts",
 		"src/**/*.js",
 		"src/**/*.ts",

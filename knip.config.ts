@@ -75,6 +75,8 @@ export default (({ strict }) => ({
 			ignoreIssues: { "src/lib/dev/**": ["exports"] },
 			entry: [
 				"dev-oidc.ts",
+				// The sandbox image's egress proxy, run as a container entrypoint.
+				"sandbox/egress.mjs!",
 				"src/lib/dev/browser-logs.ts",
 				"src/env.ts!",
 				"test/**/*.ts",

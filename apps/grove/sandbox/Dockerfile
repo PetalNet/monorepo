@@ -16,6 +16,7 @@ RUN apt-get update \
 
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/grove-entrypoint
 COPY --chmod=0755 connect.sh /usr/local/bin/grove-connect
+COPY --chmod=0755 egress.mjs /usr/local/bin/grove-egress
 
 USER node
 WORKDIR /workspace

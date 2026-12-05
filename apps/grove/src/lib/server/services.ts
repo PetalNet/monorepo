@@ -2,6 +2,7 @@ import { building } from "$app/env";
 import {
 	DATABASE_URL,
 	GROVE_ENGINE_ACCOUNTS,
+	GROVE_EGRESS_ALLOW,
 	GROVE_FAKE_ENGINE_IMAGE,
 	GROVE_HOME_OWNER_ISSUER,
 	GROVE_HOME_OWNER_SUBJECT,
@@ -25,7 +26,7 @@ import { ProjectServiceLayer, ProjectServiceBuildLayer } from "./projects/servic
 import { threadErrors } from "./threads/api";
 import { EngineConnectBuildLayer, EngineConnectLayer } from "./threads/connect";
 import { ThreadRunnerLayer } from "./threads/runner";
-import { SandboxLayer } from "./threads/sandbox";
+import { DEFAULT_EGRESS_ALLOW, SandboxLayer } from "./threads/sandbox";
 import type { ThreadError } from "./threads/service";
 import { ThreadServiceBuildLayer, ThreadServiceLayer } from "./threads/service";
 
@@ -74,6 +75,10 @@ export const GroveServicesLayer = Layer.unwrap(
 				sandboxImage: GROVE_SANDBOX_IMAGE ?? "grove-sandbox:latest",
 				fakeImage: GROVE_FAKE_ENGINE_IMAGE ?? "node:24-alpine",
 				fakeResetInSeconds: 60,
+				egressAllow:
+					GROVE_EGRESS_ALLOW?.split(",")
+						.map((host) => host.trim())
+						.filter(Boolean) ?? DEFAULT_EGRESS_ALLOW,
 			}).pipe(Layer.provide(NodeServices.layer));
 			const runner = ThreadRunnerLayer({ tickMillis: 1000 }).pipe(Layer.provide(sandbox));
 			// Signs a claude account in from the UI with claude's own login, run in the sandbox image.
