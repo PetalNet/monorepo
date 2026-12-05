@@ -2,6 +2,10 @@ import { operation, operationError, type OperationErrors } from "@petalnet/effec
 import { Effect } from "effect";
 
 import {
+	AccountConnection,
+	AccountConnections,
+	AccountLoginCode,
+	AccountRef,
 	EngineAccounts,
 	MessageReceipt,
 	ThreadCreate,
@@ -14,6 +18,7 @@ import {
 	ThreadSummary,
 } from "../../threads/schema";
 import { authorityErrors } from "../actors/api";
+import { EngineConnect } from "./connect";
 import {
 	ThreadConflict,
 	ThreadDatabaseError,
@@ -99,6 +104,47 @@ export const threadOperations = [
 		input: ThreadRef,
 		output: ThreadSummary,
 		handler: (input) => Effect.flatMap(ThreadService, (service) => service.stop(input)),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "account.connections",
+		description: "List the claude engine accounts and whether each holds a subscription login.",
+		method: "GET",
+		path: "/engine-accounts/connections",
+		input: ThreadListQuery,
+		output: AccountConnections,
+		handler: () => Effect.flatMap(EngineConnect, (service) => service.connections),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "account.connect",
+		description:
+			"Start signing a claude engine account in to its Claude subscription; returns the claude.ai sign-in URL.",
+		method: "POST",
+		path: "/engine-accounts/:accountId/login",
+		input: AccountRef,
+		output: AccountConnection,
+		handler: (input) => Effect.flatMap(EngineConnect, (service) => service.begin(input)),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "account.connectCode",
+		description: "Finish a claude sign-in with the code claude.ai showed.",
+		method: "POST",
+		path: "/engine-accounts/:accountId/login/code",
+		input: AccountLoginCode,
+		output: AccountConnection,
+		handler: (input) => Effect.flatMap(EngineConnect, (service) => service.complete(input)),
+		errors: threadErrors,
+	}),
+	operation({
+		name: "account.disconnect",
+		description: "Sign a claude engine account out of its subscription.",
+		method: "POST",
+		path: "/engine-accounts/:accountId/logout",
+		input: AccountRef,
+		output: AccountConnection,
+		handler: (input) => Effect.flatMap(EngineConnect, (service) => service.disconnect(input)),
 		errors: threadErrors,
 	}),
 ] as const;

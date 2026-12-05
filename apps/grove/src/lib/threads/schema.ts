@@ -71,6 +71,8 @@ export const EngineAccountsConfig = Schema.Array(
 		billing: Schema.Literals(["plan", "api_key"]),
 		/** Docker volume holding the account's `CLAUDE_CONFIG_DIR`; Grove never reads it. */
 		configVolume: boundedTrimmed(128),
+		/** The subscription's email, filled in on the claude.ai sign-in page. */
+		email: optionalTrimmed(256),
 		maxRunning: Schema.optional(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
 	}),
 );
@@ -111,3 +113,29 @@ export type ThreadEvents = typeof ThreadEvents.Type;
 
 export const MessageReceipt = Schema.Struct({ threadId: Schema.String, messageId: Schema.String });
 export type MessageReceipt = typeof MessageReceipt.Type;
+
+export const AccountRef = Schema.Struct({ accountId: boundedTrimmed(64) });
+export type AccountRef = typeof AccountRef.Type;
+
+export const AccountLoginCode = Schema.Struct({
+	accountId: boundedTrimmed(64),
+	/** The code claude.ai shows after sign-in, pasted back by the person signing in. */
+	code: boundedTrimmed(4096),
+});
+export type AccountLoginCode = typeof AccountLoginCode.Type;
+
+export const AccountConnection = Schema.Struct({
+	accountId: Schema.String,
+	label: Schema.String,
+	email: Schema.NullOr(Schema.String),
+	/** `claude auth status` reports a login on the account's config volume. */
+	connected: Schema.Boolean,
+	method: Schema.NullOr(Schema.String),
+	expiresAt: Schema.NullOr(Schema.String),
+	/** A sign-in is waiting for its code at this claude.ai URL. */
+	loginUrl: Schema.NullOr(Schema.String),
+});
+export type AccountConnection = typeof AccountConnection.Type;
+
+export const AccountConnections = Schema.Struct({ accounts: Schema.Array(AccountConnection) });
+export type AccountConnections = typeof AccountConnections.Type;

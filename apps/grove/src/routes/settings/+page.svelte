@@ -93,5 +93,6 @@
 		<ThemeToggle />
 	</div>
 	<div class="py-4"><a class="link" href="/settings/agents">Agent permissions</a></div>
+	<div class="py-4"><a class="link" href="/settings/accounts">Engine accounts</a></div>
 	<div class="mt-4"><SignOutForm /></div>
 </main>

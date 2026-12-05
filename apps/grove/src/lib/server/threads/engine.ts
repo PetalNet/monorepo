@@ -146,3 +146,54 @@ export const claudeArgs = (input: {
 	...(input.resume ? ["--resume", input.sessionId] : ["--session-id", input.sessionId]),
 	...(input.model ? ["--model", input.model] : []),
 ];
+
+/**
+ * Sign an account in with the unmodified `claude`: it prints the claude.ai sign-in URL and reads
+ * the code the person pastes back. Grove only relays both; the OAuth flow and its client are
+ * claude's.
+ */
+export const claudeLoginArgs = (email: string | null) => [
+	"claude",
+	"auth",
+	"login",
+	"--claudeai",
+	...(email ? ["--email", email] : []),
+];
+
+/** The sign-in URL in `claude auth login` output. */
+export const loginUrl = (line: string) =>
+	/https:\/\/claude\.ai\/oauth\/authorize\S+/.exec(line)?.[0];
+
+export interface AuthStatus {
+	readonly loggedIn: boolean;
+	readonly method: string | null;
+	readonly expiresAt: string | null;
+}
+
+/** `claude auth status --json`; anything unreadable counts as not signed in. */
+export const parseAuthStatus = (output: string): AuthStatus => {
+	let parsed: unknown;
+
+	try {
+		parsed = JSON.parse(output);
+	} catch {
+		return { loggedIn: false, method: null, expiresAt: null };
+	}
+
+	const data = record(parsed) ?? {};
+	const expires = data.loginExpiresAt;
+	let expiresAt: string | null = null;
+
+	if (typeof expires === "number") {
+		expiresAt = new Date(expires < 1e12 ? expires * 1000 : expires).toISOString();
+	} else if (typeof expires === "string" && !Number.isNaN(Date.parse(expires))) {
+		expiresAt = new Date(expires).toISOString();
+	}
+
+	return {
+		loggedIn: data.loggedIn === true,
+		method:
+			typeof data.authMethod === "string" && data.authMethod !== "none" ? data.authMethod : null,
+		expiresAt,
+	};
+};
