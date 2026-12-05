@@ -1,5 +1,6 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { Effect, Layer, Schedule } from "effect";
+import { Effect, Layer, Schedule, Schema } from "effect";
+import * as SqlSchema from "effect/sql/SqlSchema";
 
 import type { ThreadState } from "../../threads/schema";
 import { decide, parseFrame, userMessageLine, type Billing } from "./engine";
@@ -19,19 +20,21 @@ interface Running {
 	sawFrame: boolean;
 }
 
-interface QueuedRow {
-	readonly id: string;
-	readonly account_id: string;
-	readonly session_id: string;
-	readonly model: string | null;
-	readonly repository: string | null;
-	readonly engine: "claude" | "fake";
-	readonly billing: Billing;
-	readonly config_volume: string;
-	readonly max_running: number;
-	readonly account_held: boolean;
-	readonly resume: boolean;
-}
+const QueuedRow = Schema.Struct({
+	id: Schema.String,
+	account_id: Schema.String,
+	session_id: Schema.String,
+	model: Schema.NullOr(Schema.String),
+	repository: Schema.NullOr(Schema.String),
+	engine: Schema.Literals(["claude", "fake"]),
+	billing: Schema.Literals(["plan", "api_key"]),
+	config_volume: Schema.String,
+	max_running: Schema.Finite,
+	account_held: Schema.Boolean,
+	resume: Schema.Boolean,
+});
+
+type QueuedRow = typeof QueuedRow.Type;
 
 /**
  * Runs queued threads, one engine container each, on this Grove's Docker host. One supervisor per
@@ -44,6 +47,29 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 			const log = yield* makeThreadLog;
 			const sandbox = yield* Sandbox;
 			const engines = new Map<string, Running>();
+			const threadState = SqlSchema.findAll({
+				Request: Schema.String,
+				Result: Schema.Struct({ state: Schema.String }),
+				execute: (threadId) => sql`select state from grove_threads where id = ${threadId}`,
+			});
+			const queuedThreads = SqlSchema.findAll({
+				Request: Schema.Void,
+				Result: QueuedRow,
+				execute: () => sql`
+					select t.id::text, t.account_id, t.session_id::text, t.model, t.repository,
+						a.engine, a.billing, a.config_volume, a.max_running,
+						coalesce(a.held_until > now(), false) as account_held,
+						exists(select 1 from grove_thread_events e
+							where e.thread_id = t.id and e.type = 'engine_started') as resume
+					from grove_threads t join grove_engine_accounts a on a.id = t.account_id
+					where t.state = 'queued' order by t.created_at`,
+			});
+			const inFlight = SqlSchema.findAll({
+				Request: Schema.Void,
+				Result: Schema.Struct({ id: Schema.String }),
+				execute: () =>
+					sql`select id::text from grove_threads where state in ('starting', 'running')`,
+			});
 
 			const finish = (threadId: string, running: Running, state: ThreadState, reason: string) =>
 				Effect.gen(function* () {
@@ -201,22 +227,14 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 			const tick = Effect.gen(function* () {
 				// Stop engines whose thread was stopped; deliver messages sent mid-turn.
 				for (const [threadId, running] of engines) {
-					const rows = yield* sql<{ state: string }>`
-						select state from grove_threads where id = ${threadId}`;
+					const rows = yield* threadState(threadId);
 
 					yield* rows[0]?.state === "stopped"
 						? finish(threadId, running, "stopped", "Stopped by request")
 						: deliver(threadId, running);
 				}
 
-				const queued = yield* sql<QueuedRow>`
-					select t.id::text, t.account_id, t.session_id::text, t.model, t.repository,
-						a.engine, a.billing, a.config_volume, a.max_running,
-						coalesce(a.held_until > now(), false) as account_held,
-						exists(select 1 from grove_thread_events e
-							where e.thread_id = t.id and e.type = 'engine_started') as resume
-					from grove_threads t join grove_engine_accounts a on a.id = t.account_id
-					where t.state = 'queued' order by t.created_at`;
+				const queued = yield* queuedThreads(undefined);
 
 				for (const row of queued) {
 					const active = [...engines.values()].filter(
@@ -230,8 +248,7 @@ export const ThreadRunnerLayer = (config: { readonly tickMillis: number }) =>
 			});
 
 			// Engines die with Grove: a turn in flight at a restart has an unknown outcome.
-			const interrupted = yield* sql<{ id: string }>`
-				select id::text from grove_threads where state in ('starting', 'running')`;
+			const interrupted = yield* inFlight(undefined);
 
 			yield* Effect.forEach(
 				interrupted,

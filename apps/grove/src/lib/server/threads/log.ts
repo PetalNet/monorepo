@@ -1,6 +1,7 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { eq, sql as querySql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import * as SqlSchema from "effect/sql/SqlSchema";
 
 import type { ThreadState } from "../../threads/schema";
 import { makeDatabase } from "../db/client";
@@ -73,17 +74,27 @@ export const makeThreadLog = Effect.gen(function* () {
 			}),
 		);
 
+	const userMessages = SqlSchema.findAll({
+		Request: Schema.String,
+		Result: Schema.Struct({ message_id: Schema.String, text: Schema.String }),
+		execute: (threadId) => sql`
+			select payload->>'messageId' as message_id, payload->>'text' as text
+			from grove_thread_events where thread_id = ${threadId} and type = 'user_message'
+			order by seq`,
+	});
+	const consumedIds = SqlSchema.findAll({
+		Request: Schema.String,
+		Result: Schema.Struct({ id: Schema.String }),
+		execute: (threadId) => sql`
+			select jsonb_array_elements_text(payload->'consumed') as id
+			from grove_thread_events where thread_id = ${threadId} and type = 'turn_end'`,
+	});
+
 	/** Messages the engine has not yet confirmed taking in, oldest first. */
 	const unconsumed = (threadId: string) =>
 		Effect.gen(function* () {
-			const messages = yield* sql<{ message_id: string; text: string }>`
-				select payload->>'messageId' as message_id, payload->>'text' as text
-				from grove_thread_events where thread_id = ${threadId} and type = 'user_message'
-				order by seq`;
-			const consumed = yield* sql<{ id: string }>`
-				select jsonb_array_elements_text(payload->'consumed') as id
-				from grove_thread_events where thread_id = ${threadId} and type = 'turn_end'`;
-			const taken = new Set(consumed.map((row) => row.id));
+			const messages = yield* userMessages(threadId);
+			const taken = new Set((yield* consumedIds(threadId)).map((row) => row.id));
 
 			return messages
 				.filter((row) => !taken.has(row.message_id))

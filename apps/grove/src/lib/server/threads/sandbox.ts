@@ -63,7 +63,7 @@ export class Sandbox extends Context.Service<
 
 export const containerName = (threadId: string) => `grove-thread-${threadId}`;
 
-export const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
+const dockerRunArgs = (config: SandboxConfig, spec: EngineSpec) => {
 	const name = containerName(spec.threadId);
 	const common = [
 		"run",

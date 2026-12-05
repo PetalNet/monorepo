@@ -145,7 +145,7 @@ export const isFakeScenario = (name: string): name is FakeScenarioName =>
  * The engine program, run as `node -e <source> <scenario JSON> <session> <resume> <resetIn>`. Plain
  * JavaScript so it runs in any image with Node and needs no bind mount.
  */
-export const fakeEngineSource = String.raw`
+const fakeEngineSource = String.raw`
 const [scenarioJson, sessionId, resume, resetIn] = process.argv.slice(1);
 const scenario = JSON.parse(scenarioJson);
 const turns = resume === "1" ? scenario.resumed : scenario.first;

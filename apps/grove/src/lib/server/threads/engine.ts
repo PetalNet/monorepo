@@ -20,7 +20,7 @@ export type BrakeDecision =
 	| { readonly action: "fail"; readonly reason: string };
 
 /** Hold this long when a rejection names no reset time, then look again. */
-export const UNKNOWN_RESET_HOLD_MS = 30 * 60 * 1000;
+const UNKNOWN_RESET_HOLD_MS = 30 * 60 * 1000;
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value)
