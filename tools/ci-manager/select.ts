@@ -3,7 +3,7 @@ import { Config, Console, Effect, FileSystem, Record, Schema } from "effect";
 import type { PlatformError } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
-import { selectJobs } from "./policy.ts";
+import { selectJobs, selectPython } from "./policy.ts";
 import { commandOutput, type CommandFailed } from "./process.ts";
 import { Selection } from "./workflow.ts";
 
@@ -15,7 +15,13 @@ const Event = Schema.Struct({
 const AffectedPlan = Schema.Struct({
 	data: Schema.Struct({
 		affectedPackages: Schema.Struct({
-			items: Schema.Array(Schema.Struct({ name: Schema.String, path: Schema.String })),
+			items: Schema.Array(
+				Schema.Struct({
+					name: Schema.String,
+					path: Schema.String,
+					reason: Schema.Struct({ __typename: Schema.String }),
+				}),
+			),
 		}),
 	}),
 	errors: Schema.optionalKey(Schema.Array(Schema.Struct({ message: Schema.String }))),
@@ -63,13 +69,18 @@ const comparisonPlan = Effect.fn("comparisonPlan")(function* (base: string) {
 		{ concurrency: 2 },
 	);
 
+	const paths = diff.split("\0").filter(Boolean);
+
 	return {
 		...selectJobs(
-			diff.split("\0").filter(Boolean),
+			paths,
 			items.map((item) => item.path),
 		),
 		js: items.some((item) => item.name.startsWith("@petalnet/")),
-		python: items.some((item) => item.name === "petalnet-python"),
+		python: selectPython(
+			paths,
+			items.map(({ name, reason: { __typename: reason } }) => ({ name, reason })),
+		),
 		affected: true,
 	};
 });

@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { assert, expect, test } from "vitest";
 
 import { evaluateGate } from "./gate.ts";
-import { selectJobs } from "./policy.ts";
+import { selectJobs, selectPython } from "./policy.ts";
 
 const disabled = {
 	"manager-rust": "false",
@@ -285,4 +285,21 @@ test.for([
 		selectJobs(paths, packages),
 		Object.fromEntries(selectionKeys.map((key) => [key, enabled.some((job) => job === key)])),
 	);
+});
+
+// Root files are global Turbo dependencies: each marks every package, the uv workspace included.
+const global = { name: "petalnet-python", reason: "GlobalDepsChanged" };
+const member = { name: "petalnet-python", reason: "DependencyChanged" };
+
+test.for([
+	["pnpm lockfile", ["pnpm-lock.yaml", "pnpm-workspace.yaml"], [global], false],
+	["shared tool script", ["tools/grove-smoke-session.sh"], [global], false],
+	["JS app", ["apps/grove/src/lib/server/threads/api.ts"], [], false],
+	["uv lockfile", ["uv.lock"], [global], true],
+	["root pyproject", ["pyproject.toml"], [global], true],
+	["CI workflow", [".github/workflows/ci.yml"], [global], true],
+	["non-Python file in a uv member", ["apps/courier/ops/googlechat/test.sh"], [member], true],
+	["TypeScript the voice head runs", ["packages/usage/src/codex.ts"], [], true],
+] as const)("Python selection: %s", ([, paths, affected, enabled]) => {
+	assert.equal(selectPython(paths, affected), enabled);
 });
