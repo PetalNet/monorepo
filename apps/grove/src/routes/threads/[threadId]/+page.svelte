@@ -2,7 +2,6 @@
 	import { page } from "$app/state";
 	import { onMount } from "svelte";
 
-	import AccountMenu from "#lib/components/AccountMenu.svelte";
 	import { sendMessage, stopThread, threadEvents } from "#lib/threads.remote.ts";
 	import { renderEvent } from "#lib/threads/render.ts";
 	import type { ThreadEvents } from "#lib/threads/schema.ts";
@@ -62,7 +61,7 @@
 <svelte:head><title>{thread.title} · Grove</title></svelte:head>
 <main class="mx-auto max-w-4xl px-4 py-8 sm:px-8">
 	<header class="mb-6 flex flex-wrap items-center justify-between gap-4">
-		<a class="link" href="/threads">Back to threads</a><AccountMenu />
+		<a class="link" href="/threads">Back to threads</a>
 	</header>
 	<h1 class="text-2xl font-normal">{thread.title}</h1>
 	<p class="mt-2 text-sm" role="status" data-state={thread.state}>

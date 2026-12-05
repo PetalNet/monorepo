@@ -1,7 +1,6 @@
 <script lang="ts">
 	import Plus from "@lucide/svelte/icons/plus";
 
-	import AccountMenu from "#lib/components/AccountMenu.svelte";
 	import { listThreads } from "#lib/threads.remote.ts";
 
 	const list = $derived(await listThreads());
@@ -20,14 +19,11 @@
 <svelte:head><title>Threads · Grove</title></svelte:head>
 <main class="mx-auto max-w-5xl px-4 py-8 sm:px-8">
 	<header class="mb-8 flex flex-wrap items-center justify-between gap-4">
-		<div class="flex items-center gap-4">
-			<a class="link" href="/">Work</a>
-			<h1 class="text-2xl font-normal">Threads</h1>
-		</div>
+		<h1 class="text-2xl font-normal">Threads</h1>
 		<div class="flex items-center gap-2">
 			<a class="btn btn-primary" href="/threads/new"
 				><Plus size={16} aria-hidden={true} />New thread</a
-			><AccountMenu />
+			>
 		</div>
 	</header>
 	{#if list.threads.length === 0}
