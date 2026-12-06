@@ -208,10 +208,10 @@ catalog:
   effect-qb: 0.24.2
   mode-watcher: ^1.1.0
   "@effect/tsgo": 0.74.4
-  storybook: 11.0.1
-  "@storybook/svelte-vite": 11.0.1
-  "@storybook/addon-a11y": 11.0.1
-  "@storybook/addon-docs": 11.0.1
+  storybook: 11.0.2
+  "@storybook/svelte-vite": 11.0.2
+  "@storybook/addon-a11y": 11.0.2
+  "@storybook/addon-docs": 11.0.2
   jose: ^6.2.5
   "@modelcontextprotocol/client": 2.4.0
   "@better-auth/mcp": 1.7.29
