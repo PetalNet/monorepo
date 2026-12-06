@@ -130,7 +130,7 @@ catalogs:
     typescript: npm:@typescript/typescript6@^6.0.2
     typescript-eslint: ^8.60.0
     typesync: ^0.15.0
-    tsrs: 7.1.0-beta.tsrs8
+    tsrs: 7.1.0-beta.tsrs9
     tsx: ^4.22.4
     turbo: 2.11.13
     update-ts-references: ^6.0.0
