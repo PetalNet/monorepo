@@ -25,13 +25,16 @@ services:
       timeout: 5s
       retries: 3
   grove-postgres:
-    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
     environment:
       POSTGRES_USER: grove
       POSTGRES_DB: grove
       POSTGRES_PASSWORD: ${GROVE_POSTGRES_PASSWORD:?set GROVE_POSTGRES_PASSWORD}
+    # From 18 on the image keeps data in /var/lib/postgresql/<major>/docker and refuses to start
+    # on an old /var/lib/postgresql/data mount. The 17 cluster stays in the grove-postgres volume,
+    # untouched, as the rollback point; 19 was filled by dump and restore.
     volumes:
-      - grove-postgres:/var/lib/postgresql/data
+      - grove-postgres-19:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "grove", "-d", "grove"]
       interval: 10s
@@ -39,4 +42,4 @@ services:
       retries: 5
 
 volumes:
-  grove-postgres:
+  grove-postgres-19:
