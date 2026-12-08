@@ -130,7 +130,7 @@ catalogs:
     typescript: npm:@typescript/typescript6@^6.0.2
     typescript-eslint: ^8.60.0
     typesync: ^0.15.0
-    tsrs: 7.1.0-beta.tsrs8
+    tsrs: 7.1.0-beta.tsrs9
     tsx: ^4.22.4
     turbo: 2.11.13
     update-ts-references: ^6.0.0
@@ -207,7 +207,7 @@ catalog:
   effect: 4.0.7
   effect-qb: 0.24.2
   mode-watcher: ^1.1.0
-  "@effect/tsgo": 0.74.4
+  "@effect/tsgo": 0.76.0
   storybook: 11.0.2
   "@storybook/svelte-vite": 11.0.2
   "@storybook/addon-a11y": 11.0.2
