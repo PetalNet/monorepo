@@ -205,7 +205,7 @@ catalog:
   "@testcontainers/postgresql": ^12.0.0
   better-auth: 1.7.29
   effect: 4.0.7
-  effect-qb: 0.24.2
+  effect-qb: 0.25.0
   mode-watcher: ^1.1.0
   "@effect/tsgo": 0.76.0
   storybook: 11.0.2
