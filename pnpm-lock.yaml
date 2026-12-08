@@ -67,8 +67,8 @@ catalogs:
       specifier: 4.0.7
       version: 4.0.7
     effect-qb:
-      specifier: 0.24.2
-      version: 0.24.2
+      specifier: 0.25.0
+      version: 0.25.0
     fontless:
       specifier: ^1.2.1
       version: 1.2.1
@@ -1304,7 +1304,7 @@ importers:
         version: 4.0.7(effect@4.0.7)
       effect-qb:
         specifier: 'catalog:'
-        version: 0.24.2(effect@4.0.7)
+        version: 0.25.0(effect@4.0.7)
     devDependencies:
       '@better-auth/core':
         specifier: 'catalog:'
@@ -5501,11 +5501,11 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  effect-qb@0.24.2:
-    resolution: {integrity: sha512-Q/avslFYAJNTb0Lad0N6NYxHnBLoE5luKJuAYohZXuMZhAcnritlagHz6w8oHiBf1mfzGhkeQ/R/5/2zCJRUTg==}
+  effect-qb@0.25.0:
+    resolution: {integrity: sha512-gsErj1T/yZ8eleYFY2mXT9W6VVvF/PGm4L9gJYPlNy1/QcbEFVYwYHGuMaCgFBtGRNUtfZMt4FKeDIMQANrTDw==}
     engines: {node: '>=22'}
     peerDependencies:
-      effect: '>=4.0.0 <4.1.0'
+      effect: '>=4.0.0 <5.0.0'
 
   effect@3.20.0:
     resolution: {integrity: sha512-qMLfDJscrNG8p/aw+IkT9W7fgj50Z4wG5bLBy0Txsxz8iUHjDIkOgO3SV0WZfnQbNG2VJYb0b+rDLMrhM4+Krw==}
@@ -11260,7 +11260,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  effect-qb@0.24.2(effect@4.0.7):
+  effect-qb@0.25.0(effect@4.0.7):
     dependencies:
       effect: 4.0.7
       pgsql-ast-parser: 12.0.2
