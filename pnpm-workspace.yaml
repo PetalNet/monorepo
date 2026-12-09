@@ -132,7 +132,7 @@ catalogs:
     typesync: ^0.15.0
     tsrs: 7.1.0-beta.tsrs9
     tsx: ^4.22.4
-    turbo: 2.11.13
+    turbo: 2.11.14
     update-ts-references: ^6.0.0
     vite: ^8.3.3
     vitest: 5.1.2
