@@ -22,7 +22,7 @@ overrides:
   "better-auth@1.7.14>kysely": "-"
   "@better-auth/core@1.7.14>kysely": "-"
   # Keep MCP's OAuth provider on the same Better Auth release as core.
-  "@better-auth/mcp@1.7.14>@better-auth/oauth-provider": 1.7.29
+  "@better-auth/mcp@1.7.14>@better-auth/oauth-provider": 1.7.30
   # The upstream caret range can resolve to 4.1.x, whose Effect peer exceeds our pin.
   "@effect/platform-node>@effect/platform-node-shared": 4.0.7
   vite: catalog:dev
@@ -196,14 +196,14 @@ catalog:
   ipaddr.js: 2.5.0
   playwright: 1.65.2
   robots-parser: 3.1.2
-  "@better-auth/core": 1.7.29
-  "@better-auth/test-utils": 1.7.29
+  "@better-auth/core": 1.7.30
+  "@better-auth/test-utils": 1.7.30
   "@sveltejs/adapter-node": ^6.0.1
   "@effect/platform-node": 4.0.7
   "@effect/sql-pg": 4.0.7
   "@sveltejs/kit": 3.5.0
   "@testcontainers/postgresql": ^12.0.0
-  better-auth: 1.7.29
+  better-auth: 1.7.30
   effect: 4.0.7
   effect-qb: 0.25.0
   mode-watcher: ^1.1.0
@@ -214,7 +214,7 @@ catalog:
   "@storybook/addon-docs": 11.0.2
   jose: ^6.2.5
   "@modelcontextprotocol/client": 2.4.0
-  "@better-auth/mcp": 1.7.29
+  "@better-auth/mcp": 1.7.30
   "@effect/vitest": 4.0.7
   drizzle-orm: 1.0.0-rc.5-ab785fc
   drizzle-kit: 1.0.0-rc.5-ab785fc
