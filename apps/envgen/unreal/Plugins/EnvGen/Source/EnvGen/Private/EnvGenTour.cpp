@@ -154,7 +154,8 @@ bool AEnvGenTour::Configure(const FString& TourName)
 FVector AEnvGenTour::PointAt(float Angle) const
 {
 	const float Wobble = 1 + 0.25f * FMath::Sin(Angle * 3);
-	return FVector(RadiiOfTile.X * TileSizeCm * Wobble * FMath::Cos(Angle), RadiiOfTile.Y * TileSizeCm * Wobble * FMath::Sin(Angle), 0);
+	return FVector(CentreCm.X + RadiiOfTile.X * TileSizeCm * Wobble * FMath::Cos(Angle),
+		CentreCm.Y + RadiiOfTile.Y * TileSizeCm * Wobble * FMath::Sin(Angle), 0);
 }
 
 void AEnvGenTour::BeginPlay()

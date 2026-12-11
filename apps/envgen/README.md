@@ -593,6 +593,23 @@ observations, unresolved roofs, fittings, chimneys, and interiors remain priors 
 
 ## Unreal side
 
+### Build a flight player
+
+On Windows with UE 5.8, call `unreal/build-level.ps1` with the usual fresh work directory, manifest and
+materials arguments plus `-ProjectAirSimPluginZip` pointing at the official Project AirSim v1.1.0 Windows
+UE 5.8 ZIP. The script verifies the plugin archive, saves `Site` with the Project AirSim game mode and
+aligns the world to true north at the manifest origin. The receipt records the applied yaw and the results
+of terrain collision checks after rotation. `unreal/package.ps1` cooks that verified host as usual.
+
+Transfer the whole packaged `Windows` directory. Point the simulator launcher's private TOML at
+`Windows/EnvGenHost/Binaries/Win64/EnvGenHost.exe` and use a matching private AirSim scene and ArduPilot home.
+The scene home is the map's origin, separate from the aircraft's local spawn. For AirSim's WGS84 model,
+convert orthometric elevation to ellipsoidal height before setting the home altitude. The build applies a
+rotation at the origin without rescaling or reprojecting the landscape; test its alignment away from the
+origin if you need to use real coordinates. The player does not define a flight course.
+
+### What the editor builds
+
 Measured paving, field markings and props can be supplied through the optional
 [`sources.streetscape` inventory](./streetscape.md). It generates terrain-following geometry and excludes
 grass from paving without storing site annotations in this repository. Where no surveyed outlines exist,
