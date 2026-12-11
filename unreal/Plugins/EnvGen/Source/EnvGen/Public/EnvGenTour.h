@@ -43,6 +43,9 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Tour")
 	FVector2D RadiiOfTile = FVector2D(0.09, 0.14);
 
+	/** XY offset of the path in the saved map, in centimetres. */
+	FVector2D CentreCm = FVector2D::ZeroVector;
+
 	UPROPERTY(EditAnywhere, Category = "Tour")
 	float PitchDeg = 0;
 

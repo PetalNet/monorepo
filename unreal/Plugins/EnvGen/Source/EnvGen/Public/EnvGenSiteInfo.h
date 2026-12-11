@@ -14,7 +14,8 @@ inline FName EnvGenStandingTag()
  * Where this level is on Earth, and which stencil value means what.
  * Written by the level build from the manifest; one per level, always named "EnvGenSiteInfo".
  *
- * World frame: X = grid north, Y = grid east, Z = up, centimetres, origin at the tile centre.
+ * The source grid is X north, Y east, Z up in centimetres, centred on the tile.
+ * GridToWorldYawDeg rotates that grid around the same origin into the saved world.
  */
 UCLASS()
 class ENVGEN_API AEnvGenSiteInfo : public AInfo
@@ -44,9 +45,13 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "Georeference")
 	FString VerticalDatum;
 
-	/** Bearing of true north measured from world +X (grid north), positive towards +Y (east). */
+	/** Bearing of true north measured from grid north, positive towards grid east. */
 	UPROPERTY(VisibleAnywhere, Category = "Georeference")
 	double TrueNorthFromGridNorthDeg = 0;
+
+	/** Zero for walkthrough maps, minus the true-north bearing for flight maps. */
+	UPROPERTY(VisibleAnywhere, Category = "Georeference")
+	double GridToWorldYawDeg = 0;
 
 	/** Side of the square tile, centred on the world origin. */
 	UPROPERTY(VisibleAnywhere, Category = "Site")
