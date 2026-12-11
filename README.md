@@ -602,7 +602,7 @@ aligns the world to true north at the manifest origin. The receipt records the a
 of terrain collision checks after rotation. `unreal/package.ps1` cooks that verified host as usual.
 
 Transfer the whole packaged `Windows` directory. Point the simulator launcher's private TOML at
-`Windows/EnvGenHost/Binaries/Win64/EnvGenHost.exe` and use a matching private AirSim scene and SITL home.
+`Windows/EnvGenHost/Binaries/Win64/EnvGenHost.exe` and use a matching private AirSim scene and ArduPilot home.
 The scene home is the map's origin, separate from the aircraft's local spawn. For AirSim's WGS84 model,
 convert orthometric elevation to ellipsoidal height before setting the home altitude. The build applies a
 rotation at the origin without rescaling or reprojecting the landscape; test its alignment away from the
