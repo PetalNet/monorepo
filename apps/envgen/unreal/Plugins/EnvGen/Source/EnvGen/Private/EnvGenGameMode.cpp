@@ -30,6 +30,9 @@ void AEnvGenGameMode::StartPlay()
 	}
 	FParse::Value(FCommandLine::Get(), TEXT("EnvGenTourSeconds="), Tour->MeasuredSeconds);
 	FParse::Value(FCommandLine::Get(), TEXT("EnvGenTourHoldAtSeconds="), Tour->HoldAtSeconds);
+	FParse::Value(FCommandLine::Get(), TEXT("EnvGenTourNorthCm="), Tour->CentreCm.X);
+	FParse::Value(FCommandLine::Get(), TEXT("EnvGenTourEastCm="), Tour->CentreCm.Y);
+	FParse::Value(FCommandLine::Get(), TEXT("EnvGenTourHeightCm="), Tour->HeightAboveGroundCm);
 	Tour->bExitWhenDone = !FParse::Param(FCommandLine::Get(), TEXT("EnvGenTourStay"));
 	Tour->bCsvProfile = FParse::Param(FCommandLine::Get(), TEXT("EnvGenTourCsv"));
 	FString EndCommands;
