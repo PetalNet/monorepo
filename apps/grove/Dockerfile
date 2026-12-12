@@ -1,6 +1,6 @@
 # Build from the monorepo root:
 # docker build -f apps/grove/Dockerfile -t grove .
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS build
 
 RUN npm install -g pnpm@12.21.0
 WORKDIR /repo
@@ -11,7 +11,7 @@ RUN pnpm exec svelte-kit sync && pnpm build
 WORKDIR /repo
 RUN pnpm deploy --filter=@petalnet/grove --prod --config.inject-workspace-packages=true /out
 
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
 # Grove starts each thread's engine as a sibling container through the host's Docker socket
 # (Docker-outside-of-Docker), so it needs only the CLI, not a daemon.
 RUN apk add --no-cache docker-cli
