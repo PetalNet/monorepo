@@ -340,7 +340,7 @@ return float4(colour,saturate(%.5f+.08*(wear-.5)+.08*crack));
 
 	void ProjectGrassPaint(UWorld* World, int32 Index, const FMeshDescription& Description,
 		const FDecalImage* Source, const FVector4d& Registration, const FLinearColor& Colour,
-		TArray<UPackage*>& Packages, TArray<AActor*>& Actors)
+		TArray<UPackage*>& Packages, TArray<AActor*>& Actors, double GridToWorldYawDeg)
 	{
 		const auto Positions = FStaticMeshConstAttributes(Description).GetVertexPositions();
 		FBox Bounds(ForceInit);
@@ -467,7 +467,9 @@ return float4(colour,saturate(%.5f+.08*(wear-.5)+.08*crack));
 		Coords->OutputType = CMOT_Float2;
 		FCustomInput& PositionInput = Coords->Inputs.AddDefaulted_GetRef();
 		PositionInput.InputName = TEXT("P"); PositionInput.Input.Connect(0, Position);
-		Coords->Code = FString::Printf(TEXT("return float2((P.y-(%.17g))/%.17g,((%.17g)-P.x)/%.17g);"), Bounds.Min.Y, Width, Bounds.Max.X, Height);
+		const double Angle = FMath::DegreesToRadians(GridToWorldYawDeg);
+		Coords->Code = FString::Printf(TEXT("float2 Grid = float2(%.12f*P.x+(%.12f)*P.y, %.12f*P.y-(%.12f)*P.x); return float2((Grid.y-(%.17g))/%.17g,((%.17g)-Grid.x)/%.17g);"),
+			FMath::Cos(Angle), FMath::Sin(Angle), FMath::Cos(Angle), FMath::Sin(Angle), Bounds.Min.Y, Width, Bounds.Max.X, Height);
 		auto* Sample = CastChecked<UMaterialExpressionTextureSample>(UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionTextureSample::StaticClass()));
 		Sample->Texture = Texture;
 		Sample->SamplerType = SAMPLERTYPE_Color;
@@ -1378,7 +1380,7 @@ return normalize(f*.55+n*.45);
 
 static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 	TFunctionRef<double(double, double)> SurfaceHeight,
-	TArray<UPackage*>& Packages, TArray<AActor*>& Actors, TSharedRef<FJsonObject> Receipt, FString& Error, bool bValidateOnly)
+	TArray<UPackage*>& Packages, TArray<AActor*>& Actors, TSharedRef<FJsonObject> Receipt, FString& Error, bool bValidateOnly, double GridToWorldYawDeg)
 {
 	TSharedPtr<FJsonObject> Manifest;
 	if (!ReadJson(ManifestPath, Manifest))
@@ -1803,7 +1805,7 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 			Component->SetRenderInDepthPass(false);
 			ProjectGrassPaint(World, Index, Description, Item.Image.IsEmpty() ? nullptr : &Decals.FindChecked(Item.Image),
 				FVector4d(Item.West, Item.North, Item.Width, Item.Height),
-				Finishes.FindChecked(Item.Image.IsEmpty() ? Name : TEXT("grass_paint_white")).Albedo, Packages, Actors);
+				Finishes.FindChecked(Item.Image.IsEmpty() ? Name : TEXT("grass_paint_white")).Albedo, Packages, Actors, GridToWorldYawDeg);
 			++ProjectedPaintCount;
 		}
 		TotalTriangles += Description.Triangles().Num();
@@ -1873,9 +1875,9 @@ static bool ProcessStreetscape(UWorld* World, const FString& ManifestPath,
 
 bool BuildEnvGenStreetscape(UWorld* World, const FString& ManifestPath,
 	TFunctionRef<double(double, double)> SurfaceHeight,
-	TArray<UPackage*>& Packages, TArray<AActor*>& Actors, TSharedRef<FJsonObject> Receipt, FString& Error)
+	TArray<UPackage*>& Packages, TArray<AActor*>& Actors, TSharedRef<FJsonObject> Receipt, FString& Error, double GridToWorldYawDeg)
 {
-	return ProcessStreetscape(World, ManifestPath, SurfaceHeight, Packages, Actors, Receipt, Error, false);
+	return ProcessStreetscape(World, ManifestPath, SurfaceHeight, Packages, Actors, Receipt, Error, false, GridToWorldYawDeg);
 }
 
 bool ValidateEnvGenStreetscape(const FString& ManifestPath,
@@ -1883,7 +1885,7 @@ bool ValidateEnvGenStreetscape(const FString& ManifestPath,
 {
 	TArray<UPackage*> Packages;
 	TArray<AActor*> Actors;
-	return ProcessStreetscape(nullptr, ManifestPath, SurfaceHeight, Packages, Actors, MakeShared<FJsonObject>(), Error, true);
+	return ProcessStreetscape(nullptr, ManifestPath, SurfaceHeight, Packages, Actors, MakeShared<FJsonObject>(), Error, true, 0);
 }
 
 double EnvGenStreetscapeHeight(const TArray64<uint8>& HeightBytes, int32 Vertices,

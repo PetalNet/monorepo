@@ -11,7 +11,8 @@ class UWorld;
 /** Imports the optional streetscape inventory, in tile-centred east/north metres. */
 bool BuildEnvGenStreetscape(UWorld* World, const FString& ManifestPath,
 	TFunctionRef<double(double NorthCm, double EastCm)> SurfaceHeight,
-	TArray<UPackage*>& Packages, TArray<AActor*>& Actors, TSharedRef<FJsonObject> Receipt, FString& Error);
+	TArray<UPackage*>& Packages, TArray<AActor*>& Actors, TSharedRef<FJsonObject> Receipt, FString& Error,
+	double GridToWorldYawDeg = 0);
 
 /** Checks the complete artifact without creating assets or requiring a world. */
 bool ValidateEnvGenStreetscape(const FString& ManifestPath,
