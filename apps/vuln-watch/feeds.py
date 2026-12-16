@@ -49,6 +49,7 @@ from email.utils import getaddresses
 
 KEV = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
 OSV = 'https://api.osv.dev/v1/query'
+GLOBAL_GITHUB = 'https://api.github.com/advisories?'
 NVD = 'https://services.nvd.nist.gov/rest/json/cves/2.0'
 CVE = re.compile(r'\bCVE-\d{4}-\d{4,}\b', re.I)
 ID = re.compile(r'(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})', re.I)
@@ -86,6 +87,7 @@ class _Client:
         self.ttl.update(kev=ttl, osv=ttl, github=ttl)
         self.next_nvd = 0.0
         self.last_fresh = True
+        self.next_cursor = None
         self.remaining = {s: max(0, min(cap, int(config.get('max_' + s + '_queries', n))))
                           for s, n, cap in [('osv', 200, 2000), ('github', 50, 2000), ('nvd', 50, 200)]}
         self.opener = urllib.request.build_opener(_Redirects())
@@ -94,15 +96,18 @@ class _Client:
         key = hashlib.sha256(url.encode() + (body or b'')).hexdigest()
         return self.cache / (key + '.json')
 
-    def last_checked(self, url, payload=None):
+    def last_attempt(self, url, payload=None):
         body = json.dumps(payload, sort_keys=True).encode() if payload is not None else None
+        path = self.cache_path(url, body)
+        attempt = path.with_suffix('.attempt')
         try:
-            return self.cache_path(url, body).stat().st_mtime_ns
+            return (attempt if attempt.exists() else path).stat().st_mtime_ns
         except OSError:
             return 0
 
     def get(self, source, url, payload=None, shape=dict, required=None):
         self.last_fresh = False
+        self.next_cursor = None
         if not _allowed(url):
             raise ValueError('unapproved feed URL')
         body = json.dumps(payload, sort_keys=True).encode() if payload is not None else None
@@ -110,6 +115,9 @@ class _Client:
         cached = None
         try:
             cached = json.loads(path.read_text())
+            if url.startswith(GLOBAL_GITHUB) and isinstance(cached, dict):
+                self.next_cursor = cached.get('after')
+                cached = cached.get('advisories')
             if not _valid_response(source, cached, shape, required):
                 cached = None
             # NVD records are fetched in budget-sized cohorts; spreading each one's expiry over
@@ -127,6 +135,9 @@ class _Client:
                                      + ('using cached data' if cached is not None else 'no cached data'))
                     return cached
                 self.remaining[source] -= 1
+            if source in ('osv', 'github'):
+                # Failed attempts rotate too, without refreshing stale response data.
+                path.with_suffix('.attempt').touch()
             if source == 'nvd':
                 time.sleep(max(0, self.next_nvd - time.monotonic()))
                 # Public NVD limit: five requests per rolling thirty seconds.
@@ -136,14 +147,24 @@ class _Client:
                 'Content-Type': 'application/json'})
             with self.opener.open(req, timeout=self.timeout) as response:
                 data = response.read(32 * 1024 * 1024 + 1)
+                link = str(response.headers.get('Link', '')) if url.startswith(GLOBAL_GITHUB) else ''
             if len(data) > 32 * 1024 * 1024:
                 raise ValueError('response too large')
             result = json.loads(data)
             if not _valid_response(source, result, shape, required):
                 raise ValueError('unexpected response schema')
+            cursor = None
+            next_link = re.search(r'<([^>]+)>;\s*rel="next"', link)
+            if next_link:
+                # Only reuse the opaque cursor. Never follow a server-supplied URL.
+                query = urllib.parse.urlsplit(next_link.group(1)).query
+                cursor = urllib.parse.parse_qs(query).get('after', [None])[0]
+                if not cursor:
+                    raise ValueError('missing GitHub cursor')
             temp = path.with_suffix('.tmp')
-            temp.write_text(json.dumps(result))
+            temp.write_text(json.dumps(dict(advisories=result, after=cursor) if cursor else result))
             temp.replace(path)
+            self.next_cursor = cursor
             self.last_fresh = True
             return result
         except (OSError, ValueError, TimeoutError, http.client.HTTPException) as exc:
@@ -421,6 +442,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
     candidates = {}
     kev_entries = {}
     osv_results = {}
+    github_pins = {}
+    github_seen = {}
     redirects = {a['id']: a['orjson_redirect'] for a in assets if a.get('orjson_redirect')}
     redirected_hits = set()
     incomplete_github = set()
@@ -446,6 +469,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
     github_jobs = []
     for asset in assets:
         dependencies = set()
+        github_pins[asset['id']] = dependencies
+        github_seen[asset['id']] = set()
         for package in asset.get('packages', []):
             name = _name(package.get('ecosystem'), package.get('name'))
             results = osv_results.setdefault((asset['id'], package.get('ecosystem'), name), [])
@@ -457,16 +482,19 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
                        for k in ('ecosystem', 'name', 'version')):
                 results.append((package.get('version'), None))
                 gaps.append(f"osv: incomplete package identity/version on {asset['id']}")
+                if package.get('dependency') and package.get('ecosystem') == 'PyPI':
+                    incomplete_github.add(asset['id'])
+                    gaps.append(f"github: incomplete PyPI dependency pin on {asset['id']}")
                 continue
             query = dict(ecosystem=package['ecosystem'], name=name)
             payload = dict(package=query, version=package['version'])
-            osv_jobs.append((client.last_checked(OSV, payload), asset, payload, results))
+            osv_jobs.append((client.last_attempt(OSV, payload), asset, payload, results))
             if package.get('dependency') and package['ecosystem'] == 'PyPI':
-                dependencies.add(f"{name}@{package['version']}")
-        pins = sorted(dependencies)
+                dependencies.add((name, package['version']))
+        pins = sorted(f'{name}@{version}' for name, version in dependencies)
         for start in range(0, len(pins), 50):
             params = urllib.parse.urlencode(dict(ecosystem='pip', affects=','.join(pins[start:start + 50])))
-            github_jobs.append((asset, None, f'https://api.github.com/advisories?{params}&per_page=100'))
+            github_jobs.append((asset, None, f'{GLOBAL_GITHUB}{params}&per_page=100'))
         for repo in sorted(set(config.get('repositories', {}).get(asset['id'], []) + asset.get('repositories', []))):
             if not isinstance(repo, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', repo):
                 incomplete_github.add(asset['id'])
@@ -527,7 +555,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
         results.append((version, seen if complete else None))
 
     def github_advisories():
-        for asset, repo, url in sorted(github_jobs, key=lambda job: client.last_checked(job[2])):
+        for asset, repo, url in sorted(github_jobs, key=lambda job: client.last_attempt(job[2])):
+            first_url = url
             source = repo or 'global PyPI advisories'
             for page in range(1, max_pages + 1):
                 response = client.get('github', url, shape=list)
@@ -539,25 +568,32 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
                 for advisory in response:
                     if not advisory.get('withdrawn_at'):
                         yield asset, repo, advisory
+                if not repo and client.next_cursor:
+                    url = first_url + '&' + urllib.parse.urlencode({'after': client.next_cursor})
+                    continue
                 if len(response) < 100:
                     break
                 if not repo:
-                    # Global results use cursors, not repository page numbers.
                     incomplete_github.add(asset['id'])
-                    gaps.append(f"github: global PyPI advisory batch truncated for {asset['id']}")
+                    gaps.append(f"github: full global page without a cursor for {asset['id']}")
                     break
                 url = f'https://api.github.com/repos/{repo}/security-advisories?per_page=100&page={page + 1}'
             else:
                 incomplete_github.add(asset['id'])
-                gaps.append(f'github: pagination limit reached for {repo}')
+                gaps.append(f'github: pagination limit reached for {source}')
 
     for asset, repo, advisory in github_advisories():
         cid = advisory.get('cve_id') or advisory.get('ghsa_id')
-        if not cid or not ID.fullmatch(cid):
+        if not isinstance(cid, str) or not ID.fullmatch(cid):
+            incomplete_github.add(asset['id'])
+            gaps.append(f"github: invalid advisory identifier for {asset['id']}")
             continue
+        if not repo:
+            github_seen[asset['id']].update((cid, advisory.get('ghsa_id')))
         stats['github'] += 1
         verdicts = []
         packages = []
+        affected_pins = set()
         fixes = []
         redirected = False
         for v in advisory.get('vulnerabilities', []):
@@ -586,6 +622,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
                 if (ecosystem, name) == ('PyPI', 'orjson') and asset['id'] in redirects and bounded is not False:
                     redirected = True
                     bounded = None
+                if not repo and bounded is True and ecosystem == 'PyPI' and (name, version) in github_pins[asset['id']]:
+                    affected_pins.add(name)
                 verdicts.append(bounded)
             if patched:
                 fixes.append(str(patched))
@@ -596,6 +634,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
             modified=advisory.get('updated_at', ''), severity=advisory.get('severity', 'UNKNOWN'))
         if fixes:
             record['fix'] = 'Vendor patched versions: ' + ', '.join(fixes)
+        if affected_pins and client.last_fresh:
+            record['github_bindings'] = [dict(asset_id=asset['id'], name=name) for name in sorted(affected_pins)]
         source = f'Configured vendor repository {repo}' if repo else 'GitHub global PyPI advisories'
         record['affected'] = [dict(asset_id=asset['id'], verdict=verdict,
             source_fresh=client.last_fresh, packages=packages,
@@ -606,7 +646,26 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
         if CVE.fullmatch(cid) and verdict == 'unknown' and not redirected:
             candidates.setdefault(cid, set()).add(asset['id'])
 
-    tracked = {a['id']: a for a in config.get('_tracked_advisories', [])}
+    # Bindings are stored separately. Replaying old bindings into each merged record
+    # would multiply them on every scan.
+    tracked = {a['id']: {k: v for k, v in a.items() if k not in ('osv_bindings', 'github_bindings')}
+               for a in config.get('_tracked_advisories', [])}
+    github_groups = {}
+    for binding in config.get('_tracked_github', []):
+        github_groups.setdefault((binding['advisory'], binding['asset']), set()).add(binding['name'])
+    for (cid, asset_id), names in github_groups.items():
+        if asset_id not in github_pins:
+            continue
+        metadata = _advisory(cid, **tracked.get(cid, {}))
+        pins = sorted((name, version) for name, version in github_pins[asset_id] if name in names)
+        complete = asset_id not in incomplete_github and names == {name for name, _ in pins}
+        if complete and github_seen[asset_id].intersection({cid, *metadata['aliases']}):
+            continue  # The returned advisory already supplies the current range check.
+        evidence = ('GitHub global advisory absent for ' + ', '.join(f'PyPI/{n}@{v}' for n, v in pins)
+                    if complete else 'GitHub global advisory check incomplete for ' + ', '.join(sorted(names)))
+        records.append(dict(metadata, affected=[dict(asset_id=asset_id, evidence=evidence,
+            verdict='unaffected' if complete else 'unknown')]))
+
     bindings = {}
     for binding in config.get('_tracked_osv', []):
         bindings.setdefault((binding['advisory'], binding['asset']), []).append(binding)
@@ -616,9 +675,7 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
     for (cid, asset_id), group in bindings.items():
         if not any(a['id'] == asset_id for a in assets):
             continue
-        # Bindings live in osv_tracking. Copying the stored ones into every tracked group
-        # multiplied them on each run, until one advisory row held 2.9 million (2026-11-29).
-        metadata = _advisory(cid, **{k: v for k, v in tracked.get(cid, {}).items() if k != 'osv_bindings'})
+        metadata = _advisory(cid, **tracked.get(cid, {}))
         names = {cid, *metadata.get('aliases', [])}
         verdicts = []
         packages = []
@@ -693,7 +750,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
             merged.remove(old)
             names.update([old['id'], *old['aliases']])
             record['affected'] += old['affected']
-            record.setdefault('osv_bindings', []).extend(old.get('osv_bindings', []))
+            for key in ('osv_bindings', 'github_bindings'):
+                record.setdefault(key, []).extend(old.get(key, []))
             record['kev'] |= old['kev']
             for key in ('summary', 'modified', 'url'):
                 record[key] = record[key] or old[key]

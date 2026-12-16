@@ -129,6 +129,10 @@ def database(path: Path) -> sqlite3.Connection:
             advisory TEXT NOT NULL, asset TEXT NOT NULL, ecosystem TEXT NOT NULL, name TEXT NOT NULL,
             PRIMARY KEY(advisory, asset, ecosystem, name)
         );
+        CREATE TABLE IF NOT EXISTS github_tracking (
+            advisory TEXT NOT NULL, asset TEXT NOT NULL, name TEXT NOT NULL,
+            PRIMARY KEY(advisory, asset, name)
+        );
         CREATE TABLE IF NOT EXISTS items (
             advisory TEXT NOT NULL, asset TEXT NOT NULL, status TEXT NOT NULL,
             opened TEXT NOT NULL, checked TEXT NOT NULL, evidence TEXT NOT NULL,
@@ -195,7 +199,8 @@ def reconcile(db: sqlite3.Connection, inventory: dict, ingestion: dict,
             prior["affected"].extend(incoming.get("affected", []))
             prior["kev"] = prior.get("kev", False) or incoming.get("kev", False)
             prior["aliases"] = sorted(set(prior["aliases"] + aliases))
-            prior.setdefault("osv_bindings", []).extend(incoming.get("osv_bindings", []))
+            for key in ("osv_bindings", "github_bindings"):
+                prior.setdefault(key, []).extend(incoming.get(key, []))
         else:
             merged[identifier] = {**incoming, "id": identifier, "aliases": aliases,
                                   "affected": list(incoming.get("affected", []))}
@@ -208,6 +213,9 @@ def reconcile(db: sqlite3.Connection, inventory: dict, ingestion: dict,
             for binding in advisory.get("osv_bindings", []):
                 db.execute("INSERT OR IGNORE INTO osv_tracking VALUES (?, ?, ?, ?)",
                            (identifier, binding["asset_id"], binding["ecosystem"], binding["name"]))
+            for binding in advisory.get("github_bindings", []):
+                db.execute("INSERT OR IGNORE INTO github_tracking VALUES (?, ?, ?)",
+                           (identifier, binding["asset_id"], binding["name"]))
             checks: dict[str, list[dict]] = {}
             for check in advisory.get("affected", []):
                 if check["asset_id"] not in assets:
@@ -399,6 +407,7 @@ def main() -> None:
             from feeds import ingest
             config["_tracked_advisories"] = [json.loads(r[0]) for r in db.execute("SELECT payload FROM advisories")]
             config["_tracked_osv"] = [dict(r) for r in db.execute("SELECT * FROM osv_tracking")]
+            config["_tracked_github"] = [dict(r) for r in db.execute("SELECT * FROM github_tracking")]
             ingestion = ingest(inventory, config, state / "cache")
         overlay_vendor_rules(ingestion, inventory, config.get("vendor_rules", []))
         write_json(state / "ingestion.json", ingestion)
