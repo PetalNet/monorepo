@@ -153,6 +153,8 @@ def enqueue(db: sqlite3.Connection, key: str, body: str, at: str) -> None:
 
 def alert(advisory: dict, asset: dict, status: str, evidence: str, replay: bool) -> str:
     prefix = "[REPLAY: test inventory, not a live lab finding]\n" if replay else ""
+    if status == "open" and asset["exposure"] == "internet":
+        prefix += "URGENT: "
     policy = "Patch promptly through Derek/compose with health check and rollback; major upgrades require owner action."
     if "eli" in asset.get("owner", "").lower() or asset["host"] == "proxmox" or re.search(
         r"postgres|mariadb|mysql|mongodb|proxmox|truenas", asset["product"], re.I
@@ -331,7 +333,8 @@ def apply_mappings(inventory: dict, config: dict) -> None:
                 for key, target in (("package_identities", "packages"),
                                     ("vendor_package_identities", "vendor_packages")):
                     if mapping.get(key):
-                        asset[target] = [{**identity, "version": version} for identity in mapping[key]]
+                        dependencies = [p for p in asset.get(target, []) if p.get("dependency")]
+                        asset[target] = [{**identity, "version": version} for identity in mapping[key]] + dependencies
             if mapping.get("cpe_identity"):
                 identity = mapping["cpe_identity"]
                 if not re.fullmatch(r"[aoh]:[a-z0-9_.-]+:[a-z0-9_.-]+", identity):

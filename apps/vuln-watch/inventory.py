@@ -6,6 +6,7 @@ The CLI retains the previous output when a source cannot be refreshed.
 """
 import argparse
 import datetime
+import http.client
 import json
 import os
 import re
@@ -99,9 +100,53 @@ def docker_assets(data, labels):
     return assets
 
 
+def ha_dependencies(item):
+    version = item['version']
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:b[0-9]+)?', version or ''):
+        raise ValueError('unknown core tag')
+    url = f'https://raw.githubusercontent.com/home-assistant/core/{version}/requirements.txt'
+    with urllib.request.urlopen(url, timeout=20) as response:
+        requirements = response.read().decode()
+    pins = {}
+    for line in requirements.splitlines():
+        match = re.fullmatch(r'([\w.-]+)==([0-9][\w.+!-]*)', line.partition('#')[0].strip())
+        if match:
+            name, pin = match.groups()
+            pins[re.sub(r'[-_.]+', '-', name.lower())] = pin
+    if not pins:
+        raise ValueError('no exact core pins')
+    item['evidence'].append('Core dependency pins: ' + url)
+    # Core keeps orjson installed, but the shim redirects imports even in dependencies.
+    if 'orjson' in pins and 'meteorjson' in pins and pins.get('meteorjson-orjson') == '0.1.0':
+        item['evidence'].append(f"orjson {pins.pop('orjson')} replaced by meteorjson {pins['meteorjson']} via meteorjson-orjson")
+        item['package_replacements'] = [{'ecosystem': 'PyPI', 'name': 'orjson', 'replacement': 'meteorjson'}]
+    item['packages'] = [dict(ecosystem='PyPI', name=name, version=pin, dependency=True)
+                        for name, pin in pins.items()]
+
+
+def map_remote_routes(routers, assets, gaps, backends):
+    endpoints = {f"{a['host']}:{a['port']}": a['id'] for a in assets if a.get('port')}
+    endpoints.update(backends)
+    by_id = {a['id']: a for a in assets}
+    for router in routers:
+        try:
+            url = urllib.parse.urlsplit(router.get('backend_url') or '')
+            port = url.port or {'http': 80, 'https': 443}.get(url.scheme)
+            endpoint = f'{url.hostname}:{port}' if url.hostname and port else 'unknown'
+        except ValueError:
+            endpoint = 'unknown'
+        item = by_id.get(endpoints.get(endpoint))
+        if not item:
+            gaps.append({'host': '10.10.10.14', 'reason': 'unmapped remote Traefik backend: ' + endpoint})
+        elif router.get('hosts') and router.get('public', True):
+            item['exposure'] = 'internet'
+            item['evidence'].append('Traefik routes: ' + ', '.join(sorted(set(router['hosts']))) + ' -> ' + endpoint)
+
+
 def collect(config):
     settings = config.get('inventory', {})
     assets, gaps, failed = [], [], set()
+    remote_routes = []
     observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
     def source(host, fn):
@@ -134,7 +179,7 @@ def collect(config):
                 gaps.append({'host': '10.10.10.14', 'reason': 'image version labels unavailable'})
         for router in data['routers']:
             if router.get('backend_kind', '').startswith('remote_'):
-                gaps.append({'host': '10.10.10.14', 'reason': 'unmapped remote Traefik backend: ' + str(urllib.parse.urlsplit(router.get('backend_url') or '').hostname or 'unknown')})
+                remote_routes.append(router)
         result = docker_assets(data, labels)
         binaries = {'traefik': ['traefik', 'version'], 'lab-traefik': ['traefik', 'version'],
                     'cloudflared': ['cloudflared', '--version'], 'lishaduck-cloudflared': ['cloudflared', '--version'],
@@ -227,7 +272,8 @@ else:
         key = run(settings.get('truenas_key_command', ['/home/agent/.local/bin/vault', 'get', 'truenas-api-key']), 60).strip()
         data = jsonrpc(settings.get('truenas_url', 'wss://10.10.10.12/api/current'), key, 'system.info',
                        settings.get('tls_verify', True))
-        item = asset('10.10.10.12', 'truenas', 'truenas', data.get('version'))
+        item = asset('10.10.10.12', 'truenas', 'truenas', data.get('version'),
+                     port=urllib.parse.urlsplit(settings.get('truenas_url', '')).port or 443)
         item['evidence'] = ['TrueNAS system.info JSON-RPC API']
         return [item]
 
@@ -264,9 +310,14 @@ else:
     source('10.10.10.34', minecraft)
     def home_assistant():
         output = ssh(settings.get('ha_ssh', 'haos'), 'ha core info --raw-json', 30)
-        version = json.loads(output).get('data', {}).get('version')
-        item = asset('10.10.10.11', 'home-assistant', 'home-assistant', version)
+        core = json.loads(output).get('data', {})
+        item = asset('10.10.10.11', 'home-assistant', 'home-assistant', core.get('version'),
+                     port=core.get('port', 8123))
         item['evidence'] = ['Home Assistant core info']
+        try:
+            ha_dependencies(item)
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            gaps.append({'host': item['host'], 'reason': f'Home Assistant core pins unavailable: {type(exc).__name__}'})
         return [item]
 
     source('10.10.10.11', home_assistant)
@@ -278,6 +329,7 @@ else:
             gaps.extend(edge_gaps)
             return items
         source(edge['host'], collect_edge)
+    map_remote_routes(remote_routes, assets, gaps, settings.get('remote_backends', {}))
     for item in assets:
         item['observed_at'] = observed_at
         if not item.get('version'):

@@ -1,10 +1,33 @@
+import json
 import unittest
 from unittest.mock import patch
 
 import inventory
+import watcher
 
 
 class InventoryTests(unittest.TestCase):
+    def test_remote_public_route_maps_only_the_observed_service_port(self):
+        route = dict(backend_kind='remote_ip', hosts=['home.petalcat.dev'], backend_url='http://10.10.10.11:8123')
+        for router, exposure, gap in [(route, 'internet', False), (dict(route, public=False), 'unknown', False),
+                                     (dict(route, hosts=[]), 'unknown', False),
+                                     (dict(route, backend_url='http://10.10.10.11:9999'), 'unknown', True)]:
+            with self.subTest(router=router):
+                docker = json.dumps(dict(routers=[router], all_containers={}))
+                core = json.dumps(dict(data=dict(version='2026.12.1', port=8123)))
+                with patch.object(inventory, 'ssh', side_effect=[docker, OSError, core]), \
+                     patch.object(inventory, 'run', side_effect=OSError), \
+                     patch.object(inventory.urllib.request, 'urlopen', side_effect=OSError):
+                    result = inventory.collect({'inventory': {'proxmox_token_file': '/dev/null'}})
+                ha, = result['assets']
+                self.assertEqual(ha['id'], '10.10.10.11:home-assistant')
+                self.assertEqual(ha['exposure'], exposure)
+                self.assertEqual(any('unmapped remote' in g['reason'] for g in result['gaps']), gap)
+                self.assertTrue(any('core pins unavailable' in g['reason'] for g in result['gaps']))
+                if exposure == 'internet':
+                    self.assertIn('Traefik routes: home.petalcat.dev -> 10.10.10.11:8123', ha['evidence'])
+                    self.assertTrue(watcher.alert({'id': 'CVE-2026-111182'}, ha, 'open', '', False).startswith('URGENT:'))
+
     def test_routing_and_actual_image_version(self):
         data = {'routers': [{'containers': ['web'], 'hosts': ['example.org']}],
                 'all_containers': {'web': {'image': 'web:latest', 'image_id': 'sha256:old', 'state': 'running'},

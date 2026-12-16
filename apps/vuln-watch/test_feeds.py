@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import feeds
+import inventory
 import watcher
 
 CID = 'CVE-2026-99999'
@@ -141,6 +142,55 @@ class FeedTests(unittest.TestCase):
         self.assertEqual('affected', record['affected'][0]['verdict'])
         self.assertTrue(record['kev'])
         self.assertIn('2.0', record['fix'])
+
+    def test_home_assistant_orjson_and_meteorjson_replacement(self):
+        cid = 'CVE-2026-111182'
+        ghsa = 'GHSA-8w9h-qcf8-jg86'
+        query = dict(package=dict(ecosystem='PyPI', name='orjson'), version='3.13.0')
+
+        def response(payload):
+            if payload == query:
+                return {'vulns': [dict(id='PYSEC-2026-4403', aliases=[cid, ghsa])]}
+            return {}
+
+        def core(version, extra=b''):
+            ha = inventory.asset('10.10.10.11', 'home-assistant', 'home-assistant', version)
+            with patch.object(urllib.request, 'urlopen') as fetch:
+                fetch.return_value.__enter__.return_value.read.return_value = b'orjson==3.13.0\npackaging>=23.1\n' + extra
+                inventory.ha_dependencies(ha)
+                self.assertEqual(fetch.call_args.args[0], f'https://raw.githubusercontent.com/home-assistant/core/{version}/requirements.txt')
+            mapping = dict(package_identities=[dict(ecosystem='PyPI', name='homeassistant')], repositories=['home-assistant/core'])
+            for _ in range(2):  # Hourly scans reapply mappings to the daily snapshot.
+                watcher.apply_mappings({'assets': [ha]}, {'asset_mappings': {ha['id']: mapping}})
+            return ha
+
+        old = core('2026.12.1')
+        self.assertEqual([(p['name'], p['version']) for p in old['packages']],
+                         [('homeassistant', '2026.12.1'), ('orjson', '3.13.0')])
+        result, _ = self.run_ingest([old], osv=response)
+        record, = result['advisories']
+        self.assertEqual(record['id'], cid)
+        self.assertEqual(record['affected'][0]['verdict'], 'affected')
+        self.assertEqual(record['affected'][0]['asset_id'], old['id'])
+        advisory = dict(ghsa_id=ghsa, vulnerabilities=[dict(package=dict(ecosystem='pip', name='orjson'),
+                                                           vulnerable_version_range='>= 2.0.10, <= 3.13.0')])
+        result, _ = self.run_ingest([old], github=[advisory])
+        self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
+
+        tracked = dict(_tracked_osv=[dict(advisory=cid, asset=old['id'], **query['package'])],
+                       _tracked_advisories=[record])
+        fixed = core('2026.12.2', b'meteorjson-orjson==0.1.0\nmeteorjson==3.13.0\n')
+        result, calls = self.run_ingest([fixed], osv=response, config=tracked, github=[advisory])
+        self.assertNotIn(query, [payload for source, _, payload in calls if source == 'osv'])
+        merged, = result['advisories']
+        check, = merged['affected']
+        self.assertEqual(check['verdict'], 'unaffected')
+        self.assertIn('orjson replaced by meteorjson', check['evidence'])
+        result, _ = self.run_ingest([fixed], osv=lambda payload: None, config=tracked)
+        self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'unknown')
+        no_shim = core('2026.12.2', b'meteorjson==3.13.0\n')
+        result, _ = self.run_ingest([no_shim], osv=response, config=tracked)
+        self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
 
     def test_tracked_osv_bindings_do_not_grow_across_runs(self):
         assets = [asset(service='widget', exposure='internal'), asset('two', service='widget', exposure='internal')]

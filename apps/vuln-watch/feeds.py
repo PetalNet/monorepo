@@ -404,6 +404,8 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
     candidates = {}
     kev_entries = {}
     osv_results = {}
+    replacements = {(a['id'], p['ecosystem'], p['name']): p['replacement']
+                    for a in assets for p in a.get('package_replacements', [])}
     incomplete_github = set()
     max_pages = max(1, min(20, int(config.get('max_pages', 10))))
     kev = client.get('kev', KEV, required='vulnerabilities')
@@ -504,18 +506,24 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
                     fixes = []
                     for v in advisory.get('vulnerabilities', []):
                         p = v.get('package', {})
+                        ecosystem = ECOSYSTEM.get(p.get('ecosystem'), p.get('ecosystem'))
                         bindings = [x for x in config.get('vendor_packages', {}).get(asset['id'], []) + asset.get('vendor_packages', []) if x.get('repository') == repo]
                         versions = [x.get('version') for x in bindings if x.get('name') == p.get('name') and x.get('ecosystem') == p.get('ecosystem')]
                         versions += [x.get('version') for x in asset.get('packages', []) if
-                                     x.get('name') == p.get('name') and x.get('ecosystem') == ECOSYSTEM.get(p.get('ecosystem'), p.get('ecosystem'))]
+                                     x.get('name') == p.get('name') and x.get('ecosystem') == ecosystem]
                         if not versions:
                             verdicts.append(None)
+                            # A fork needs its own OSV check, not the original package's range.
+                            replacement = replacements.get((asset['id'], ecosystem, p.get('name')))
+                            if replacement:
+                                packages.extend((ecosystem, replacement, version) for version, _ in
+                                                osv_results.get((asset['id'], ecosystem, replacement), [(None, None)]))
                             # A blank identity is a repository candidate, not a named package.
-                            if p.get('ecosystem') or p.get('name'):
-                                packages.append((ECOSYSTEM.get(p.get('ecosystem'), p.get('ecosystem')), p.get('name'), None))
+                            elif ecosystem or p.get('name'):
+                                packages.append((ecosystem, p.get('name'), None))
                         patched = v.get('patched_versions') or v.get('first_patched_version')
                         for version in versions:
-                            packages.append((ECOSYSTEM.get(p.get('ecosystem'), p.get('ecosystem')), p.get('name'), version))
+                            packages.append((ecosystem, p.get('name'), version))
                             bounded = _range(version, v.get('vulnerable_version_range'))
                             fixed = patched.removeprefix('v') if isinstance(patched, str) else None
                             comparison = _compare(version, fixed)
@@ -556,10 +564,15 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
         names = {cid, *metadata.get('aliases', [])}
         verdicts = []
         packages = []
+        substitutions = []
         for binding in group:
-            results = osv_results.get((asset_id, binding['ecosystem'], binding['name']), [(None, None)])
+            key = (asset_id, binding['ecosystem'], binding['name'])
+            if key not in osv_results and key in replacements:
+                substitutions.append(f"{binding['name']} replaced by {replacements[key]}")
+                key = (asset_id, binding['ecosystem'], replacements[key])
+            results = osv_results.get(key, [(None, None)])
             for version, seen in results:
-                packages.append((binding['ecosystem'], binding['name'], version))
+                packages.append((binding['ecosystem'], key[2], version))
                 verdicts.append(None if seen is None else bool(names.intersection(seen)))
         proof = _or(verdicts)
         verdict = 'affected' if proof is True else 'unaffected' if proof is False else 'unknown'
@@ -568,6 +581,7 @@ def ingest(inventory: dict, config: dict, cache_dir: Path) -> dict:
         records.append(dict(metadata, affected=[dict(asset_id=asset_id, verdict=verdict,
             osv_exclusions=packages if verdict == 'unaffected' else [],
             evidence=f'OSV checks across all {len(group)} tracked package bindings: {verdict}'
+                     + ''.join('; ' + note for note in substitutions)
                      + ('; GitHub repository coverage incomplete' if asset_id in incomplete_github else ''))]))
     email_ids = _email_ids(config.get('email'), gaps)
     stats['email'] = len(email_ids)
