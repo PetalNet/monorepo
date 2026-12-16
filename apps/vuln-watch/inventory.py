@@ -116,31 +116,42 @@ def ha_dependencies(item):
     if not pins:
         raise ValueError('no exact core pins')
     item['evidence'].append('Core dependency pins: ' + url)
-    # Core keeps orjson installed, but the shim redirects imports even in dependencies.
     if 'orjson' in pins and 'meteorjson' in pins and pins.get('meteorjson-orjson') == '0.1.0':
-        item['evidence'].append(f"orjson {pins.pop('orjson')} replaced by meteorjson {pins['meteorjson']} via meteorjson-orjson")
-        item['package_replacements'] = [{'ecosystem': 'PyPI', 'name': 'orjson', 'replacement': 'meteorjson'}]
+        item['evidence'].append(f"meteorjson-orjson redirects orjson imports to meteorjson {pins['meteorjson']}")
+        item['orjson_redirect'] = pins['meteorjson']
     item['packages'] = [dict(ecosystem='PyPI', name=name, version=pin, dependency=True)
                         for name, pin in pins.items()]
 
 
-def map_remote_routes(routers, assets, gaps, backends):
-    endpoints = {f"{a['host']}:{a['port']}": a['id'] for a in assets if a.get('port')}
-    endpoints.update(backends)
+def service_endpoint(url):
+    parsed = urllib.parse.urlsplit(url)
+    port = parsed.port or {'http': 80, 'ws': 80, 'https': 443, 'wss': 443}.get(parsed.scheme)
+    return f'{parsed.hostname}:{port}' if parsed.hostname and port else None
+
+
+def map_remote_routes(routers, assets, gaps, settings):
+    endpoints = {a['endpoint']: a['id'] for a in assets if a.get('endpoint')}
+    endpoints.update(settings.get('remote_backends', {}))
+    public_routes = settings.get('public_routes', {})
     by_id = {a['id']: a for a in assets}
     for router in routers:
         try:
-            url = urllib.parse.urlsplit(router.get('backend_url') or '')
-            port = url.port or {'http': 80, 'https': 443}.get(url.scheme)
-            endpoint = f'{url.hostname}:{port}' if url.hostname and port else 'unknown'
+            endpoint = service_endpoint(router.get('backend_url') or '') or 'unknown'
         except ValueError:
             endpoint = 'unknown'
         item = by_id.get(endpoints.get(endpoint))
         if not item:
             gaps.append({'host': '10.10.10.14', 'reason': 'unmapped remote Traefik backend: ' + endpoint})
-        elif router.get('hosts') and router.get('public', True):
+            continue
+        if router.get('public') is False:
+            continue
+        hosts = sorted({host for host in router.get('hosts', []) if host and
+                        (router.get('public') is True or public_routes.get(host) == endpoint)})
+        if hosts:
             item['exposure'] = 'internet'
-            item['evidence'].append('Traefik routes: ' + ', '.join(sorted(set(router['hosts']))) + ' -> ' + endpoint)
+            item['evidence'].append('Traefik routes: ' + ', '.join(hosts) + ' -> ' + endpoint)
+        else:
+            gaps.append({'host': item['host'], 'reason': 'Traefik public exposure unverified: ' + endpoint})
 
 
 def collect(config):
@@ -270,10 +281,10 @@ else:
     def truenas():
         # The key comes from Janet's vault on stdout, never from a file or a command line.
         key = run(settings.get('truenas_key_command', ['/home/agent/.local/bin/vault', 'get', 'truenas-api-key']), 60).strip()
-        data = jsonrpc(settings.get('truenas_url', 'wss://10.10.10.12/api/current'), key, 'system.info',
-                       settings.get('tls_verify', True))
+        url = settings.get('truenas_url', 'wss://10.10.10.12/api/current')
+        data = jsonrpc(url, key, 'system.info', settings.get('tls_verify', True))
         item = asset('10.10.10.12', 'truenas', 'truenas', data.get('version'),
-                     port=urllib.parse.urlsplit(settings.get('truenas_url', '')).port or 443)
+                     endpoint=service_endpoint(url))
         item['evidence'] = ['TrueNAS system.info JSON-RPC API']
         return [item]
 
@@ -312,7 +323,7 @@ else:
         output = ssh(settings.get('ha_ssh', 'haos'), 'ha core info --raw-json', 30)
         core = json.loads(output).get('data', {})
         item = asset('10.10.10.11', 'home-assistant', 'home-assistant', core.get('version'),
-                     port=core.get('port', 8123))
+                     endpoint=f"10.10.10.11:{core.get('port', 8123)}")
         item['evidence'] = ['Home Assistant core info']
         try:
             ha_dependencies(item)
@@ -329,7 +340,7 @@ else:
             gaps.extend(edge_gaps)
             return items
         source(edge['host'], collect_edge)
-    map_remote_routes(remote_routes, assets, gaps, settings.get('remote_backends', {}))
+    map_remote_routes(remote_routes, assets, gaps, settings)
     for item in assets:
         item['observed_at'] = observed_at
         if not item.get('version'):

@@ -57,7 +57,7 @@ class FeedTests(unittest.TestCase):
             if source == 'osv':
                 return osv(payload) if callable(osv) else osv or {}
             if source == 'github':
-                return github or []
+                return github(url) if callable(github) else github or []
             self.fail(source)
 
         with patch.object(feeds._Client, 'get', get):
@@ -174,23 +174,114 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(record['affected'][0]['asset_id'], old['id'])
         advisory = dict(ghsa_id=ghsa, vulnerabilities=[dict(package=dict(ecosystem='pip', name='orjson'),
                                                            vulnerable_version_range='>= 2.0.10, <= 3.13.0')])
-        result, _ = self.run_ingest([old], github=[advisory])
+
+        def github(url):
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.path == '/repos/home-assistant/core/security-advisories':
+                return []
+            self.assertEqual(parsed.path, '/advisories')
+            params = urllib.parse.parse_qs(parsed.query)
+            self.assertEqual(params['ecosystem'], ['pip'])
+            self.assertIn('orjson@3.13.0', params['affects'][0].split(','))
+            return [advisory]
+
+        result, _ = self.run_ingest([old], github=github)
         self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
 
-        tracked = dict(_tracked_osv=[dict(advisory=cid, asset=old['id'], **query['package'])],
+        tracked = dict(_tracked_osv=[dict(advisory=i, asset=old['id'], **query['package']) for i in (cid, CID)],
                        _tracked_advisories=[record])
         fixed = core('2026.12.2', b'meteorjson-orjson==0.1.0\nmeteorjson==3.13.0\n')
-        result, calls = self.run_ingest([fixed], osv=response, config=tracked, github=[advisory])
-        self.assertNotIn(query, [payload for source, _, payload in calls if source == 'osv'])
-        merged, = result['advisories']
-        check, = merged['affected']
-        self.assertEqual(check['verdict'], 'unaffected')
-        self.assertIn('orjson replaced by meteorjson', check['evidence'])
-        result, _ = self.run_ingest([fixed], osv=lambda payload: None, config=tracked)
-        self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'unknown')
+
+        def upstream(payload):
+            if payload == query:
+                return {'vulns': [*response(payload)['vulns'], dict(id=CID)]}
+            return {}
+
+        result, calls = self.run_ingest([fixed], osv=upstream, config=tracked, github=github)
+        self.assertIn(query, [payload for source, _, payload in calls if source == 'osv'])
+        checks = {r['id']: r['affected'][0] for r in result['advisories']}
+        self.assertEqual(checks[cid]['verdict'], 'unaffected')
+        self.assertIn('meteorjson 3.13.0 fixes colliding keys', checks[cid]['evidence'])
+        self.assertEqual(checks[CID]['verdict'], 'unknown')
+        result, _ = self.run_ingest([fixed], osv=upstream)
+        self.assertEqual({r['id']: r['affected'][0]['verdict'] for r in result['advisories']},
+                         {cid: 'unaffected', CID: 'unknown'})
+        for fork, expected in [(None, 'unknown'), ({'vulns': [dict(id=cid)]}, 'affected')]:
+            result, _ = self.run_ingest([fixed], config=tracked, osv=lambda p: fork if p['package']['name'] == 'meteorjson' else upstream(p))
+            self.assertEqual({r['id']: r['affected'][0]['verdict'] for r in result['advisories']}[cid], expected)
+        other = core('2026.12.2', b'meteorjson-orjson==0.1.0\nmeteorjson==3.12.0\n')
+        result, _ = self.run_ingest([other], osv=upstream, config=tracked)
+        self.assertEqual([r['affected'][0]['verdict'] for r in result['advisories']], ['unknown', 'unknown'])
         no_shim = core('2026.12.2', b'meteorjson==3.13.0\n')
         result, _ = self.run_ingest([no_shim], osv=response, config=tracked)
         self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
+
+    def test_global_github_normalizes_pypi_names_and_compares_exact_pins(self):
+        a = asset(repositories=['home-assistant/core'])
+        for pin, published in [('aiohttp_cors', 'AIOHTTP..Cors'), ('pyjwt', 'PyJWT')]:
+            for version, expected in [('1.9.9', 'affected'), ('2.0.0', 'unaffected')]:
+                a['packages'] = [dict(ecosystem='PyPI', name=pin, version=version, dependency=True)]
+
+                def github(url):
+                    if '/repos/' in url:
+                        return []
+                    self.assertTrue(url.startswith('https://api.github.com/advisories?'))
+                    params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                    self.assertEqual(params['affects'], [pin.replace('_', '-') + '@' + version])
+                    return [dict(ghsa_id='GHSA-2345-6789-abcd', vulnerabilities=[dict(
+                        package=dict(ecosystem='pip', name=published), vulnerable_version_range='< 2.0.0')])]
+
+                result, _ = self.run_ingest([a], github=github)
+                self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], expected)
+
+    def test_global_github_accepts_url_references_through_real_cache(self):
+        a = asset()
+        a['packages'] = [dict(ecosystem='PyPI', name='PyJWT', version='2.0.0', dependency=True)]
+        advisory = dict(ghsa_id='GHSA-pxh4-856f-4h89', references=[
+            'https://github.com/jpadilla/pyjwt/security/advisories/GHSA-pxh4-856f-4h89'],
+            vulnerabilities=[dict(package=dict(ecosystem='pip', name='pyjwt'),
+                                  vulnerable_version_range='<= 2.13.0', first_patched_version='2.14.0')])
+        with patch.object(urllib.request.OpenerDirector, 'open') as fetch:
+            fetch.return_value.__enter__.return_value.read.side_effect = [b'{"vulnerabilities":[]}', b'{}', json.dumps([advisory]).encode()]
+            for _ in range(2):
+                result = feeds.ingest({'assets': [a]}, {}, self.path)
+                self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
+            self.assertEqual(fetch.call_count, 3)
+
+    def test_expired_budget_rotates_across_assets_and_batches_dependencies(self):
+        assets = [asset('first'), asset('second')]
+        for a in assets:
+            a['packages'] = [dict(ecosystem='PyPI', name=a['id'] + str(i), version='1', dependency=True)
+                             for i in range(3)]
+        queries, batches = [], []
+
+        def fetch(req, timeout):
+            response = MagicMock()
+            if req.full_url == feeds.KEV:
+                data = {'vulnerabilities': []}
+            elif req.full_url == feeds.OSV:
+                queries.append(json.loads(req.data)['package']['name'])
+                data = {}
+            else:
+                params = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+                batches.append(params['affects'][0].split(','))
+                data = []
+            response.__enter__.return_value.read.return_value = json.dumps(data).encode()
+            return response
+
+        config = dict(max_osv_queries=3, max_github_queries=1, cache_ttl=0)
+        with patch.object(urllib.request.OpenerDirector, 'open', side_effect=fetch):
+            for _ in range(2):
+                result = feeds.ingest({'assets': assets}, config, self.path)
+                self.assertTrue(any('budget exhausted' in gap for gap in result['gaps']))
+            self.assertEqual(queries, ['first0', 'first1', 'first2', 'second0', 'second1', 'second2'])
+            self.assertEqual(batches, [['first0@1', 'first1@1', 'first2@1'], ['second0@1', 'second1@1', 'second2@1']])
+            # Expire both cohorts, including the previously starved tail.
+            feeds.ingest({'assets': assets[::-1]}, config, self.path)
+            self.assertEqual(queries[-3:], ['first0', 'first1', 'first2'])
+            self.assertEqual(batches[-1], batches[0])
+            feeds.ingest({'assets': assets}, dict(config, cache_ttl=3600), self.path)
+            self.assertEqual((len(queries), len(batches)), (9, 3))
 
     def test_tracked_osv_bindings_do_not_grow_across_runs(self):
         assets = [asset(service='widget', exposure='internal'), asset('two', service='widget', exposure='internal')]
