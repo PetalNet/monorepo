@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import feeds
+import inventory
 import watcher
 
 CID = 'CVE-2026-99999'
@@ -56,7 +57,7 @@ class FeedTests(unittest.TestCase):
             if source == 'osv':
                 return osv(payload) if callable(osv) else osv or {}
             if source == 'github':
-                return github or []
+                return github(url) if callable(github) else github or []
             self.fail(source)
 
         with patch.object(feeds._Client, 'get', get):
@@ -141,6 +142,263 @@ class FeedTests(unittest.TestCase):
         self.assertEqual('affected', record['affected'][0]['verdict'])
         self.assertTrue(record['kev'])
         self.assertIn('2.0', record['fix'])
+
+    def test_home_assistant_orjson_and_meteorjson_replacement(self):
+        cid = 'CVE-2026-111182'
+        ghsa = 'GHSA-8w9h-qcf8-jg86'
+        query = dict(package=dict(ecosystem='PyPI', name='orjson'), version='3.13.0')
+
+        def response(payload):
+            if payload == query:
+                return {'vulns': [dict(id='PYSEC-2026-4403', aliases=[cid, ghsa])]}
+            return {}
+
+        def core(version, extra=b''):
+            ha = inventory.asset('10.10.10.11', 'home-assistant', 'home-assistant', version)
+            with patch.object(urllib.request, 'urlopen') as fetch:
+                fetch.return_value.__enter__.return_value.read.return_value = b'orjson==3.13.0\npackaging>=23.1\n' + extra
+                inventory.ha_dependencies(ha)
+                self.assertEqual(fetch.call_args.args[0], f'https://raw.githubusercontent.com/home-assistant/core/{version}/requirements.txt')
+            mapping = dict(package_identities=[dict(ecosystem='PyPI', name='homeassistant')], repositories=['home-assistant/core'])
+            for _ in range(2):  # Hourly scans reapply mappings to the daily snapshot.
+                watcher.apply_mappings({'assets': [ha]}, {'asset_mappings': {ha['id']: mapping}})
+            return ha
+
+        old = core('2026.12.1')
+        self.assertEqual([(p['name'], p['version']) for p in old['packages']],
+                         [('homeassistant', '2026.12.1'), ('orjson', '3.13.0')])
+        result, _ = self.run_ingest([old], osv=response)
+        record, = result['advisories']
+        self.assertEqual(record['id'], cid)
+        self.assertEqual(record['affected'][0]['verdict'], 'affected')
+        self.assertEqual(record['affected'][0]['asset_id'], old['id'])
+        advisory = dict(ghsa_id=ghsa, vulnerabilities=[dict(package=dict(ecosystem='pip', name='orjson'),
+                                                           vulnerable_version_range='>= 2.0.10, <= 3.13.0')])
+
+        def github(url):
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.path == '/repos/home-assistant/core/security-advisories':
+                return []
+            self.assertEqual(parsed.path, '/advisories')
+            params = urllib.parse.parse_qs(parsed.query)
+            self.assertEqual(params['ecosystem'], ['pip'])
+            self.assertIn('orjson@3.13.0', params['affects'][0].split(','))
+            return [advisory]
+
+        result, _ = self.run_ingest([old], github=github)
+        self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
+
+        tracked = dict(_tracked_osv=[dict(advisory=i, asset=old['id'], **query['package']) for i in (cid, CID)],
+                       _tracked_advisories=[record])
+        fixed = core('2026.12.2', b'meteorjson-orjson==0.1.0\nmeteorjson==3.13.0\n')
+
+        def upstream(payload):
+            if payload == query:
+                return {'vulns': [*response(payload)['vulns'], dict(id=CID)]}
+            return {}
+
+        result, calls = self.run_ingest([fixed], osv=upstream, config=tracked, github=github)
+        self.assertIn(query, [payload for source, _, payload in calls if source == 'osv'])
+        checks = {r['id']: r['affected'][0] for r in result['advisories']}
+        self.assertEqual(checks[cid]['verdict'], 'unaffected')
+        self.assertIn('meteorjson 3.13.0 fixes colliding keys', checks[cid]['evidence'])
+        self.assertEqual(checks[CID]['verdict'], 'unknown')
+        result, _ = self.run_ingest([fixed], osv=upstream)
+        self.assertEqual({r['id']: r['affected'][0]['verdict'] for r in result['advisories']},
+                         {cid: 'unaffected', CID: 'unknown'})
+        for fork, expected in [(None, 'unknown'), ({'vulns': [dict(id=cid)]}, 'affected')]:
+            result, _ = self.run_ingest([fixed], config=tracked, osv=lambda p: fork if p['package']['name'] == 'meteorjson' else upstream(p))
+            self.assertEqual({r['id']: r['affected'][0]['verdict'] for r in result['advisories']}[cid], expected)
+        other = core('2026.12.2', b'meteorjson-orjson==0.1.0\nmeteorjson==3.12.0\n')
+        result, _ = self.run_ingest([other], osv=upstream, config=tracked)
+        self.assertEqual([r['affected'][0]['verdict'] for r in result['advisories']], ['unknown', 'unknown'])
+        no_shim = core('2026.12.2', b'meteorjson==3.13.0\n')
+        result, _ = self.run_ingest([no_shim], osv=response, config=tracked)
+        self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
+
+    def test_global_github_normalizes_pypi_names_and_compares_exact_pins(self):
+        a = asset(repositories=['home-assistant/core'])
+        for pin, published in [('aiohttp_cors', 'AIOHTTP..Cors'), ('pyjwt', 'PyJWT')]:
+            for version, expected in [('1.9.9', 'affected'), ('2.0.0', 'unaffected')]:
+                a['packages'] = [dict(ecosystem='PyPI', name=pin, version=version, dependency=True)]
+
+                def github(url):
+                    if '/repos/' in url:
+                        return []
+                    self.assertTrue(url.startswith('https://api.github.com/advisories?'))
+                    params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                    self.assertEqual(params['affects'], [pin.replace('_', '-') + '@' + version])
+                    return [dict(ghsa_id='GHSA-2345-6789-abcd', vulnerabilities=[dict(
+                        package=dict(ecosystem='pip', name=published), vulnerable_version_range='< 2.0.0')])]
+
+                result, _ = self.run_ingest([a], github=github)
+                self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], expected)
+
+    def test_global_github_accepts_url_references_through_real_cache(self):
+        a = asset()
+        a['packages'] = [dict(ecosystem='PyPI', name='PyJWT', version='2.0.0', dependency=True)]
+        advisory = dict(ghsa_id='GHSA-pxh4-856f-4h89', references=[
+            'https://github.com/jpadilla/pyjwt/security/advisories/GHSA-pxh4-856f-4h89'],
+            vulnerabilities=[dict(package=dict(ecosystem='pip', name='pyjwt'),
+                                  vulnerable_version_range='<= 2.13.0', first_patched_version='2.14.0')])
+        with patch.object(urllib.request.OpenerDirector, 'open') as fetch:
+            fetch.return_value.__enter__.return_value.read.side_effect = [b'{"vulnerabilities":[]}', b'{}', json.dumps([advisory]).encode()]
+            for _ in range(2):
+                result = feeds.ingest({'assets': [a]}, {}, self.path)
+                self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'affected')
+            self.assertEqual(fetch.call_count, 3)
+
+    def test_github_only_pyjwt_findings_need_complete_upgrade_check(self):
+        # Relevant fields from GitHub's global affects=pyjwt@2.0.0 response.
+        rows = [
+            ('GHSA-pxh4-856f-4h89', None, '<= 2.13.0'),
+            ('GHSA-jwrc-g2q2-pq5p', 'CVE-2026-102270', '<= 2.13.0'),
+            ('GHSA-2gx3-rcp4-g85q', 'CVE-2026-101917', '<= 2.13.0'),
+            ('GHSA-xgmm-8j9v-c9wx', 'CVE-2026-48526', '< 2.13.0'),
+            ('GHSA-fhv5-28vv-h8m8', 'CVE-2026-48524', '>= 2.0.0, <= 2.12.1'),
+            ('GHSA-ffqj-6fqr-9h24', 'CVE-2022-29217', '>= 1.5.0, < 2.4.0'),
+        ]
+        hits = [dict(ghsa_id=ghsa, cve_id=cve_id, vulnerabilities=[dict(
+            package=dict(ecosystem='pip', name='pyjwt'), vulnerable_version_range=bounds)])
+                for ghsa, cve_id, bounds in rows]
+        a = asset(service='ha', exposure='internet')
+        at = watcher.now()
+        inv = dict(assets=[a], collected_at=at, gaps=[])
+        db = watcher.database(self.path / 'github.sqlite')
+        self.addCleanup(db.close)
+
+        def scan(version, response):
+            a['packages'] = [dict(ecosystem='PyPI', name='PyJWT', version=version, dependency=True)] if version else []
+            config = {'_tracked_advisories': [json.loads(r[0]) for r in db.execute('SELECT payload FROM advisories')],
+                      '_tracked_github': [dict(r) for r in db.execute('SELECT * FROM github_tracking')]}
+
+            def github(url):
+                self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['affects'], ['pyjwt@' + version])
+                return response
+
+            result, _ = self.run_ingest([a], github=github, osv={}, config=config)
+            return watcher.reconcile(db, inv, result, at, emit_digest=False)
+
+        self.assertEqual(scan('2.0.0', hits)['opened'], 6)
+        self.assertEqual(db.execute('SELECT count(*) FROM osv_tracking').fetchone()[0], 0)
+        self.assertEqual(db.execute('SELECT count(*) FROM github_tracking').fetchone()[0], 6)
+        for version, response in [(None, []), ('2.14.0', None), ('2.14.0', [{}]), ('2.14.0', hits[:1] * 100)]:
+            self.assertEqual(scan(version, response)['closed'], 0)
+        self.assertEqual(scan('2.14.0', [])['closed'], 6)
+        self.assertTrue(all('PyPI/pyjwt@2.14.0' in row['evidence'] for row in watcher.report(db)['items']))
+        self.assertEqual(scan('2.0.0', hits)['opened'], 6)
+
+    def test_failed_refresh_does_not_make_empty_github_page_fresh(self):
+        a = asset()
+        a['packages'] = [dict(ecosystem='PyPI', name='widget', version='2', dependency=True)]
+        config = dict(_tracked_github=[dict(advisory=CID, asset=a['id'], name='widget')])
+        with patch.object(urllib.request.OpenerDirector, 'open') as fetch:
+            page = fetch.return_value.__enter__.return_value
+            page.headers = {}
+            page.read.side_effect = [b'{"vulnerabilities": []}', b'{}', b'[]']
+            result = feeds.ingest({'assets': [a]}, config, self.path)
+            self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'unaffected')
+            cached = next(p for p in self.path.glob('*.json') if p.read_text() == '[]')
+            os.utime(cached, (1, 1))
+            fetch.side_effect = OSError
+            for _ in range(2):
+                result = feeds.ingest({'assets': [a]}, config, self.path)
+                self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], 'unknown')
+                self.assertEqual(cached.stat().st_mtime, 1)
+
+    def test_global_cursor_survives_cache_and_budget_limit(self):
+        a = asset()
+        a['packages'] = [dict(ecosystem='PyPI', name='widget', version='1', dependency=True)]
+        config = dict(max_github_queries=1, _tracked_github=[dict(advisory=CID, asset=a['id'], name='widget')])
+        urls = []
+
+        def fetch(req, timeout):
+            response = MagicMock()
+            page = response.__enter__.return_value
+            page.headers = {}
+            if req.full_url == feeds.KEV:
+                data = {'vulnerabilities': []}
+            elif req.full_url == feeds.OSV:
+                data = {}
+            else:
+                urls.append(req.full_url)
+                if len(urls) == 1:
+                    page.headers['Link'] = '<https://api.github.com/advisories?after=abc%2B%3D>; rel="next"'
+                    data = [dict(withdrawn_at='2026-01-01')] * 100
+                else:
+                    data = [dict(cve_id=CID, vulnerabilities=[dict(package=dict(ecosystem='pip', name='widget'),
+                                                                  vulnerable_version_range='< 2')])]
+            page.read.return_value = json.dumps(data).encode()
+            return response
+
+        with patch.object(urllib.request.OpenerDirector, 'open', side_effect=fetch):
+            for expected in ['unknown', 'affected', 'affected']:
+                result = feeds.ingest({'assets': [a]}, config, self.path)
+                self.assertEqual(result['advisories'][0]['affected'][0]['verdict'], expected)
+        self.assertEqual(len(urls), 2)
+        self.assertEqual(urls[1], urls[0] + '&after=abc%2B%3D')
+
+    def test_failed_first_request_does_not_starve_unattempted_keys(self):
+        assets = [asset('broken'), asset('healthy')]
+        for a in assets:
+            a['packages'] = [dict(ecosystem='PyPI', name=a['id'], version='1', dependency=True)]
+        attempts = []
+
+        def fetch(req, timeout):
+            response = MagicMock()
+            if req.full_url == feeds.KEV:
+                data = {'vulnerabilities': []}
+            else:
+                osv = req.full_url == feeds.OSV
+                name = (json.loads(req.data)['package']['name'] if osv else
+                        urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)['affects'][0].split('@')[0])
+                attempts.append(('osv' if osv else 'github', name))
+                if name == 'broken':
+                    raise OSError
+                data = {} if osv else []
+            response.__enter__.return_value.headers = {}
+            response.__enter__.return_value.read.return_value = json.dumps(data).encode()
+            return response
+
+        with patch.object(urllib.request.OpenerDirector, 'open', side_effect=fetch):
+            for _ in range(2):
+                feeds.ingest({'assets': assets}, dict(max_osv_queries=1, max_github_queries=1), self.path)
+        self.assertEqual(attempts, [('osv', 'broken'), ('github', 'broken'), ('osv', 'healthy'), ('github', 'healthy')])
+
+    def test_expired_budget_rotates_across_assets_and_batches_dependencies(self):
+        assets = [asset('first'), asset('second')]
+        for a in assets:
+            a['packages'] = [dict(ecosystem='PyPI', name=a['id'] + str(i), version='1', dependency=True)
+                             for i in range(3)]
+        queries, batches = [], []
+
+        def fetch(req, timeout):
+            response = MagicMock()
+            if req.full_url == feeds.KEV:
+                data = {'vulnerabilities': []}
+            elif req.full_url == feeds.OSV:
+                queries.append(json.loads(req.data)['package']['name'])
+                data = {}
+            else:
+                params = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+                batches.append(params['affects'][0].split(','))
+                data = []
+            response.__enter__.return_value.read.return_value = json.dumps(data).encode()
+            return response
+
+        config = dict(max_osv_queries=3, max_github_queries=1, cache_ttl=0)
+        with patch.object(urllib.request.OpenerDirector, 'open', side_effect=fetch):
+            for _ in range(2):
+                result = feeds.ingest({'assets': assets}, config, self.path)
+                self.assertTrue(any('budget exhausted' in gap for gap in result['gaps']))
+            self.assertEqual(queries, ['first0', 'first1', 'first2', 'second0', 'second1', 'second2'])
+            self.assertEqual(batches, [['first0@1', 'first1@1', 'first2@1'], ['second0@1', 'second1@1', 'second2@1']])
+            # Expire both cohorts, including the previously starved tail.
+            feeds.ingest({'assets': assets[::-1]}, config, self.path)
+            self.assertEqual(queries[-3:], ['first0', 'first1', 'first2'])
+            self.assertEqual(batches[-1], batches[0])
+            feeds.ingest({'assets': assets}, dict(config, cache_ttl=3600), self.path)
+            self.assertEqual((len(queries), len(batches)), (9, 3))
 
     def test_tracked_osv_bindings_do_not_grow_across_runs(self):
         assets = [asset(service='widget', exposure='internal'), asset('two', service='widget', exposure='internal')]
