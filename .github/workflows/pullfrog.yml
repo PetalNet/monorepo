@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Run agent
-        uses: pullfrog/pullfrog@b11d5d102880961dfd3efc685383784cf8d14b09 # v0.1.173
+        uses: pullfrog/pullfrog@db7757e033ccb314214c62e07d5edf1ab7b89fb9 # v0.1.176
         with:
           prompt: ${{ inputs.prompt }}
           # local: Codex CLI agent on GPT Sol (openai/gpt-6.1-sol), read-only
