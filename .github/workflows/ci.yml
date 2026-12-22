@@ -209,7 +209,7 @@ jobs:
         run: rustup toolchain install && rustup component add rustfmt clippy
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
       - uses: $/.github/actions/setup-turbo
       - parallel:
           - run: turbo --skip-infer run fmt:check check lint test --filter=agent-manager
@@ -237,7 +237,7 @@ jobs:
         run: rustup toolchain uninstall stable && rustup toolchain install && rustup component add rustfmt clippy
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
       - uses: $/.github/actions/setup-turbo
       - run: turbo --skip-infer run fmt:check --filter='courier*'
       # The courier package's remaining tasks cover all five courier crates in one Cargo invocation
