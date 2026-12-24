@@ -129,6 +129,10 @@ def database(path: Path) -> sqlite3.Connection:
             advisory TEXT NOT NULL, asset TEXT NOT NULL, ecosystem TEXT NOT NULL, name TEXT NOT NULL,
             PRIMARY KEY(advisory, asset, ecosystem, name)
         );
+        CREATE TABLE IF NOT EXISTS github_tracking (
+            advisory TEXT NOT NULL, asset TEXT NOT NULL, name TEXT NOT NULL,
+            PRIMARY KEY(advisory, asset, name)
+        );
         CREATE TABLE IF NOT EXISTS items (
             advisory TEXT NOT NULL, asset TEXT NOT NULL, status TEXT NOT NULL,
             opened TEXT NOT NULL, checked TEXT NOT NULL, evidence TEXT NOT NULL,
@@ -153,6 +157,8 @@ def enqueue(db: sqlite3.Connection, key: str, body: str, at: str) -> None:
 
 def alert(advisory: dict, asset: dict, status: str, evidence: str, replay: bool) -> str:
     prefix = "[REPLAY: test inventory, not a live lab finding]\n" if replay else ""
+    if status == "open" and asset["exposure"] == "internet":
+        prefix += "URGENT: "
     policy = "Patch promptly through Derek/compose with health check and rollback; major upgrades require owner action."
     if "eli" in asset.get("owner", "").lower() or asset["host"] == "proxmox" or re.search(
         r"postgres|mariadb|mysql|mongodb|proxmox|truenas", asset["product"], re.I
@@ -193,7 +199,8 @@ def reconcile(db: sqlite3.Connection, inventory: dict, ingestion: dict,
             prior["affected"].extend(incoming.get("affected", []))
             prior["kev"] = prior.get("kev", False) or incoming.get("kev", False)
             prior["aliases"] = sorted(set(prior["aliases"] + aliases))
-            prior.setdefault("osv_bindings", []).extend(incoming.get("osv_bindings", []))
+            for key in ("osv_bindings", "github_bindings"):
+                prior.setdefault(key, []).extend(incoming.get(key, []))
         else:
             merged[identifier] = {**incoming, "id": identifier, "aliases": aliases,
                                   "affected": list(incoming.get("affected", []))}
@@ -206,6 +213,9 @@ def reconcile(db: sqlite3.Connection, inventory: dict, ingestion: dict,
             for binding in advisory.get("osv_bindings", []):
                 db.execute("INSERT OR IGNORE INTO osv_tracking VALUES (?, ?, ?, ?)",
                            (identifier, binding["asset_id"], binding["ecosystem"], binding["name"]))
+            for binding in advisory.get("github_bindings", []):
+                db.execute("INSERT OR IGNORE INTO github_tracking VALUES (?, ?, ?)",
+                           (identifier, binding["asset_id"], binding["name"]))
             checks: dict[str, list[dict]] = {}
             for check in advisory.get("affected", []):
                 if check["asset_id"] not in assets:
@@ -331,7 +341,8 @@ def apply_mappings(inventory: dict, config: dict) -> None:
                 for key, target in (("package_identities", "packages"),
                                     ("vendor_package_identities", "vendor_packages")):
                     if mapping.get(key):
-                        asset[target] = [{**identity, "version": version} for identity in mapping[key]]
+                        dependencies = [p for p in asset.get(target, []) if p.get("dependency")]
+                        asset[target] = [{**identity, "version": version} for identity in mapping[key]] + dependencies
             if mapping.get("cpe_identity"):
                 identity = mapping["cpe_identity"]
                 if not re.fullmatch(r"[aoh]:[a-z0-9_.-]+:[a-z0-9_.-]+", identity):
@@ -396,6 +407,7 @@ def main() -> None:
             from feeds import ingest
             config["_tracked_advisories"] = [json.loads(r[0]) for r in db.execute("SELECT payload FROM advisories")]
             config["_tracked_osv"] = [dict(r) for r in db.execute("SELECT * FROM osv_tracking")]
+            config["_tracked_github"] = [dict(r) for r in db.execute("SELECT * FROM github_tracking")]
             ingestion = ingest(inventory, config, state / "cache")
         overlay_vendor_rules(ingestion, inventory, config.get("vendor_rules", []))
         write_json(state / "ingestion.json", ingestion)
