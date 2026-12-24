@@ -174,7 +174,7 @@ catalogs:
     lucide: ^1.68.0
     nanoid: ^6.0.0
     opentype.js: ^2.0.0
-    three: ^0.187.0
+    three: ^0.188.0
     qrcode: ^1.5.4
     remark: ^15.0.1
     remark-breaks: ^4.0.0
