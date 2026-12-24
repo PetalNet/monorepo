@@ -63,7 +63,7 @@
 			"onFail": "download"
 		}
 	},
-	"packageManager": "pnpm@12.26.0",
+	"packageManager": "pnpm@12.30.1",
 	"typesync": {
 		"ignoreProjects": [
 			"apps/app-store",
