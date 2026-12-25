@@ -6,7 +6,7 @@
 # pnpm-lock.yaml must be in the context for install to resolve anything.
 
 # Stage 1: Build
-FROM node:26.15.0-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS build
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 
 # Pinned to the root package.json `packageManager` field, not @latest.
 RUN npm install -g pnpm@11.11.0
@@ -46,7 +46,7 @@ RUN pnpm deploy --filter=@petalnet/collegemap --prod --ignore-scripts --config.i
 RUN node apps/collegemap/docker/resolve-runtime-manifest.ts /out /repo/apps/collegemap/node_modules
 
 # Stage 2: Runtime
-FROM node:26.15.0-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 WORKDIR /app
 
