@@ -1,6 +1,6 @@
 # Build from the monorepo root:
 # docker build -f apps/chaos/Dockerfile --build-arg MONOREPO_SHA="$SHA" -t "chaos:$SHA" .
-FROM node:26.15.0-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS build
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 
 RUN npm install -g pnpm@12.21.0
 WORKDIR /repo
@@ -10,7 +10,7 @@ WORKDIR /repo/apps/chaos
 RUN pnpm exec svelte-kit sync && pnpm build
 
 # adapter-node bundles every dependency, so the runtime image needs no node_modules.
-FROM node:26.15.0-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 ARG MONOREPO_SHA=unknown
 LABEL org.opencontainers.image.source=https://github.com/PetalNet/monorepo
 LABEL org.opencontainers.image.revision=$MONOREPO_SHA
