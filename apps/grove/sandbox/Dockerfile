@@ -2,7 +2,7 @@
 # Claude Code binary. Grove starts one container per thread from it (Docker-outside-of-Docker)
 # and mounts the account's volume, which holds only its `claude setup-token` token, read-only at
 # /grove-account; the login never enters the image.
-FROM node:26-bookworm-slim@sha256:f17bfa4486587c0d959128f65173bdf7f93bec87814d18c01e9dfd45c8f6d748
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 
 ARG CLAUDE_CODE_VERSION=2.1.337
 
