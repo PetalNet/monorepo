@@ -1,0 +1,15 @@
+{
+  "name": "petalnet",
+  "owner": {
+    "name": "PetalNet"
+  },
+  "description": "PetalNet's shared Claude Code skills, as an installable plugin.",
+  "plugins": [
+    {
+      "name": "monorepo-skills",
+      "source": "./skills",
+      "version": "0.1.0",
+      "description": "PetalNet's shared Claude Code skills, grown from real work across our repos."
+    }
+  ]
+}
