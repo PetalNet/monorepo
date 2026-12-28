@@ -22,6 +22,7 @@ Before finishing:
   easy, common mistake.
 - Don't claim something exists (a screenshot, a feature, a benchmark) that isn't actually in the repo yet.
 - If you're not sure a claim is still accurate — something that depends on a process you didn't verify, a status
-  you're inferring rather than confirming — say so plainly instead of stating it as fact, the same way you'd
-  flag an open question to the person you're handing the work to.
+  you're inferring rather than confirming — don't write the uncertainty into the README itself; readers are
+  deciding whether to use the thing, not debugging it with you. Either verify it, cut the claim, or flag it to
+  whoever's reviewing the change so a human resolves it before it ships.
 - Keep the change scoped to the docs. Don't re-run builds or touch code just because you're in the repo.
