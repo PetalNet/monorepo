@@ -1,4 +1,5 @@
 import type { Activity, Hidden, Person, Place, SubjectState } from "../schema.ts";
+import { excerpt } from "./excerpt.ts";
 import {
 	agents,
 	noiseReasons,
@@ -26,12 +27,14 @@ interface EventBase {
 
 export type Event = EventBase &
 	(
-		| { readonly kind: "commits"; readonly oid: string }
+		| { readonly kind: "commits"; readonly oid: string; readonly headline: string }
 		| { readonly kind: "force_push"; readonly before: string; readonly after: string }
 		| {
 				readonly kind: "comment" | "approved" | "changes_requested" | "reviewed";
-				/** What they wrote, inline review comments included. */
+				/** The Markdown they wrote, inline review comments included. */
 				readonly body: string;
+				/** GitHub's rendering of `body`. */
+				readonly html: string;
 		  }
 		| {
 				readonly kind:
@@ -137,7 +140,8 @@ const calledOn = (notification: Notification, subject: Subject, login: string) =
 
 	if (
 		news.some(
-			(event) => "body" in event && (subject.author?.login === login || mention.test(event.body)),
+			(event) =>
+				"body" in event && (subject.author?.login === login || mention.test(written(event.body))),
 		)
 	) {
 		return true;
@@ -163,7 +167,7 @@ const settles = (event: Event) =>
 	event.kind === "merged" ||
 	event.kind === "closed" ||
 	event.kind === "ready" ||
-	(event.kind === "approved" && event.body === "");
+	(event.kind === "approved" && written(event.body) === "");
 
 /** What people did after I approved, or null when my latest verdict is not an approval. */
 const afterApproval = (subject: Subject, login: string) => {
@@ -259,18 +263,8 @@ export const place = (
 const plural = (count: number, noun: string) =>
 	count === 1 ? `a ${noun}` : `${count.toString()} ${noun}s`;
 
-const excerpt = (body: string) => {
-	const text = body.replace(/\s+/g, " ").trim();
-
-	if (text === "") {
-		return null;
-	}
-
-	return text.length > 160 ? `${text.slice(0, 159).trimEnd()}…` : text;
-};
-
 /** The words someone wrote, without the Markdown around them or the text they quoted. */
-export const written = (markdown: string) =>
+const written = (markdown: string) =>
 	markdown
 		// A space, so what is left on either side cannot join into another marker.
 		.replace(/<!--.*?(?:-->|$)/gs, " ")
@@ -344,7 +338,8 @@ const describe = (
 			actor: last.actor && toPerson(last.actor, login),
 			url: last.url,
 			at: last.at,
-			excerpt: "body" in last ? excerpt(last.body) : null,
+			excerpt: "body" in last ? excerpt(last.html, last.url) : null,
+			commits: [],
 		};
 
 		switch (last.kind) {
@@ -382,7 +377,16 @@ const describe = (
 						: `${subject.url}/commits`;
 				}
 
-				return [{ ...base, text: `pushed ${plural(group.length, "commit")}`, url }];
+				return [
+					{
+						...base,
+						text: `pushed ${plural(group.length, "commit")}`,
+						url,
+						commits: group
+							.filter((event) => event.kind === "commits")
+							.map(({ oid, headline, url: page }) => ({ oid, headline, url: page })),
+					},
+				];
 			}
 
 			case "comment":

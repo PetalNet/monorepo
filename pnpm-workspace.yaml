@@ -188,6 +188,7 @@ catalogs:
     remark-html: ^16.0.1
     remark-parse: ^11.0.0
     remark-rehype: ^11.1.2
+    rehype-parse: ^9.0.1
     rehype-sanitize: ^6.0.0
     rehype-stringify: ^10.0.1
     sortablejs: ^1.15.6

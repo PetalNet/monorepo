@@ -36,7 +36,12 @@ export const Activity = Schema.Struct({
 	/** Where to see it. Force-pushes point at this app's interdiff page. */
 	url: Schema.String,
 	at: Schema.String,
+	/** The start of what they wrote, as sanitized HTML. */
 	excerpt: Schema.NullOr(Schema.String),
+	/** What a push added, oldest first. */
+	commits: Schema.Array(
+		Schema.Struct({ oid: Schema.String, headline: Schema.String, url: Schema.String }),
+	),
 });
 export type Activity = typeof Activity.Type;
 

@@ -5,7 +5,6 @@ import {
 	ampThreadsIn,
 	place as placeOf,
 	withUnchanged,
-	written,
 	type Event,
 	type Notification,
 	type Subject,
@@ -44,8 +43,9 @@ const comment = (login: string, at: string, body = "words"): Event => ({
 	kind: "comment",
 	at,
 	actor: person(login),
-	url: `#${at}`,
+	url: `https://github.com/${strict}/pull/1#${at}`,
 	body,
+	html: `<p>${body}</p>`,
 });
 const commit = (oid: string, at: string): Event => ({
 	kind: "commits",
@@ -53,6 +53,7 @@ const commit = (oid: string, at: string): Event => ({
 	actor: person("author"),
 	url: `#${oid}`,
 	oid,
+	headline: `commit ${oid}`,
 });
 const forcePush = (before: string, after: string, at: string): Event => ({
 	kind: "force_push",
@@ -68,7 +69,14 @@ const review = (
 	login: string,
 	at: string,
 	body = "",
-): Event => ({ kind, at, actor: person(login), url: "", body });
+): Event => ({
+	kind,
+	at,
+	actor: person(login),
+	url: `https://github.com/${strict}/pull/1`,
+	body,
+	html: "",
+});
 const place = (...args: Parameters<typeof placeOf>) => {
 	const result = placeOf(...args);
 
@@ -95,6 +103,7 @@ describe("place", () => {
 		],
 		["an unread mention", { events: [comment("author", day(4), "@me, thoughts?")] }, "inbox"],
 		["a mention I have read", { events: [comment("author", day(2), "@me, thoughts?")] }, "read"],
+		["a quoted mention", { events: [comment("author", day(4), "> @me\n\nsure")] }, "read"],
 		["a mention of a longer name", { events: [comment("author", day(4), "@me-too")] }, "read"],
 		[
 			"the author's answer to me",
@@ -243,7 +252,12 @@ describe("activitySince", () => {
 		expect(fresh).toBe(true);
 
 		expect(activity).toMatchObject([
-			{ actor: { login: "author" }, text: "left 2 comments", excerpt: "latest", url: `#${day(5)}` },
+			{
+				actor: { login: "author" },
+				text: "left 2 comments",
+				excerpt: "<p>latest</p>",
+				url: `https://github.com/${strict}/pull/1#${day(5)}`,
+			},
 		]);
 	});
 
@@ -305,14 +319,6 @@ describe("activitySince", () => {
 			fresh: false,
 			activity: [{ actor: { login: "other" }, text: "commented" }],
 		});
-	});
-});
-
-describe("written", () => {
-	it("leaves out quotes, hidden comments and Markdown links", () => {
-		expect(written("> @me asked\n\nSee [the docs](https://a.b).\n<!-- x\ny -->")).toBe(
-			"See the docs.",
-		);
 	});
 });
 

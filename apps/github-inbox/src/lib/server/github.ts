@@ -25,7 +25,6 @@ import {
 	spanKey,
 	spansToCheck,
 	withUnchanged,
-	written,
 	type Actor,
 	type Event,
 	type Subject,
@@ -95,6 +94,7 @@ const TimelineNode = Schema.Union([
 		createdAt: Schema.String,
 		author: ActorNode,
 		body: Schema.String,
+		bodyHTML: Schema.String,
 		url: Schema.String,
 	}),
 	Schema.Struct({
@@ -105,9 +105,10 @@ const TimelineNode = Schema.Union([
 		commit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
 		author: ActorNode,
 		body: Schema.String,
+		bodyHTML: Schema.String,
 		url: Schema.String,
 		comments: Schema.Struct({
-			nodes: Schema.Array(Schema.Struct({ body: Schema.String })),
+			nodes: Schema.Array(Schema.Struct({ body: Schema.String, bodyHTML: Schema.String })),
 		}),
 	}),
 	Schema.Struct({
@@ -213,7 +214,7 @@ const PULL = `query($owner: String!, $repo: String!, $number: Int!) {
 
 const FRAGMENTS = `
 fragment Who on Actor { type: __typename login avatarUrl(size: 40) }
-fragment Comment on IssueComment { createdAt author { ...Who } body url }
+fragment Comment on IssueComment { createdAt author { ...Who } body bodyHTML url }
 fragment Assigned on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { login } } }
 fragment Closed on ClosedEvent { createdAt actor { ...Who } }
 fragment Reopened on ReopenedEvent { createdAt actor { ...Who } }
@@ -237,8 +238,8 @@ fragment Pull on PullRequest {
 				createdAt actor { ...Who } beforeCommit { oid } afterCommit { oid }
 			}
 			... on PullRequestReview {
-				submittedAt state commit { oid } author { ...Who } body url
-				comments(first: 20) { nodes { body } }
+				submittedAt state commit { oid } author { ...Who } body bodyHTML url
+				comments(first: 20) { nodes { body bodyHTML } }
 			}
 			... on ReviewRequestedEvent {
 				createdAt actor { ...Who } requestedReviewer { type: __typename ... on User { login } }
@@ -272,7 +273,7 @@ const isIgnored = (node: TimelineNode) =>
 const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[] => {
 	switch (node.type) {
 		case "PullRequestCommit": {
-			const { author, committedDate, oid } = node.commit;
+			const { author, committedDate, message, oid } = node.commit;
 			const name = author?.user?.login ?? author?.name;
 
 			return [
@@ -285,6 +286,7 @@ const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[
 							: null,
 					url: node.url,
 					oid,
+					headline: message.split("\n", 1)[0] ?? "",
 				},
 			];
 		}
@@ -309,7 +311,8 @@ const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[
 					at: node.createdAt,
 					actor: toActor(node.author),
 					url: node.url,
-					body: written(node.body),
+					body: node.body,
+					html: node.bodyHTML,
 				},
 			];
 		case "PullRequestReview":
@@ -326,9 +329,9 @@ const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[
 							actor: toActor(node.author),
 							url: node.url,
 							body: [node.body, ...node.comments.nodes.map((comment) => comment.body)]
-								.map(written)
 								.filter(Boolean)
-								.join("\n"),
+								.join("\n\n"),
+							html: [node, ...node.comments.nodes].map(({ bodyHTML }) => bodyHTML).join(""),
 						},
 					];
 		case "ReviewRequestedEvent":

@@ -34,9 +34,13 @@
 		"@unveil/identity": "catalog:prod",
 		"better-auth": "catalog:",
 		"effect": "catalog:",
+		"rehype-parse": "catalog:prod",
+		"rehype-sanitize": "catalog:prod",
+		"rehype-stringify": "catalog:prod",
 		"svelte": "catalog:prod",
 		"svelte-check": "catalog:dev",
 		"typescript": "catalog:dev",
+		"unified": "catalog:prod",
 		"vite": "catalog:dev",
 		"vitest": "catalog:dev"
 	}
