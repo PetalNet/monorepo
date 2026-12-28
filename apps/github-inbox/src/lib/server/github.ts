@@ -37,6 +37,12 @@ const MAX_PAGES = 10;
 const BATCH = 10;
 /** How far back to look for notifications that were read but not marked as done. */
 const READ_DAYS = 7;
+/**
+ * How long loads reuse what they know about threads that have not changed. GitHub allows 5,000
+ * points an hour, and loading a batch costs about 7. Label changes do not touch the notification,
+ * and picture addresses expire after five minutes, so this ends a poll before they do.
+ */
+const REUSE = "210 seconds";
 /** How long a load waits for git to tell rebases from changes. Later loads know the rest. */
 const REBASE_WAIT = "10 seconds";
 
@@ -44,6 +50,11 @@ export class GitHubError extends Data.TaggedError("GitHubError")<{
 	readonly message: string;
 	readonly cause?: unknown;
 }> {}
+
+const isLimited = ({ headers }: HttpClientResponse.HttpClientResponse) =>
+	"retry-after" in headers || headers["x-ratelimit-remaining"] === "0";
+const limited = () =>
+	new GitHubError({ message: "You reached GitHub's request limit. It resets within the hour" });
 
 const Thread = Schema.Struct({
 	id: Schema.String,
@@ -509,13 +520,8 @@ export class GitHub extends Context.Service<
 						});
 					}
 
-					if (
-						(response.status === 403 || response.status === 429) &&
-						("retry-after" in response.headers || response.headers["x-ratelimit-remaining"] === "0")
-					) {
-						return yield* new GitHubError({
-							message: "You reached GitHub's request limit. It resets within the hour",
-						});
+					if ((response.status === 403 || response.status === 429) && isLimited(response)) {
+						return yield* limited();
 					}
 
 					if (response.status === 403 && request.url.includes("/notifications")) {
@@ -549,7 +555,8 @@ export class GitHub extends Context.Service<
 					Effect.flatMap(execute),
 					Effect.flatMap((response) =>
 						HttpClientResponse.schemaBodyJson(Schema.Struct({ data }))(response).pipe(
-							Effect.mapError(unexpected),
+							// Past the limit, GraphQL answers 200 without data.
+							Effect.mapError((cause) => (isLimited(response) ? limited() : unexpected(cause))),
 						),
 					),
 					Effect.map((body) => body.data),
@@ -638,6 +645,14 @@ export class GitHub extends Context.Service<
 				},
 			);
 
+			/** Subjects by thread and when it last changed, or null where GitHub shows none. */
+			const reusable = yield* Cache.make({
+				// By login: what someone may see is theirs alone.
+				lookup: (_login: string) => Effect.sync(() => new Map<string, Subject | null>()),
+				capacity: 1000,
+				timeToLive: REUSE,
+			});
+
 			const read = (id: string) =>
 				Effect.asVoid(execute(HttpClientRequest.patch(`${API}/notifications/threads/${id}`)));
 			const done = (id: string) =>
@@ -682,17 +697,29 @@ export class GitHub extends Context.Service<
 							subjectNumber(thread) !== null &&
 							!isNoise({ type: thread.subject.type, reason: thread.reason }),
 					);
-					const batches = Array.from({ length: Math.ceil(loadable.length / BATCH) }, (_, index) =>
-						loadable.slice(index * BATCH, (index + 1) * BATCH),
+					const known = yield* Cache.get(reusable, login);
+					const version = (thread: Thread) => `${thread.id} ${thread.updated_at}`;
+					const changed = loadable.filter((thread) => !known.has(version(thread)));
+					const batches = Array.from({ length: Math.ceil(changed.length / BATCH) }, (_, index) =>
+						changed.slice(index * BATCH, (index + 1) * BATCH),
 					);
-					const loaded = new Map(
-						(yield* Effect.forEach(batches, (batch) => subjects(batch, login), {
-							concurrency: 4,
-						})).flat(),
+
+					yield* Effect.forEach(
+						batches,
+						(batch) =>
+							Effect.map(subjects(batch, login), (pairs) => {
+								const answers = new Map(pairs);
+
+								for (const thread of batch) {
+									known.set(version(thread), answers.get(thread.id) ?? null);
+								}
+							}),
+						{ concurrency: 4, discard: true },
 					);
+
 					const same = new Set<string>();
 					const checks = found.flatMap((thread) => {
-						const subject = loaded.get(thread.id);
+						const subject = known.get(version(thread));
 						const [owner = "", repo = ""] = thread.repository.full_name.split("/");
 
 						return subject
@@ -725,7 +752,7 @@ export class GitHub extends Context.Service<
 
 					const hidden: Hidden[] = [];
 					const items = found.flatMap((thread): Item[] => {
-						const fetched = loaded.get(thread.id);
+						const fetched = known.get(version(thread));
 						const subject = fetched ? withUnchanged(fetched, same) : null;
 						const repo = thread.repository.full_name;
 						const placed = place(

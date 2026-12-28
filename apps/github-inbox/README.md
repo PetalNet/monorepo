@@ -4,6 +4,8 @@ GitHub notifications that say what happened: who pushed, commented, reviewed or 
 
 New commits link to their pages on GitHub. Comments show their first few lines, with quotes left out. Pictures load through GitHub, as they do there. Pull requests whose commits name an Amp thread get a button that opens it.
 
+The page checks GitHub every minute, even in a hidden tab, and shows what arrived without a reload. It loads a thread again when it changed, or about every four minutes, so a label change can take that long to show. That leaves room for about 450 threads within the 5,000 GraphQL points GitHub gives each person an hour. Every tool a person uses shares those points.
+
 Marking a notification as read or done here does the same on GitHub. Following a link marks it as read.
 
 ## Hidden notifications

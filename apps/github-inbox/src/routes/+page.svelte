@@ -30,15 +30,15 @@
 	const query = getInbox();
 	// A failed refresh keeps the last list on screen instead of replacing the page with an error.
 	const inbox = $derived(query.current ?? (await query));
-	// GitHub asks clients to poll no faster than once a minute.
+	// Hidden tabs keep up too. GitHub asks clients to poll no faster than once a minute.
 	$effect(() => {
+		const timer = setInterval(() => void query.refresh(), 60_000);
+		// Browsers may put the timer of a hidden tab to sleep.
 		const refresh = () => {
 			if (document.visibilityState === "visible") {
 				void query.refresh();
 			}
 		};
-
-		const timer = setInterval(refresh, 60_000);
 
 		document.addEventListener("visibilitychange", refresh);
 
