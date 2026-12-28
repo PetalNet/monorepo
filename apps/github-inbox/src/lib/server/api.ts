@@ -76,8 +76,9 @@ export const api = createServer({
 	title: "GitHub Inbox API",
 	version: "1.0.0",
 	basePath: "/api",
-	services: Layer.merge(Interdiffs.layer(githubConfig), Scans.layer).pipe(
+	services: Scans.layer.pipe(
 		Layer.provideMerge(GitHub.layer),
+		Layer.provide(Interdiffs.layer(githubConfig)),
 		Layer.provide([FetchHttpClient.layer, NodeServices.layer]),
 		Layer.merge(authLayer),
 	),
@@ -150,7 +151,7 @@ export const api = createServer({
 			path: "/repos/:owner/:repo/pulls/:number/interdiff",
 			input: InterdiffQuery,
 			output: Interdiff,
-			handler: (query) => Effect.flatMap(Interdiffs, (interdiffs) => interdiffs.load(query)),
+			handler: (query) => Effect.flatMap(GitHub, (github) => github.interdiff(query)),
 			errors,
 		}),
 	],

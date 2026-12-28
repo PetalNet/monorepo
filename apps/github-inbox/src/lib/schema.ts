@@ -4,6 +4,8 @@ export const ActivityKind = Schema.Literals([
 	"opened",
 	"commits",
 	"force_push",
+	/** A force-push that left the pull request's own changes as they were. */
+	"rebase",
 	"comment",
 	"approved",
 	"changes_requested",
@@ -63,6 +65,8 @@ export const Item = Schema.Struct({
 	unread: Schema.Boolean,
 	author: Schema.NullOr(Person),
 	ampThreads: Schema.Array(Schema.String),
+	/** The interdiff from the commit I last reviewed, when the changes differ from what I saw. */
+	sinceReview: Schema.NullOr(Schema.String),
 	updatedAt: Schema.String,
 	place: Place,
 	/** Newest first. */

@@ -1,9 +1,19 @@
 import type { GitHubInput } from "@unveil/identity/providers/github";
-import { Clock, Context, Data, Effect, Layer, Match, Schema } from "effect";
+import { Cache, Clock, Context, Data, Effect, Exit, Fiber, Layer, Match, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import type { Cleared, ClearRequest, Hidden, Inbox, Item, SubjectState } from "../schema.ts";
+import type {
+	Cleared,
+	ClearRequest,
+	Hidden,
+	Inbox,
+	Interdiff,
+	InterdiffQuery,
+	Item,
+	SubjectState,
+} from "../schema.ts";
 import { CurrentUser } from "./current-user.ts";
+import { type GitError, Interdiffs } from "./interdiff.ts";
 import { ignoredComments, strictRepos } from "./rules.ts";
 import {
 	activitySince,
@@ -11,6 +21,10 @@ import {
 	isNoise,
 	toPerson,
 	place,
+	sinceReviewUrl,
+	spanKey,
+	spansToCheck,
+	withUnchanged,
 	written,
 	type Actor,
 	type Event,
@@ -24,6 +38,8 @@ const MAX_PAGES = 10;
 const BATCH = 10;
 /** How far back to look for notifications that were read but not marked as done. */
 const READ_DAYS = 7;
+/** How long a load waits for git to tell rebases from changes. Later loads know the rest. */
+const REBASE_WAIT = "10 seconds";
 
 export class GitHubError extends Data.TaggedError("GitHubError")<{
 	readonly message: string;
@@ -370,8 +386,15 @@ const toSubject = (node: SubjectNode, login: string): Subject => {
 	const partial = node.timelineItems.pageInfo.hasPreviousPage;
 	const ignored = node.timelineItems.nodes.findLast(isIgnored);
 	const review = node.timelineItems.nodes.findLast(
-		(item) => item.type === "PullRequestReview" && item.author?.login === login,
+		(item) =>
+			item.type === "PullRequestReview" &&
+			item.submittedAt !== null &&
+			item.author?.login === login &&
+			// Replying on my own pull request counts as a review to GitHub.
+			author?.login !== login,
 	);
+	const reviewed = review?.type === "PullRequestReview" ? review.commit?.oid : undefined;
+	const changedSinceReview = review !== undefined && reviewed !== node.headRefOid;
 	const events = node.timelineItems.nodes
 		.filter((item) => !isIgnored(item))
 		.flatMap((item) => toEvents(item, node.url, login))
@@ -397,8 +420,12 @@ const toSubject = (node: SubjectNode, login: string): Subject => {
 			),
 		],
 		// A commit can be older than the review it was pushed after, so dates cannot tell.
-		changedSinceReview:
-			review?.type === "PullRequestReview" && review.commit?.oid !== node.headRefOid,
+		changedSinceReview,
+		sinceReview:
+			changedSinceReview && reviewed !== undefined && node.headRefOid !== undefined
+				? { before: reviewed, after: node.headRefOid }
+				: null,
+		unchanged: new Set(),
 		partial,
 	};
 };
@@ -444,24 +471,16 @@ export class GitHub extends Context.Service<
 		readonly publicActivity: (
 			login: string,
 		) => Effect.Effect<GitHubInput, GitHubError, CurrentUser>;
-		/**
-		 * A pull request's title, its repository's permanent ID, and every commit its base branch is
-		 * known to have pointed at. Fails when the signed-in user cannot see the pull request.
-		 */
-		readonly pull: (
-			owner: string,
-			repo: string,
-			number: number,
-		) => Effect.Effect<
-			{ readonly title: string; readonly repoId: number; readonly bases: readonly string[] },
-			GitHubError,
-			CurrentUser
-		>;
+		/** Fails when the signed-in user cannot see the pull request. */
+		readonly interdiff: (
+			query: InterdiffQuery,
+		) => Effect.Effect<Interdiff, GitHubError | GitError, CurrentUser>;
 	}
 >()("github-inbox/GitHub") {
 	static readonly layer = Layer.effect(
 		GitHub,
 		Effect.gen(function* () {
+			const interdiffs = yield* Interdiffs;
 			const client = (yield* HttpClient.HttpClient).pipe(
 				HttpClient.mapRequestEffect((request) =>
 					Effect.map(CurrentUser, ({ token }) =>
@@ -588,6 +607,34 @@ export class GitHub extends Context.Service<
 				});
 			});
 
+			const interdiff = Effect.fnUntraced(function* (query: InterdiffQuery) {
+				const { owner, repo, number } = query;
+				const data = yield* graphql(PullData, PULL, { owner, repo, number });
+				const pull = data.repository?.pullRequest;
+
+				if (!pull) {
+					return yield* new GitHubError({ message: "GitHub has no such pull request" });
+				}
+
+				return yield* interdiffs.load(query, {
+					title: pull.title,
+					repoId: pull.repository.databaseId,
+					bases: [
+						pull.baseRefOid,
+						...pull.timelineItems.nodes.flatMap((event) => event.beforeCommit?.oid ?? []),
+					],
+				});
+			});
+			const unchanged = yield* Cache.makeWith(
+				(query: InterdiffQuery) => Effect.map(interdiff(query), ({ patch }) => patch === ""),
+				{
+					capacity: 5000,
+					// The answer for two commits never changes; a failure may be GitHub's or git's bad moment.
+					timeToLive: (exit) => (Exit.isSuccess(exit) ? "30 days" : "5 minutes"),
+					requireServicesAt: "lookup",
+				},
+			);
+
 			const read = (id: string) =>
 				Effect.asVoid(execute(HttpClientRequest.patch(`${API}/notifications/threads/${id}`)));
 			const done = (id: string) =>
@@ -640,9 +687,43 @@ export class GitHub extends Context.Service<
 							concurrency: 4,
 						})).flat(),
 					);
+					const same = new Set<string>();
+					const checks = found.flatMap((thread) => {
+						const subject = loaded.get(thread.id);
+						const [owner = "", repo = ""] = thread.repository.full_name.split("/");
+
+						return subject
+							? spansToCheck(subject, thread.last_read_at, login).map((span) => ({
+									owner,
+									repo,
+									number: subject.number,
+									...span,
+								}))
+							: [];
+					});
+					// Git keeps going when this load stops waiting. Until it answers, a push counts as a change.
+					const checking = yield* Effect.forkDetach(
+						Effect.forEach(
+							checks,
+							(query) =>
+								Effect.map(
+									Effect.orElseSucceed(Cache.get(unchanged, query), () => false),
+									(answer) => {
+										if (answer) {
+											same.add(spanKey(query));
+										}
+									},
+								),
+							{ concurrency: 8, discard: true },
+						),
+					);
+
+					yield* Effect.timeoutOption(Fiber.join(checking), REBASE_WAIT);
+
 					const hidden: Hidden[] = [];
 					const items = found.flatMap((thread): Item[] => {
-						const subject = loaded.get(thread.id) ?? null;
+						const fetched = loaded.get(thread.id);
+						const subject = fetched ? withUnchanged(fetched, same) : null;
 						const repo = thread.repository.full_name;
 						const placed = place(
 							{
@@ -685,6 +766,7 @@ export class GitHub extends Context.Service<
 								unread: thread.unread,
 								author: subject?.author ? toPerson(subject.author, login) : null,
 								ampThreads: subject?.ampThreads ?? [],
+								sinceReview: subject && sinceReviewUrl(repo, subject),
 								place: placed,
 								...(subject
 									? activitySince(repo, subject, thread.last_read_at, login)
@@ -757,23 +839,7 @@ export class GitHub extends Context.Service<
 
 					return { user, events: pages.flat() };
 				}),
-				pull: Effect.fnUntraced(function* (owner, repo, number) {
-					const data = yield* graphql(PullData, PULL, { owner, repo, number });
-					const pull = data.repository?.pullRequest;
-
-					if (!pull) {
-						return yield* new GitHubError({ message: "GitHub has no such pull request" });
-					}
-
-					return {
-						title: pull.title,
-						repoId: pull.repository.databaseId,
-						bases: [
-							pull.baseRefOid,
-							...pull.timelineItems.nodes.flatMap((event) => event.beforeCommit?.oid ?? []),
-						],
-					};
-				}),
+				interdiff,
 			};
 		}),
 	);

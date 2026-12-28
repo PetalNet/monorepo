@@ -4,7 +4,6 @@ import { Effect, Schema } from "effect";
 import { ClearRequest, InterdiffQuery, ScanQuery, ThreadRef } from "./schema.ts";
 import { api } from "./server/api.ts";
 import { GitHub } from "./server/github.ts";
-import { Interdiffs } from "./server/interdiff.ts";
 import { Scans } from "./server/scan.ts";
 import { syncCookie } from "./server/sync.ts";
 
@@ -17,7 +16,7 @@ export const getInbox = query(() =>
 
 export const getInterdiff = query(Schema.toStandardSchemaV1(InterdiffQuery), (input) =>
 	api.run(
-		Effect.flatMap(Interdiffs, (interdiffs) => interdiffs.load(input)),
+		Effect.flatMap(GitHub, (github) => github.interdiff(input)),
 		getRequestEvent(),
 	),
 );

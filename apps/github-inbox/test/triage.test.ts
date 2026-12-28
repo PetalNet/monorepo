@@ -4,6 +4,7 @@ import {
 	activitySince,
 	ampThreadsIn,
 	place as placeOf,
+	withUnchanged,
 	written,
 	type Event,
 	type Notification,
@@ -27,6 +28,8 @@ const subject = (over: Partial<Subject> = {}): Subject => ({
 	ignoredAt: null,
 	ampThreads: [],
 	changedSinceReview: false,
+	sinceReview: null,
+	unchanged: new Set(),
 	partial: false,
 	...over,
 });
@@ -155,6 +158,24 @@ describe("place", () => {
 		},
 	);
 
+	it("brings an approved pull request back for a change, but not for a rebase", () => {
+		const pushed = subject({
+			changedSinceReview: true,
+			sinceReview: { before: "a", after: "b" },
+			// Rebasing gives the approved commit a date after the approval.
+			events: [review("approved", "me", day(2)), commit("b", day(4)), forcePush("a", "b", day(5))],
+		});
+
+		for (const repo of ["a/b", strict]) {
+			const placed = (unchanged: string[]) =>
+				place(notification({ repo }), withUnchanged(pushed, new Set(unchanged)), viewer);
+
+			expect(placed([])).toBe("inbox");
+			expect(placed(["a..c"])).toBe("inbox");
+			expect(placed(["a..b"])).toBe("done");
+		}
+	});
+
 	it("gives subscriptions, agents and security their own pages", () => {
 		const elsewhere = { repo: "a/b", reason: "subscribed" };
 		const byAgent = subject({
@@ -240,6 +261,31 @@ describe("activitySince", () => {
 				text: "force-pushed 2 times",
 				url: "/flint-fyi/flint/pull/1/interdiff?before=a&after=c",
 			},
+		]);
+	});
+
+	it("starts a force-push's interdiff at my review, and says when nothing changed", () => {
+		const pushed = subject({
+			sinceReview: { before: "reviewed", after: "c" },
+			events: [forcePush("a", "b", day(4)), forcePush("b", "c", day(5))],
+		});
+		const line = (unchanged: string[]) =>
+			activitySince(strict, withUnchanged(pushed, new Set(unchanged)), day(3), "me").activity;
+		const url = "/flint-fyi/flint/pull/1/interdiff";
+
+		expect(line([])).toMatchObject([{ kind: "force_push", url: `${url}?before=reviewed&after=c` }]);
+
+		expect(line(["a..c"])).toMatchObject([
+			{
+				kind: "rebase",
+				text: "force-pushed 2 times, same changes",
+				url: `${url}?before=a&after=c`,
+			},
+		]);
+
+		// Back to what I reviewed, though not to what it was before the push.
+		expect(line(["reviewed..c"])).toMatchObject([
+			{ kind: "force_push", url: `${url}?before=a&after=c` },
 		]);
 	});
 

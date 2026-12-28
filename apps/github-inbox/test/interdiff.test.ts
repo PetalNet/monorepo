@@ -4,10 +4,9 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem } from "effect";
 
 import { CurrentUser } from "../src/lib/server/current-user.ts";
-import { GitHub } from "../src/lib/server/github.ts";
 import { Interdiffs } from "../src/lib/server/interdiff.ts";
 
 const numbered = (over: Record<number, string> = {}) =>
@@ -55,20 +54,17 @@ const setup = Effect.gen(function* () {
 
 	const compare = (before: string, after: string, bases: readonly string[]) =>
 		Effect.flatMap(Interdiffs, (interdiffs) =>
-			interdiffs.load({ owner: "owner", repo: "repo", number: 1, before, after }),
+			interdiffs.load(
+				{ owner: "owner", repo: "repo", number: 1, before, after },
+				{ title: "Title", repoId: 1, bases },
+			),
 		).pipe(
 			Effect.provideService(CurrentUser, { login: "me", avatarUrl: null, token: "unused" }),
 			Effect.provide(
 				Interdiffs.layer({
 					cache: path.join(root, "cache"),
 					remote: `file://${path.join(root, "remote")}`,
-				}).pipe(
-					Layer.provide(
-						Layer.mock(GitHub, {
-							pull: () => Effect.succeed({ title: "Title", repoId: 1, bases }),
-						}),
-					),
-				),
+				}),
 			),
 		);
 

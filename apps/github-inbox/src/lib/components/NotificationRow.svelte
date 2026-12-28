@@ -90,11 +90,15 @@
 			>
 			{#if item.number !== null}<span class="number">#{item.number}</span>{/if}
 		</h3>
-		{#if item.author !== null || item.ampThreads.length > 0}
+		{#if item.author !== null || item.sinceReview !== null || item.ampThreads.length > 0}
 			<p class="meta">
 				{#if item.author}
 					by {item.author.login}
 					<ScanLabels person={item.author} />
+				{/if}
+				{#if item.sinceReview !== null}
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- The server builds the interdiff path. -->
+					<a href={item.sinceReview} {@attach onOpen(opened)}>Changes since your review</a>
 				{/if}
 				{#each item.ampThreads as thread, index (thread)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Leaves for Amp. -->
@@ -115,7 +119,13 @@
 				</p>{/if}
 			<ul>
 				{#each item.activity as activity (`${activity.kind} ${activity.actor?.login ?? ""}`)}
-					<ActivityLine {activity} author={item.author?.login} {now} onopen={opened} />
+					<ActivityLine
+						{activity}
+						author={item.author?.login}
+						sinceReview={item.sinceReview !== null}
+						{now}
+						onopen={opened}
+					/>
 				{/each}
 			</ul>
 			{#if item.truncated}<p>

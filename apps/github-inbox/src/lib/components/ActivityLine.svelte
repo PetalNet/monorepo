@@ -25,10 +25,13 @@
 	let {
 		activity,
 		author,
+		sinceReview,
 		now,
 		onopen,
 	}: {
 		activity: Activity;
+		/** Whether the row already links to the interdiff since my review. */
+		sinceReview: boolean;
 		/** The thread's author, whose labels the row already shows. */
 		author: string | undefined;
 		now: string;
@@ -39,6 +42,7 @@
 		opened,
 		commits,
 		force_push: forcePush,
+		rebase: forcePush,
 		comment,
 		approved,
 		changes_requested: changesRequested,
@@ -50,7 +54,7 @@
 		closed,
 		reopened,
 	};
-	const internal = $derived(activity.kind === "force_push");
+	const internal = $derived(activity.kind === "force_push" || activity.kind === "rebase");
 </script>
 
 <li data-kind={activity.kind}>
@@ -64,7 +68,9 @@
 		{@attach onOpen(onopen)}
 	>
 		{activity.actor?.login ?? "Someone"}
-		{activity.text}{#if internal}<span class="interdiff">View interdiff</span>{/if}
+		{activity.text}{#if activity.kind === "force_push" && !sinceReview}<span class="interdiff"
+				>View interdiff</span
+			>{/if}
 	</a>
 	{#if activity.actor && activity.actor.login !== author}<ScanLabels person={activity.actor} />{/if}
 	{#if activity.excerpt}<span class="excerpt"><Title text={activity.excerpt} /></span>{/if}

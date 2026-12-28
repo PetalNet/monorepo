@@ -45,6 +45,14 @@ export type Event = EventBase &
 		  }
 	);
 
+/** From one version of a pull request to another. */
+export interface Span {
+	readonly before: string;
+	readonly after: string;
+}
+
+export const spanKey = ({ before, after }: Span) => `${before}..${after}`;
+
 export interface Subject {
 	readonly pull: boolean;
 	readonly number: number;
@@ -61,6 +69,10 @@ export interface Subject {
 	readonly ampThreads: readonly string[];
 	/** The pull request's commits differ from the ones I last reviewed. */
 	readonly changedSinceReview: boolean;
+	/** From the commit I last reviewed to the current one, when they differ and GitHub has both. */
+	readonly sinceReview: Span | null;
+	/** Keys of the spans known to leave the pull request's own changes as they were. */
+	readonly unchanged: ReadonlySet<string>;
 	/** `events` starts partway through the subject's history. */
 	readonly partial: boolean;
 }
@@ -96,6 +108,8 @@ export const ampThreadsIn = (message: string) =>
 	);
 
 const isWritten = (event: Event) => "body" in event;
+
+const isPush = (event: Event) => event.kind === "commits" || event.kind === "force_push";
 
 const isSecurity = ({ type, reason }: Pick<Notification, "type" | "reason">) =>
 	securityTypes.has(type) || securityReasons.has(reason);
@@ -140,9 +154,7 @@ const calledOn = (notification: Notification, subject: Subject, login: string) =
 		(event) =>
 			Date.parse(event.at) > Date.parse(mine.at) &&
 			event.actor?.login === subject.author?.login &&
-			(isWritten(event) ||
-				(mine.kind === "changes_requested" &&
-					(event.kind === "commits" || event.kind === "force_push"))),
+			(isWritten(event) || (mine.kind === "changes_requested" && isPush(event))),
 	);
 };
 
@@ -163,7 +175,12 @@ const afterApproval = (subject: Subject, login: string) => {
 
 	return verdict?.kind === "approved"
 		? since(subject.events, verdict.at).filter(
-				(event) => event.actor?.login !== login && !isBot(event.actor) && !settles(event),
+				(event) =>
+					event.actor?.login !== login &&
+					!isBot(event.actor) &&
+					!settles(event) &&
+					// A rebase gives the commits I approved new dates.
+					(subject.changedSinceReview || !isPush(event)),
 			)
 		: null;
 };
@@ -276,6 +293,21 @@ const phrases: Record<Exclude<Event["kind"], "commits" | "force_push" | "comment
 	reopened: "reopened this",
 };
 
+const interdiffUrl = (repo: string, subject: Subject, { before, after }: Span) =>
+	`/${repo}/pull/${subject.number.toString()}/interdiff?before=${before}&after=${after}`;
+
+/** The interdiff from what I last reviewed, or null when that would show nothing. */
+export const sinceReviewUrl = (repo: string, subject: Subject) =>
+	subject.sinceReview && interdiffUrl(repo, subject, subject.sinceReview);
+
+/** From before the first of these force-pushes to after the last. */
+const pushSpan = (events: readonly Event[]): Span | null => {
+	const pushes = events.filter((event) => event.kind === "force_push");
+	const last = pushes.at(-1);
+
+	return last ? { before: pushes[0]?.before ?? last.before, after: last.after } : null;
+};
+
 /** One line per person and kind of event, newest first. */
 const describe = (
 	repo: string,
@@ -283,8 +315,8 @@ const describe = (
 	events: readonly Event[],
 	login: string,
 ): Activity[] => {
-	const pushes = events.filter((event) => event.kind === "force_push");
-	const lastPush = pushes.at(-1);
+	const lastPush = events.findLast((event) => event.kind === "force_push");
+	const pushed = pushSpan(events);
 	const merged = events.some((event) => event.kind === "merged");
 	const groups = Map.groupBy(
 		events.filter(
@@ -317,15 +349,23 @@ const describe = (
 
 		switch (last.kind) {
 			case "force_push": {
-				const before = pushes[0]?.before ?? last.before;
+				const span = pushed ?? last;
+				const text =
+					group.length === 1 ? "force-pushed" : `force-pushed ${group.length.toString()} times`;
 
 				return [
-					{
-						...base,
-						text:
-							group.length === 1 ? "force-pushed" : `force-pushed ${group.length.toString()} times`,
-						url: `/${repo}/pull/${subject.number.toString()}/interdiff?before=${before}&after=${last.after}`,
-					},
+					subject.unchanged.has(spanKey(span))
+						? {
+								...base,
+								kind: "rebase",
+								text: `${text}, same changes`,
+								url: interdiffUrl(repo, subject, span),
+							}
+						: {
+								...base,
+								text,
+								url: sinceReviewUrl(repo, subject) ?? interdiffUrl(repo, subject, span),
+							},
 				];
 			}
 
@@ -378,29 +418,42 @@ const describe = (
 };
 
 /** What other people did since the last read, or the latest thing they did when that is nothing. */
+const latest = (subject: Subject, lastReadAt: string | null, login: string) => {
+	const others = subject.events.filter(
+		(event) => event.actor?.login !== login && !("body" in event && isBot(event.actor)),
+	);
+	const news = since(others, lastReadAt);
+
+	return news.length === 0
+		? { events: others.slice(-1), fresh: false }
+		: { events: news, fresh: true };
+};
+
+/** The spans whose effect on the pull request decides where it goes and what its row says. */
+export const spansToCheck = (subject: Subject, lastReadAt: string | null, login: string) =>
+	[subject.sinceReview, pushSpan(latest(subject, lastReadAt, login).events)].filter(
+		(span) => span !== null,
+	);
+
+/** The subject, given which of its spans turned out to change nothing. */
+export const withUnchanged = (subject: Subject, unchanged: ReadonlySet<string>): Subject =>
+	subject.sinceReview && unchanged.has(spanKey(subject.sinceReview))
+		? { ...subject, unchanged, changedSinceReview: false, sinceReview: null }
+		: { ...subject, unchanged };
+
 export const activitySince = (
 	repo: string,
 	subject: Subject,
 	lastReadAt: string | null,
 	login: string,
 ) => {
-	const others = subject.events.filter(
-		(event) => event.actor?.login !== login && !("body" in event && isBot(event.actor)),
-	);
-	const news = since(others, lastReadAt);
+	const { events, fresh } = latest(subject, lastReadAt, login);
 	const oldest = subject.events.at(0);
 
-	if (news.length === 0) {
-		return {
-			activity: describe(repo, subject, others.slice(-1), login),
-			fresh: false,
-			truncated: false,
-		};
-	}
-
 	return {
-		activity: describe(repo, subject, news, login),
-		fresh: true,
-		truncated: subject.partial && oldest !== undefined && since([oldest], lastReadAt).length > 0,
+		activity: describe(repo, subject, events, login),
+		fresh,
+		truncated:
+			fresh && subject.partial && oldest !== undefined && since([oldest], lastReadAt).length > 0,
 	};
 };

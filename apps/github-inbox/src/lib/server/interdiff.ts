@@ -6,7 +6,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import type { Interdiff, InterdiffQuery } from "../schema.ts";
 import { CurrentUser } from "./current-user.ts";
-import { GitHub, type GitHubError } from "./github.ts";
 
 export class GitError extends Data.TaggedError("GitError")<{
 	readonly message: string;
@@ -18,6 +17,15 @@ export interface InterdiffConfig {
 	readonly cache: string;
 	/** Where repositories are fetched from: `${remote}/${owner}/${repo}`. */
 	readonly remote: string;
+}
+
+/** What GitHub says about a pull request. Having it shows that the user can see the pull request. */
+export interface Pull {
+	readonly title: string;
+	/** The repository's permanent ID. */
+	readonly repoId: number;
+	/** Every commit the base branch is known to have pointed at. */
+	readonly bases: readonly string[];
 }
 
 export const githubConfig: InterdiffConfig = {
@@ -37,14 +45,14 @@ export class Interdiffs extends Context.Service<
 	{
 		readonly load: (
 			query: InterdiffQuery,
-		) => Effect.Effect<Interdiff, GitError | GitHubError, CurrentUser>;
+			pull: Pull,
+		) => Effect.Effect<Interdiff, GitError, CurrentUser>;
 	}
 >()("github-inbox/Interdiffs") {
 	static readonly layer = (config: InterdiffConfig) =>
 		Layer.effect(
 			Interdiffs,
 			Effect.gen(function* () {
-				const github = yield* GitHub;
 				const fs = yield* FileSystem.FileSystem;
 				const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 				// One git process per repository at a time: concurrent fetches fight over its refs.
@@ -75,7 +83,7 @@ export class Interdiffs extends Context.Service<
 
 				const compare = Effect.fnUntraced(function* (
 					{ owner, repo, before, after }: InterdiffQuery,
-					{ title, repoId, bases }: Effect.Success<ReturnType<GitHub["Service"]["pull"]>>,
+					{ title, repoId, bases }: Pull,
 				) {
 					const { token } = yield* CurrentUser;
 					// People share this cache. Whoever can see the pull request can fetch every commit in
@@ -182,8 +190,7 @@ export class Interdiffs extends Context.Service<
 				});
 
 				return {
-					load: Effect.fnUntraced(function* (query) {
-						const pull = yield* github.pull(query.owner, query.repo, query.number);
+					load: Effect.fnUntraced(function* (query, pull) {
 						const lock = yield* RcMap.get(locks, pull.repoId);
 
 						return yield* lock.withPermit(compare(query, pull));

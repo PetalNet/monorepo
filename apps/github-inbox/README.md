@@ -1,6 +1,6 @@
 # GitHub inbox
 
-GitHub notifications that say what happened: who pushed, commented, reviewed or merged since you last read the thread. Force-pushes open an interdiff that leaves out changes from the base branch.
+GitHub notifications that say what happened: who pushed, commented, reviewed or merged since you last read the thread. Force-pushes open an interdiff that leaves out changes from the base branch. On a pull request you have reviewed, it starts at the commit you reviewed. A force-push that only rebases says so, and does not bring back a pull request you approved.
 
 Marking a notification as read or done here does the same on GitHub. Following a link marks it as read.
 
