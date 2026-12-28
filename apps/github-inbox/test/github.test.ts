@@ -12,14 +12,18 @@ const updatedAt = new Map([
 	[1, "2026-01-01T00:00:00Z"],
 	[2, "2026-01-01T00:00:00Z"],
 ]);
+/** Issues marked as read. */
+const read = new Set<string>();
 /** Issues the app asked GitHub about. */
 const asked = new Set<number>();
+/** How GitHub answered each request for a list of notifications. */
+const listed: number[] = [];
 
 const notifications = () =>
 	[...updatedAt].map(([number, updated_at]) => ({
 		id: number.toString(),
 		reason: "mention",
-		unread: true,
+		unread: !read.has(number.toString()),
 		updated_at,
 		last_read_at: null,
 		repository: { full_name: "a/b", html_url: "https://github.com/a/b" },
@@ -32,11 +36,29 @@ const notifications = () =>
 
 /** GitHub, where a token is its owner's login. */
 const answer = async (request: Request) => {
-	if (!request.url.endsWith("/graphql")) {
-		return Response.json(notifications());
+	const login = request.headers.get("authorization")?.replace("Bearer ", "");
+
+	if (request.method === "PATCH") {
+		read.add(request.url.split("/").at(-1) ?? "");
+
+		return new Response(null, { status: 205 });
 	}
 
-	const login = request.headers.get("authorization")?.replace("Bearer ", "");
+	if (!request.url.endsWith("/graphql")) {
+		const list = notifications();
+		// An etag only means something for the same address.
+		const etag = JSON.stringify(
+			`${request.url} ${list.map((n) => `${n.updated_at} ${n.unread.toString()}`).join()}`,
+		);
+		const status = request.headers.get("if-none-match") === etag ? 304 : 200;
+
+		listed.push(status);
+
+		return new Response(status === 304 ? null : JSON.stringify(list), {
+			status,
+			headers: { etag },
+		});
+	}
 
 	if (login === "limited") {
 		return Response.json(
@@ -72,6 +94,7 @@ const client = HttpClient.make((request) =>
 const load = (login: string) =>
 	Effect.gen(function* () {
 		asked.clear();
+		listed.length = 0;
 
 		const { items } = yield* (yield* GitHub).inbox;
 
@@ -92,7 +115,7 @@ layer(
 		Effect.gen(function* () {
 			expect(yield* load("me")).toEqual(new Set([1, 2]));
 
-			yield* TestClock.adjust("3 minutes");
+			yield* TestClock.adjust("1 minute");
 
 			expect(yield* load("me")).toEqual(new Set());
 
@@ -101,12 +124,50 @@ layer(
 
 			updatedAt.set(2, "2026-01-01T00:01:00Z");
 
+			yield* TestClock.adjust("1 minute");
+
 			expect(yield* load("me")).toEqual(new Set([2]));
 
-			yield* TestClock.adjust("1 minute");
+			yield* TestClock.adjust("2 minutes");
 
 			expect(yield* load("me")).toEqual(new Set([1, 2]));
 		}),
+	);
+
+	it.effect("shares a load between tabs, then asks only for what is new", () =>
+		Effect.gen(function* () {
+			yield* Effect.all([load("tabs"), load("tabs")], { concurrency: "unbounded" });
+
+			// Unread ones, and those from the last week.
+			expect(listed).toEqual([200, 200]);
+
+			yield* TestClock.adjust("30 seconds");
+			yield* load("tabs");
+
+			expect(listed).toEqual([]);
+
+			yield* TestClock.adjust("30 seconds");
+			yield* load("tabs");
+
+			expect(listed).toEqual([304, 304]);
+		}),
+	);
+
+	it.effect("never shows a list from before a notification was marked", () =>
+		Effect.gen(function* () {
+			const github = yield* GitHub;
+			const unread = Effect.map(github.inbox, ({ items }) =>
+				items.filter((item) => item.unread).map(({ id }) => id),
+			);
+
+			expect(yield* unread).toEqual(expect.arrayContaining(["1", "2"]));
+
+			yield* github.read("1");
+
+			expect(yield* unread).toEqual(["2"]);
+		}).pipe(
+			Effect.provideService(CurrentUser, { login: "marks", avatarUrl: null, token: "marks" }),
+		),
 	);
 
 	it.effect("says so when GraphQL's request limit is used up", () =>

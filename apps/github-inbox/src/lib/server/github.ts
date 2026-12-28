@@ -43,6 +43,11 @@ const READ_DAYS = 7;
  * and picture addresses expire after five minutes, so this ends a poll before they do.
  */
 const REUSE = "210 seconds";
+/**
+ * How long tabs share a load. Tabs ask once a minute, so this is a little less: a lone tab gets a
+ * new load each time.
+ */
+const SHARED = "55 seconds";
 /** How long a load waits for git to tell rebases from changes. Later loads know the rest. */
 const REBASE_WAIT = "10 seconds";
 
@@ -531,7 +536,10 @@ export class GitHub extends Context.Service<
 						});
 					}
 
-					return yield* HttpClientResponse.filterStatusOk(response);
+					// Only requests that send an etag get this.
+					return response.status === 304
+						? response
+						: yield* HttpClientResponse.filterStatusOk(response);
 				},
 				Effect.timeout("20 seconds"),
 				Effect.catchTags({
@@ -562,18 +570,43 @@ export class GitHub extends Context.Service<
 					Effect.map((body) => body.data),
 				);
 
+			/**
+			 * Pages of notifications by request, with the etags that let GitHub answer "not modified",
+			 * which costs none of the hourly limit. By token, as etags are.
+			 */
+			const answered = yield* Cache.make({
+				lookup: (_token: string) =>
+					Effect.sync(() => new Map<string, { etag: string; batch: readonly Thread[] }>()),
+				capacity: 1000,
+				timeToLive: REUSE,
+			});
+
 			const threads = Effect.fnUntraced(function* (filter: Record<string, string | boolean>) {
+				const { token } = yield* CurrentUser;
+				const pages = yield* Cache.get(answered, token);
 				const found: Thread[] = [];
 
 				for (let page = 1; page <= MAX_PAGES; page++) {
+					const params = { per_page: PAGE_SIZE, page, ...filter };
+					const key = JSON.stringify(params);
+					const last = pages.get(key);
 					const response = yield* execute(
 						HttpClientRequest.get(`${API}/notifications`).pipe(
-							HttpClientRequest.setUrlParams({ per_page: PAGE_SIZE, page, ...filter }),
+							HttpClientRequest.setUrlParams(params),
+							HttpClientRequest.setHeaders(last ? { "if-none-match": last.etag } : {}),
 						),
 					);
-					const batch = yield* HttpClientResponse.schemaBodyJson(Schema.Array(Thread))(
-						response,
-					).pipe(Effect.mapError(unexpected));
+					const batch =
+						last && response.status === 304
+							? last.batch
+							: yield* HttpClientResponse.schemaBodyJson(Schema.Array(Thread))(response).pipe(
+									Effect.mapError(unexpected),
+								);
+					const { etag } = response.headers;
+
+					if (etag !== undefined) {
+						pages.set(key, { etag, batch });
+					}
 
 					found.push(...batch);
 
@@ -653,164 +686,194 @@ export class GitHub extends Context.Service<
 				timeToLive: REUSE,
 			});
 
+			const load = Effect.gen(function* () {
+				const now = yield* Clock.currentTimeMillis;
+				const [unread, recent, me] = yield* Effect.all(
+					[
+						threads({}),
+						threads({
+							all: true,
+							is_done: false,
+							// To the hour, since GitHub only answers "not modified" to the same request.
+							since: new Date(
+								Math.floor(now / 3_600_000) * 3_600_000 - READ_DAYS * 86_400_000,
+							).toISOString(),
+						}),
+						graphql(ViewerData, VIEWER, {
+							search: [
+								"is:pr is:open draft:false review-requested:@me",
+								...[...strictRepos].map((repo) => `repo:${repo}`),
+							].join(" "),
+						}),
+					],
+					{ concurrency: "unbounded" },
+				);
+				const found = [
+					...new Map(
+						[...unread.found, ...recent.found].map((thread) => [thread.id, thread]),
+					).values(),
+				].toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+				const { login } = me.viewer;
+				const viewer = {
+					login,
+					reviewRequests: new Set(
+						me.search.nodes.map(
+							(pull) => `${pull.repository.nameWithOwner}#${pull.number.toString()}`,
+						),
+					),
+				};
+				const loadable = found.filter(
+					(thread) =>
+						subjectNumber(thread) !== null &&
+						!isNoise({ type: thread.subject.type, reason: thread.reason }),
+				);
+				const known = yield* Cache.get(reusable, login);
+				const version = (thread: Thread) => `${thread.id} ${thread.updated_at}`;
+				const changed = loadable.filter((thread) => !known.has(version(thread)));
+				const batches = Array.from({ length: Math.ceil(changed.length / BATCH) }, (_, index) =>
+					changed.slice(index * BATCH, (index + 1) * BATCH),
+				);
+
+				yield* Effect.forEach(
+					batches,
+					(batch) =>
+						Effect.map(subjects(batch, login), (pairs) => {
+							const answers = new Map(pairs);
+
+							for (const thread of batch) {
+								known.set(version(thread), answers.get(thread.id) ?? null);
+							}
+						}),
+					{ concurrency: 4, discard: true },
+				);
+
+				const same = new Set<string>();
+				const checks = found.flatMap((thread) => {
+					const subject = known.get(version(thread));
+					const [owner = "", repo = ""] = thread.repository.full_name.split("/");
+
+					return subject
+						? spansToCheck(subject, thread.last_read_at, login).map((span) => ({
+								owner,
+								repo,
+								number: subject.number,
+								...span,
+							}))
+						: [];
+				});
+				// Git keeps going when this load stops waiting. Until it answers, a push counts as a change.
+				const checking = yield* Effect.forkDetach(
+					Effect.forEach(
+						checks,
+						(query) =>
+							Effect.map(
+								Effect.orElseSucceed(Cache.get(unchanged, query), () => false),
+								(answer) => {
+									if (answer) {
+										same.add(spanKey(query));
+									}
+								},
+							),
+						{ concurrency: 8, discard: true },
+					),
+				);
+
+				yield* Effect.timeoutOption(Fiber.join(checking), REBASE_WAIT);
+
+				const hidden: Hidden[] = [];
+				const items = found.flatMap((thread): Item[] => {
+					const fetched = known.get(version(thread));
+					const subject = fetched ? withUnchanged(fetched, same) : null;
+					const repo = thread.repository.full_name;
+					const placed = place(
+						{
+							repo,
+							type: thread.subject.type,
+							reason: thread.reason,
+							lastReadAt: thread.last_read_at,
+						},
+						subject,
+						viewer,
+					);
+
+					if (placed === "waiting") {
+						return [];
+					}
+
+					const number = subjectNumber(thread);
+					const row = {
+						id: thread.id,
+						repo,
+						number,
+						title: thread.subject.title,
+						url: subject?.url ?? fallbackUrl(thread, number),
+						updatedAt: thread.updated_at,
+					};
+
+					if (typeof placed === "object") {
+						// Read and not done is already what "read" asks for.
+						if (thread.unread || placed.as === "done") {
+							hidden.push({ ...row, ...placed });
+						}
+
+						return [];
+					}
+
+					return [
+						{
+							...row,
+							state: subject?.state ?? "other",
+							unread: thread.unread,
+							author: subject?.author ? toPerson(subject.author, login) : null,
+							ampThreads: subject?.ampThreads ?? [],
+							sinceReview: subject && sinceReviewUrl(repo, subject),
+							place: placed,
+							...(subject
+								? activitySince(repo, subject, thread.last_read_at, login)
+								: { activity: [], fresh: false, truncated: false }),
+						},
+					];
+				});
+
+				return {
+					fetchedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+					items,
+					hidden,
+					truncated: unread.truncated || recent.truncated,
+				};
+			});
+			/** Loads by token. Each runs on its own, so closing the tab that began it stops nobody else's. */
+			const loads = yield* Cache.make({
+				lookup: (_token: string) => Effect.forkDetach(load),
+				capacity: 1000,
+				timeToLive: SHARED,
+				requireServicesAt: "lookup",
+			});
+
+			/** Sends a change, after which lists from before it are out of date, even if GitHub times out. */
+			const change = (request: HttpClientRequest.HttpClientRequest) =>
+				Effect.flatMap(CurrentUser, ({ token }) =>
+					Effect.asVoid(execute(request)).pipe(
+						Effect.ensuring(
+							Effect.andThen(Cache.invalidate(answered, token), Cache.invalidate(loads, token)),
+						),
+					),
+				);
 			const read = (id: string) =>
-				Effect.asVoid(execute(HttpClientRequest.patch(`${API}/notifications/threads/${id}`)));
+				change(HttpClientRequest.patch(`${API}/notifications/threads/${id}`));
 			const done = (id: string) =>
-				Effect.asVoid(execute(HttpClientRequest.delete(`${API}/notifications/threads/${id}`)));
+				change(HttpClientRequest.delete(`${API}/notifications/threads/${id}`));
 
 			return {
 				inbox: Effect.gen(function* () {
-					const now = yield* Clock.currentTimeMillis;
-					const [unread, recent, me] = yield* Effect.all(
-						[
-							threads({}),
-							threads({
-								all: true,
-								is_done: false,
-								since: new Date(now - READ_DAYS * 86_400_000).toISOString(),
-							}),
-							graphql(ViewerData, VIEWER, {
-								search: [
-									"is:pr is:open draft:false review-requested:@me",
-									...[...strictRepos].map((repo) => `repo:${repo}`),
-								].join(" "),
-							}),
-						],
-						{ concurrency: "unbounded" },
-					);
-					const found = [
-						...new Map(
-							[...unread.found, ...recent.found].map((thread) => [thread.id, thread]),
-						).values(),
-					].toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
-					const { login } = me.viewer;
-					const viewer = {
-						login,
-						reviewRequests: new Set(
-							me.search.nodes.map(
-								(pull) => `${pull.repository.nameWithOwner}#${pull.number.toString()}`,
-							),
-						),
-					};
-					const loadable = found.filter(
-						(thread) =>
-							subjectNumber(thread) !== null &&
-							!isNoise({ type: thread.subject.type, reason: thread.reason }),
-					);
-					const known = yield* Cache.get(reusable, login);
-					const version = (thread: Thread) => `${thread.id} ${thread.updated_at}`;
-					const changed = loadable.filter((thread) => !known.has(version(thread)));
-					const batches = Array.from({ length: Math.ceil(changed.length / BATCH) }, (_, index) =>
-						changed.slice(index * BATCH, (index + 1) * BATCH),
-					);
+					const { token } = yield* CurrentUser;
+					const exit = yield* Fiber.await(yield* Cache.get(loads, token));
 
-					yield* Effect.forEach(
-						batches,
-						(batch) =>
-							Effect.map(subjects(batch, login), (pairs) => {
-								const answers = new Map(pairs);
+					if (Exit.isFailure(exit)) {
+						yield* Cache.invalidate(loads, token);
+					}
 
-								for (const thread of batch) {
-									known.set(version(thread), answers.get(thread.id) ?? null);
-								}
-							}),
-						{ concurrency: 4, discard: true },
-					);
-
-					const same = new Set<string>();
-					const checks = found.flatMap((thread) => {
-						const subject = known.get(version(thread));
-						const [owner = "", repo = ""] = thread.repository.full_name.split("/");
-
-						return subject
-							? spansToCheck(subject, thread.last_read_at, login).map((span) => ({
-									owner,
-									repo,
-									number: subject.number,
-									...span,
-								}))
-							: [];
-					});
-					// Git keeps going when this load stops waiting. Until it answers, a push counts as a change.
-					const checking = yield* Effect.forkDetach(
-						Effect.forEach(
-							checks,
-							(query) =>
-								Effect.map(
-									Effect.orElseSucceed(Cache.get(unchanged, query), () => false),
-									(answer) => {
-										if (answer) {
-											same.add(spanKey(query));
-										}
-									},
-								),
-							{ concurrency: 8, discard: true },
-						),
-					);
-
-					yield* Effect.timeoutOption(Fiber.join(checking), REBASE_WAIT);
-
-					const hidden: Hidden[] = [];
-					const items = found.flatMap((thread): Item[] => {
-						const fetched = known.get(version(thread));
-						const subject = fetched ? withUnchanged(fetched, same) : null;
-						const repo = thread.repository.full_name;
-						const placed = place(
-							{
-								repo,
-								type: thread.subject.type,
-								reason: thread.reason,
-								lastReadAt: thread.last_read_at,
-							},
-							subject,
-							viewer,
-						);
-
-						if (placed === "waiting") {
-							return [];
-						}
-
-						const number = subjectNumber(thread);
-						const row = {
-							id: thread.id,
-							repo,
-							number,
-							title: thread.subject.title,
-							url: subject?.url ?? fallbackUrl(thread, number),
-							updatedAt: thread.updated_at,
-						};
-
-						if (typeof placed === "object") {
-							// Read and not done is already what "read" asks for.
-							if (thread.unread || placed.as === "done") {
-								hidden.push({ ...row, ...placed });
-							}
-
-							return [];
-						}
-
-						return [
-							{
-								...row,
-								state: subject?.state ?? "other",
-								unread: thread.unread,
-								author: subject?.author ? toPerson(subject.author, login) : null,
-								ampThreads: subject?.ampThreads ?? [],
-								sinceReview: subject && sinceReviewUrl(repo, subject),
-								place: placed,
-								...(subject
-									? activitySince(repo, subject, thread.last_read_at, login)
-									: { activity: [], fresh: false, truncated: false }),
-							},
-						];
-					});
-
-					return {
-						fetchedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
-						items,
-						hidden,
-						truncated: unread.truncated || recent.truncated,
-					};
+					return yield* exit;
 				}),
 				read,
 				done,
