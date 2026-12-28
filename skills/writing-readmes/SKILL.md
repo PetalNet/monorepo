@@ -10,13 +10,14 @@ CONTRIBUTING.md and link to it. Keep the README itself short enough to read end 
 Lead with one or two plain sentences: what it is and what it does. No "we", no marketing voice, no adjectives
 that aren't facts. State what it actually does, not what it's meant to eventually do.
 
-Say where it stands, honestly, near the top: how stable it is, and what's explicitly *not* built yet as a flat
+Say where it stands, honestly, near the top: how stable it is, and what's explicitly _not_ built yet as a flat
 list. A reader trusts a project more for admitting what's missing than for staying quiet about it.
 
 List features flat, one line each. Not grouped under bold headers with their own mini-essays — a feature is a
 fact, not a pitch. Cut anything you can't state as a plain fact about what it does today.
 
 Before finishing:
+
 - Follow every link in the diff and confirm it resolves; a stale link left over from a rename or a move is an
   easy, common mistake.
 - Don't claim something exists (a screenshot, a feature, a benchmark) that isn't actually in the repo yet.

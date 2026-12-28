@@ -1,14 +1,14 @@
 {
-  "name": "monorepo-skills",
-  "version": "0.1.0",
-  "description": "PetalNet's shared Claude Code skills, grown from real work across our repos.",
-  "repository": "https://github.com/PetalNet/monorepo",
-  "skills": [
-    "./eli-design-mode",
-    "./eli-mode",
-    "./humanize-doc",
-    "./janet-voice",
-    "./researching-with-vault",
-    "./writing-readmes"
-  ]
+	"name": "monorepo-skills",
+	"version": "0.1.0",
+	"description": "PetalNet's shared Claude Code skills, grown from real work across our repos.",
+	"repository": "https://github.com/PetalNet/monorepo",
+	"skills": [
+		"./eli-design-mode",
+		"./eli-mode",
+		"./humanize-doc",
+		"./janet-voice",
+		"./researching-with-vault",
+		"./writing-readmes"
+	]
 }
