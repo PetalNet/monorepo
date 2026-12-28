@@ -35,7 +35,11 @@ GITHUB_CLIENT_SECRET=
 pnpm --filter @petalnet/github-inbox dev
 ```
 
-In production, set `BETTER_AUTH_URL` to the public HTTPS origin, and register an OAuth App with that origin's callback URL.
+## Deploy it
+
+Merges to `main` publish `ghcr.io/petalnet/github-inbox`, tagged with the commit. It listens on port 3000. Set `BETTER_AUTH_URL` and `ORIGIN` to the public HTTPS origin, and register an OAuth App with that origin's callback URL. `/tmp/petalnet-github-inbox` caches Git repositories for interdiffs, and is safe to delete.
+
+Set `PLAUSIBLE_ORIGIN` to count visits with a [Plausible](https://plausible.io) server. It receives the address of each page, and an interdiff's address names its repository.
 
 ## AgentScan
 

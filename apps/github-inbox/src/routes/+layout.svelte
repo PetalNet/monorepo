@@ -21,6 +21,14 @@
 <svelte:head>
 	<title>Notifications</title>
 	<link rel="icon" href={favicon} />
+	{#if data.plausible}
+		<script
+			defer
+			data-domain={data.plausible.domain}
+			data-api={`${data.plausible.origin}/api/event`}
+			src={`${data.plausible.origin}/js/script.js`}
+		></script>
+	{/if}
 </svelte:head>
 
 {#if data.user}

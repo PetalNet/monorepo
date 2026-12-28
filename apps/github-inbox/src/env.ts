@@ -43,4 +43,11 @@ export const variables = defineEnvVars({
 		description: "Client secret of the same OAuth App.",
 		schema: required(Schema.NonEmptyString),
 	},
+	PLAUSIBLE_ORIGIN: {
+		public: false,
+		static: false,
+		description:
+			"Origin of a Plausible server that counts visits, under this app's host name. Without it, nothing does.",
+		schema: Schema.toStandardSchemaV1(Schema.optional(origin)),
+	},
 });
