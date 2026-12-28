@@ -11,6 +11,7 @@
 	import readIcon from "@primer/octicons/build/svg/read-16.svg";
 	import security from "@primer/octicons/build/svg/shield-16.svg";
 
+	import amp from "#lib/assets/amp.svg";
 	import { markDone, markRead } from "#lib/inbox.remote.ts";
 	import { onOpen } from "#lib/open.ts";
 	import type { Inbox, Item, SubjectState } from "#lib/schema.ts";
@@ -90,7 +91,7 @@
 			>
 			{#if item.number !== null}<span class="number">#{item.number}</span>{/if}
 		</h3>
-		{#if item.author !== null || item.sinceReview !== null || item.ampThreads.length > 0}
+		{#if item.author !== null || item.sinceReview !== null}
 			<p class="meta">
 				{#if item.author}
 					by {item.author.login}
@@ -100,12 +101,6 @@
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- The server builds the interdiff path. -->
 					<a href={item.sinceReview} {@attach onOpen(opened)}>Changes since your review</a>
 				{/if}
-				{#each item.ampThreads as thread, index (thread)}
-					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Leaves for Amp. -->
-					<a href={thread} target="_blank" rel="noreferrer"
-						>Amp thread{item.ampThreads.length > 1 ? ` ${(index + 1).toString()}` : ""}</a
-					>
-				{/each}
 			</p>
 		{/if}
 		{#if item.activity.length === 0}
@@ -137,6 +132,14 @@
 			</p>{/if}
 	</div>
 	<div class="actions">
+		{#each item.ampThreads as thread, index (thread)}
+			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Leaves for Amp. -->
+			<a class="btn btn-sm" href={thread} target="_blank" rel="noreferrer">
+				Open in
+				<span class="amp" role="img" aria-label="Amp" style:mask-image={`url("${amp}")`}></span>
+				{#if item.ampThreads.length > 1}{index + 1}{/if}
+			</a>
+		{/each}
 		{#if item.unread}
 			<button
 				class="btn btn-sm"
@@ -229,6 +232,18 @@
 		gap: var(--base-size-4) var(--base-size-8);
 	}
 
+	/* Amp's wordmark, on the baseline of the text beside it. */
+	.amp {
+		display: inline-block;
+		inline-size: 22px;
+		aspect-ratio: 281 / 144;
+		vertical-align: -3px;
+		background: currentColor;
+		mask-repeat: no-repeat;
+		mask-size: contain;
+		forced-color-adjust: none;
+	}
+
 	.failed {
 		color: var(--fgColor-danger);
 	}
@@ -242,7 +257,10 @@
 
 	.actions {
 		display: flex;
-		align-items: start;
+		flex-wrap: wrap;
+		align-content: start;
+		justify-content: end;
+		max-inline-size: 300px;
 		gap: var(--base-size-8);
 	}
 
@@ -259,6 +277,7 @@
 
 		.actions {
 			grid-column: 2;
+			justify-content: start;
 		}
 	}
 </style>
