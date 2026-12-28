@@ -1,0 +1,463 @@
+import type { Activity, Hidden, Person, Place, SubjectState } from "../schema.ts";
+import { excerpt } from "./excerpt.ts";
+import {
+	agents,
+	noiseReasons,
+	noiseTypes,
+	securityReasons,
+	securityTypes,
+	strictRepos,
+	userBots,
+	waitingForAuthor,
+} from "./rules.ts";
+
+export interface Actor {
+	readonly login: string;
+	readonly avatarUrl: string | null;
+	readonly bot: boolean;
+	/** A GitHub user account, unlike a bot or a name that a commit gives. */
+	readonly user: boolean;
+}
+
+interface EventBase {
+	readonly at: string;
+	readonly actor: Actor | null;
+	readonly url: string;
+}
+
+export type Event = EventBase &
+	(
+		| { readonly kind: "commits"; readonly oid: string; readonly headline: string }
+		| { readonly kind: "force_push"; readonly before: string; readonly after: string }
+		| {
+				readonly kind: "comment" | "approved" | "changes_requested" | "reviewed";
+				/** The Markdown they wrote, inline review comments included. */
+				readonly body: string;
+				/** GitHub's rendering of `body`. */
+				readonly html: string;
+		  }
+		| {
+				readonly kind:
+					| "opened"
+					| "review_requested"
+					| "assigned"
+					| "ready"
+					| "merged"
+					| "closed"
+					| "reopened";
+		  }
+	);
+
+/** From one version of a pull request to another. */
+export interface Span {
+	readonly before: string;
+	readonly after: string;
+}
+
+export const spanKey = ({ before, after }: Span) => `${before}..${after}`;
+
+export interface Subject {
+	readonly pull: boolean;
+	readonly number: number;
+	readonly state: SubjectState;
+	readonly url: string;
+	readonly author: Actor | null;
+	readonly labels: readonly string[];
+	readonly assignees: readonly string[];
+	/** Oldest first. */
+	readonly events: readonly Event[];
+	/** When the latest ignored comment was left. It is not among `events`. */
+	readonly ignoredAt: string | null;
+	/** Links to the Amp threads its commits name, newest first. */
+	readonly ampThreads: readonly string[];
+	/** The pull request's commits differ from the ones I last reviewed. */
+	readonly changedSinceReview: boolean;
+	/** From the commit I last reviewed to the current one, when they differ and GitHub has both. */
+	readonly sinceReview: Span | null;
+	/** Keys of the spans known to leave the pull request's own changes as they were. */
+	readonly unchanged: ReadonlySet<string>;
+	/** `events` starts partway through the subject's history. */
+	readonly partial: boolean;
+}
+
+export interface Notification {
+	readonly repo: string;
+	readonly type: string;
+	readonly reason: string;
+	readonly lastReadAt: string | null;
+}
+
+export interface Viewer {
+	readonly login: string;
+	/** Open pull requests in strict repositories awaiting my review, or my team's: "owner/name#1". */
+	readonly reviewRequests: ReadonlySet<string>;
+}
+
+const isBot = (actor: Actor | null) =>
+	actor !== null && (actor.bot || userBots.has(actor.login)) && !agents.has(actor.login);
+
+export const toPerson = (actor: Actor, login: string): Person => ({
+	login: actor.login,
+	avatarUrl: actor.avatarUrl,
+	scan: actor.user && !isBot(actor) && !agents.has(actor.login) && actor.login !== login,
+});
+
+/** The Amp threads a commit message names in its trailers. */
+export const ampThreadsIn = (message: string) =>
+	Array.from(
+		// A squash can wrap the link onto its own line.
+		message.matchAll(/Amp-Thread-ID:\s*(?:https:\/\/ampcode\.com\/threads\/)?(T-[\da-f-]{36})/gi),
+		(match) => `https://ampcode.com/threads/${match[1]}`,
+	);
+
+const isWritten = (event: Event) => "body" in event;
+
+const isPush = (event: Event) => event.kind === "commits" || event.kind === "force_push";
+
+const isSecurity = ({ type, reason }: Pick<Notification, "type" | "reason">) =>
+	securityTypes.has(type) || securityReasons.has(reason);
+
+/** Whether a notification never shows, whatever its subject turns out to be. */
+export const isNoise = (notification: Pick<Notification, "type" | "reason">) =>
+	!isSecurity(notification) &&
+	(noiseTypes.has(notification.type) || noiseReasons.has(notification.reason));
+
+const since = (events: readonly Event[], at: string | null) =>
+	at === null ? events : events.filter((event) => Date.parse(event.at) > Date.parse(at));
+
+/** Whether an ignored comment is all that happened since the last read. */
+const onlyIgnored = (subject: Subject, lastReadAt: string | null, login: string) =>
+	subject.ignoredAt !== null &&
+	(lastReadAt === null || Date.parse(subject.ignoredAt) > Date.parse(lastReadAt)) &&
+	since(subject.events, lastReadAt).every((event) => event.actor?.login === login);
+
+/** Whether someone said something that calls for me and I have not read it. */
+const calledOn = (notification: Notification, subject: Subject, login: string) => {
+	const mention = new RegExp(`@${RegExp.escape(login)}(?![\\w-])`, "i");
+	const news = since(subject.events, notification.lastReadAt).filter(
+		(event) => event.actor?.login !== login && !isBot(event.actor),
+	);
+
+	if (
+		news.some(
+			(event) =>
+				"body" in event && (subject.author?.login === login || mention.test(written(event.body))),
+		)
+	) {
+		return true;
+	}
+
+	const mine = subject.events.findLast((event) => event.actor?.login === login && isWritten(event));
+
+	if (mine === undefined) {
+		return false;
+	}
+
+	// The author answered me, or pushed after I asked for changes.
+	return news.some(
+		(event) =>
+			Date.parse(event.at) > Date.parse(mine.at) &&
+			event.actor?.login === subject.author?.login &&
+			(isWritten(event) || (mine.kind === "changes_requested" && isPush(event))),
+	);
+};
+
+/** Events that finish a pull request instead of asking its reviewer for more. */
+const settles = (event: Event) =>
+	event.kind === "merged" ||
+	event.kind === "closed" ||
+	event.kind === "ready" ||
+	(event.kind === "approved" && written(event.body) === "");
+
+/** What people did after I approved, or null when my latest verdict is not an approval. */
+const afterApproval = (subject: Subject, login: string) => {
+	const verdict = subject.events.findLast(
+		(event) =>
+			event.actor?.login === login &&
+			(event.kind === "approved" || event.kind === "changes_requested"),
+	);
+
+	return verdict?.kind === "approved"
+		? since(subject.events, verdict.at).filter(
+				(event) =>
+					event.actor?.login !== login &&
+					!isBot(event.actor) &&
+					!settles(event) &&
+					// A rebase gives the commits I approved new dates.
+					(subject.changedSinceReview || !isPush(event)),
+			)
+		: null;
+};
+
+/**
+ * Where a notification belongs: on a page, or off every page and
+ *
+ * - Marked as done on GitHub, because it is noise or finished.
+ * - Marked as read on GitHub, because it does not need me yet.
+ * - "waiting": left unread on GitHub, because it will need me once its author is finished.
+ *
+ * A subject that could not be loaded is shown, never cleared.
+ */
+export const place = (
+	notification: Notification,
+	subject: Subject | null,
+	viewer: Viewer,
+): Place | "waiting" | Pick<Hidden, "as" | "why"> => {
+	if (isSecurity(notification)) {
+		return "security";
+	}
+
+	if (isNoise(notification)) {
+		return { as: "done", why: notification.type === "Release" ? "Releases" : "Actions" };
+	}
+
+	if (subject === null) {
+		return notification.reason === "subscribed" ? "tabs" : "inbox";
+	}
+
+	if (isBot(subject.author)) {
+		return { as: "done", why: "Opened by a bot" };
+	}
+
+	const asked =
+		viewer.reviewRequests.has(`${notification.repo}#${subject.number.toString()}`) ||
+		subject.assignees.includes(viewer.login);
+	const chatter = afterApproval(subject, viewer.login);
+
+	if (chatter?.length === 0 && !subject.changedSinceReview && !asked) {
+		return { as: "done", why: "You approved, and nobody has said more" };
+	}
+
+	if (onlyIgnored(subject, notification.lastReadAt, viewer.login)) {
+		return { as: "read", why: "Only automated release comments" };
+	}
+
+	const wanted = subject.author && agents.has(subject.author.login) ? "agents" : "inbox";
+
+	if (!subject.pull || !strictRepos.has(notification.repo)) {
+		return wanted === "inbox" && notification.reason === "subscribed" ? "tabs" : wanted;
+	}
+
+	const called = calledOn(notification, subject, viewer.login);
+	const news = since(chatter ?? [], notification.lastReadAt).length > 0;
+
+	if (subject.state === "merged" || subject.state === "closed") {
+		if (news) {
+			return wanted;
+		}
+
+		return called ? "waiting" : { as: "done", why: "Merged or closed" };
+	}
+
+	const mine = subject.author?.login === viewer.login;
+	const unfinished =
+		subject.state === "draft" || (!mine && subject.labels.includes(waitingForAuthor));
+
+	if (asked || called || news) {
+		return unfinished ? "waiting" : wanted;
+	}
+
+	return mine && !unfinished ? wanted : { as: "read", why: "Does not need you yet" };
+};
+
+const plural = (count: number, noun: string) =>
+	count === 1 ? `a ${noun}` : `${count.toString()} ${noun}s`;
+
+/** The words someone wrote, without the Markdown around them or the text they quoted. */
+const written = (markdown: string) =>
+	markdown
+		// A space, so what is left on either side cannot join into another marker.
+		.replace(/<!--.*?(?:-->|$)/gs, " ")
+		.replace(/^\s*[>|].*$/gm, "")
+		.replace(/^\s*(?:```|~~~).*$/gm, "")
+		.replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.trim();
+
+const phrases: Record<Exclude<Event["kind"], "commits" | "force_push" | "comment">, string> = {
+	opened: "opened this",
+	approved: "approved",
+	changes_requested: "requested changes",
+	reviewed: "reviewed",
+	review_requested: "requested your review",
+	assigned: "assigned you",
+	ready: "marked this ready for review",
+	merged: "merged this",
+	closed: "closed this",
+	reopened: "reopened this",
+};
+
+const interdiffUrl = (repo: string, subject: Subject, { before, after }: Span) =>
+	`/${repo}/pull/${subject.number.toString()}/interdiff?before=${before}&after=${after}`;
+
+/** The interdiff from what I last reviewed, or null when that would show nothing. */
+export const sinceReviewUrl = (repo: string, subject: Subject) =>
+	subject.sinceReview && interdiffUrl(repo, subject, subject.sinceReview);
+
+/** From before the first of these force-pushes to after the last. */
+const pushSpan = (events: readonly Event[]): Span | null => {
+	const pushes = events.filter((event) => event.kind === "force_push");
+	const last = pushes.at(-1);
+
+	return last ? { before: pushes[0]?.before ?? last.before, after: last.after } : null;
+};
+
+/** One line per person and kind of event, newest first. */
+const describe = (
+	repo: string,
+	subject: Subject,
+	events: readonly Event[],
+	login: string,
+): Activity[] => {
+	const lastPush = events.findLast((event) => event.kind === "force_push");
+	const pushed = pushSpan(events);
+	const merged = events.some((event) => event.kind === "merged");
+	const groups = Map.groupBy(
+		events.filter(
+			(event) =>
+				// A force-push rewrites the commits before it; its interdiff covers them.
+				!(
+					event.kind === "commits" &&
+					lastPush &&
+					Date.parse(event.at) <= Date.parse(lastPush.at)
+				) && !(event.kind === "closed" && merged),
+		),
+		(event) =>
+			event.kind === "force_push" ? event.kind : `${event.kind} ${event.actor?.login ?? ""}`,
+	);
+
+	const line = (group: readonly Event[]): Activity[] => {
+		const last = group.at(-1);
+
+		if (!last) {
+			return [];
+		}
+
+		const base = {
+			kind: last.kind,
+			actor: last.actor && toPerson(last.actor, login),
+			url: last.url,
+			at: last.at,
+			excerpt: "body" in last ? excerpt(last.html, last.url) : null,
+			commits: [],
+		};
+
+		switch (last.kind) {
+			case "force_push": {
+				const span = pushed ?? last;
+				const text =
+					group.length === 1 ? "force-pushed" : `force-pushed ${group.length.toString()} times`;
+
+				return [
+					subject.unchanged.has(spanKey(span))
+						? {
+								...base,
+								kind: "rebase",
+								text: `${text}, same changes`,
+								url: interdiffUrl(repo, subject, span),
+							}
+						: {
+								...base,
+								text,
+								url: sinceReviewUrl(repo, subject) ?? interdiffUrl(repo, subject, span),
+							},
+				];
+			}
+
+			case "commits": {
+				const first = subject.events.indexOf(group[0]);
+				const previous = subject.events
+					.slice(0, first)
+					.findLast((event) => event.kind === "commits");
+				let { url } = last;
+
+				if (group.length > 1) {
+					url = previous
+						? `${subject.url}/files/${previous.oid}..${last.oid}`
+						: `${subject.url}/commits`;
+				}
+
+				return [
+					{
+						...base,
+						text: `pushed ${plural(group.length, "commit")}`,
+						url,
+						commits: group
+							.filter((event) => event.kind === "commits")
+							.map(({ oid, headline, url: page }) => ({ oid, headline, url: page })),
+					},
+				];
+			}
+
+			case "comment":
+				return [
+					{
+						...base,
+						text: group.length === 1 ? "commented" : `left ${plural(group.length, "comment")}`,
+					},
+				];
+			case "opened":
+			case "approved":
+			case "changes_requested":
+			case "reviewed":
+			case "review_requested":
+			case "assigned":
+			case "ready":
+			case "merged":
+			case "closed":
+			case "reopened":
+				return [
+					{
+						...base,
+						text:
+							"body" in last && group.length > 1
+								? `${phrases[last.kind]} ${group.length.toString()} times`
+								: phrases[last.kind],
+					},
+				];
+		}
+	};
+
+	return [...groups.values()].flatMap(line).toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at));
+};
+
+/** What other people did since the last read, or the latest thing they did when that is nothing. */
+const latest = (subject: Subject, lastReadAt: string | null, login: string) => {
+	const others = subject.events.filter(
+		(event) => event.actor?.login !== login && !("body" in event && isBot(event.actor)),
+	);
+	const news = since(others, lastReadAt);
+
+	return news.length === 0
+		? { events: others.slice(-1), fresh: false }
+		: { events: news, fresh: true };
+};
+
+/** The spans whose effect on the pull request decides where it goes and what its row says. */
+export const spansToCheck = (subject: Subject, lastReadAt: string | null, login: string) =>
+	[subject.sinceReview, pushSpan(latest(subject, lastReadAt, login).events)].filter(
+		(span) => span !== null,
+	);
+
+/** The subject, given which of its spans turned out to change nothing. */
+export const withUnchanged = (subject: Subject, unchanged: ReadonlySet<string>): Subject =>
+	subject.sinceReview && unchanged.has(spanKey(subject.sinceReview))
+		? { ...subject, unchanged, changedSinceReview: false, sinceReview: null }
+		: { ...subject, unchanged };
+
+export const activitySince = (
+	repo: string,
+	subject: Subject,
+	lastReadAt: string | null,
+	login: string,
+) => {
+	const { events, fresh } = latest(subject, lastReadAt, login);
+	const oldest = subject.events.at(0);
+
+	return {
+		activity: describe(repo, subject, events, login),
+		fresh,
+		truncated:
+			fresh && subject.partial && oldest !== undefined && since([oldest], lastReadAt).length > 0,
+	};
+};

@@ -163,6 +163,7 @@
 				"@petalnet/chaos#check",
 				"@petalnet/clarity#check",
 				"@petalnet/collegemap#check",
+				"@petalnet/github-inbox#check",
 				"@petalnet/grove#check",
 				"@petalnet/storybook#typecheck",
 				"@petalnet/whoami#check"

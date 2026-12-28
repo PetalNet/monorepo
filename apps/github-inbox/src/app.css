@@ -1,0 +1,72 @@
+body {
+	font: var(--text-body-shorthand-medium);
+	color: var(--fgColor-default);
+	background: var(--bgColor-default);
+}
+
+/* Primer sets these in semibold. */
+h1,
+h2,
+h3,
+.btn {
+	font-weight: var(--base-text-weight-normal);
+}
+
+:focus-visible {
+	outline: 2px solid var(--focus-outlineColor);
+	outline-offset: 2px;
+}
+
+/* Primer's Box, Counter and Flash live only in its React and Rails packages; these follow them. */
+.panel {
+	overflow: hidden;
+	border: 1px solid var(--borderColor-default);
+	border-radius: var(--borderRadius-medium);
+}
+
+.panel-header {
+	display: flex;
+	align-items: center;
+	gap: var(--base-size-8);
+	padding: var(--base-size-12) var(--base-size-16);
+	background: var(--bgColor-muted);
+	border-block-end: 1px solid var(--borderColor-default);
+}
+
+.counter {
+	padding-inline: 6px;
+	font-size: var(--text-body-size-small);
+	line-height: 18px;
+	background: var(--bgColor-neutral-muted);
+	border-radius: var(--borderRadius-full);
+}
+
+.notice {
+	padding: var(--base-size-12) var(--base-size-16);
+	background: var(--bgColor-attention-muted);
+	border: 1px solid var(--borderColor-attention-muted);
+	border-radius: var(--borderRadius-medium);
+}
+
+/* A checkbox whose whole padding takes clicks, without moving what is beside it. */
+.select {
+	display: flex;
+	align-self: start;
+	padding: var(--base-size-8);
+	margin: -4px calc(-1 * var(--base-size-8));
+	cursor: pointer;
+}
+
+.select input {
+	inline-size: 13px;
+	block-size: 13px;
+	margin: 0;
+	cursor: inherit;
+	accent-color: var(--control-checked-bgColor-rest);
+}
+
+.empty {
+	padding: var(--base-size-40) var(--base-size-16);
+	text-align: center;
+	color: var(--fgColor-muted);
+}

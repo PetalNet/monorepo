@@ -69,6 +69,10 @@ export default (({ strict }) => ({
 				entry: ["drizzle.config.ts"],
 			},
 		},
+		"apps/github-inbox": {
+			// SvelteKit loads src/env.ts by convention.
+			entry: ["src/env.ts!"],
+		},
 		"apps/grove": {
 			// Local OIDC and the dynamically installed browser collector are dev entrypoints.
 			// Their exports are intentionally absent from production's entry graph.
