@@ -1,0 +1,38 @@
+# GitHub inbox
+
+GitHub notifications that say what happened: who pushed, commented, reviewed or merged since you last read the thread. Force-pushes open an interdiff that leaves out changes from the base branch.
+
+Marking a notification as read or done here does the same on GitHub. Following a link marks it as read.
+
+## Hidden notifications
+
+The rules keep some notifications off every page. The first visit lists them, and changes nothing on GitHub until you approve the list. After that, the app marks hidden notifications as done or read on GitHub whenever it is open. Security alerts have their own page and are never cleared. A browser remembers the approval; another browser asks again.
+
+[`src/lib/server/rules.ts`](src/lib/server/rules.ts) lists what never shows, which bots count as agents, which comments are ignored, and which repositories show only pull requests that need you.
+
+## Sign-in
+
+Anyone with a GitHub account can sign in, and sees only their own notifications. There is no database. The session and the GitHub token live in encrypted cookies, so signing out of one browser does not revoke the token; do that under [Authorized OAuth Apps](https://github.com/settings/applications).
+
+Sign-in needs a GitHub **OAuth App**. GitHub App and fine-grained tokens cannot read notifications. The app asks for the `notifications` and `repo` scopes. GitHub has no read-only scope for private repositories. Organizations that restrict OAuth Apps must approve it before their private repositories load.
+
+## Run it
+
+[Register an OAuth App](https://github.com/settings/applications/new) with the callback URL `http://localhost:5173/api/auth/callback/github`. The machine also needs Git 2.40 or later. Then put these in `.env`:
+
+```shell
+BETTER_AUTH_URL=http://localhost:5173
+BETTER_AUTH_SECRET= # openssl rand -base64 32
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+```
+
+```shell
+pnpm --filter @petalnet/github-inbox dev
+```
+
+In production, set `BETTER_AUTH_URL` to the public HTTPS origin, and register an OAuth App with that origin's callback URL.
+
+## AgentScan
+
+Labels such as "Likely AI" come from [AgentScan](https://agentscan.tools)'s scoring package, which runs in this app on people's public GitHub activity. The app also downloads AgentScan's public list of reported accounts. It sends no names to AgentScan.

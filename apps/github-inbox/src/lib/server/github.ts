@@ -1,0 +1,780 @@
+import type { GitHubInput } from "@unveil/identity/providers/github";
+import { Clock, Context, Data, Effect, Layer, Match, Schema } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+
+import type { Cleared, ClearRequest, Hidden, Inbox, Item, SubjectState } from "../schema.ts";
+import { CurrentUser } from "./current-user.ts";
+import { ignoredComments, strictRepos } from "./rules.ts";
+import {
+	activitySince,
+	ampThreadsIn,
+	isNoise,
+	toPerson,
+	place,
+	written,
+	type Actor,
+	type Event,
+	type Subject,
+} from "./triage.ts";
+
+const API = "https://api.github.com";
+const PAGE_SIZE = 50;
+const MAX_PAGES = 10;
+/** Subjects per GraphQL request; larger batches risk GitHub's ten-second limit. */
+const BATCH = 10;
+/** How far back to look for notifications that were read but not marked as done. */
+const READ_DAYS = 7;
+
+export class GitHubError extends Data.TaggedError("GitHubError")<{
+	readonly message: string;
+	readonly cause?: unknown;
+}> {}
+
+const Thread = Schema.Struct({
+	id: Schema.String,
+	reason: Schema.String,
+	unread: Schema.Boolean,
+	updated_at: Schema.String,
+	last_read_at: Schema.NullOr(Schema.String),
+	repository: Schema.Struct({ full_name: Schema.String, html_url: Schema.String }),
+	subject: Schema.Struct({
+		title: Schema.String,
+		url: Schema.NullOr(Schema.String),
+		type: Schema.String,
+	}),
+});
+
+type Thread = typeof Thread.Type;
+
+const ActorNode = Schema.NullOr(
+	Schema.Struct({ type: Schema.String, login: Schema.String, avatarUrl: Schema.String }),
+);
+
+const TimelineNode = Schema.Union([
+	Schema.Struct({
+		type: Schema.Literal("PullRequestCommit"),
+		url: Schema.String,
+		commit: Schema.Struct({
+			oid: Schema.String,
+			committedDate: Schema.String,
+			message: Schema.String,
+			author: Schema.NullOr(
+				Schema.Struct({
+					name: Schema.NullOr(Schema.String),
+					avatarUrl: Schema.String,
+					user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+				}),
+			),
+		}),
+	}),
+	Schema.Struct({
+		type: Schema.Literal("HeadRefForcePushedEvent"),
+		createdAt: Schema.String,
+		actor: ActorNode,
+		beforeCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+		afterCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+	}),
+	Schema.Struct({
+		type: Schema.Literal("IssueComment"),
+		createdAt: Schema.String,
+		author: ActorNode,
+		body: Schema.String,
+		url: Schema.String,
+	}),
+	Schema.Struct({
+		type: Schema.Literal("PullRequestReview"),
+		/** Null while the review is a draft only its author sees. */
+		submittedAt: Schema.NullOr(Schema.String),
+		state: Schema.String,
+		commit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+		author: ActorNode,
+		body: Schema.String,
+		url: Schema.String,
+		comments: Schema.Struct({
+			nodes: Schema.Array(Schema.Struct({ body: Schema.String })),
+		}),
+	}),
+	Schema.Struct({
+		type: Schema.Literal("ReviewRequestedEvent"),
+		createdAt: Schema.String,
+		actor: ActorNode,
+		requestedReviewer: Schema.NullOr(
+			Schema.Struct({ type: Schema.String, login: Schema.optional(Schema.String) }),
+		),
+	}),
+	Schema.Struct({
+		type: Schema.Literal("AssignedEvent"),
+		createdAt: Schema.String,
+		actor: ActorNode,
+		assignee: Schema.NullOr(Schema.Struct({ login: Schema.optional(Schema.String) })),
+	}),
+	Schema.Struct({
+		type: Schema.Literals(["ReadyForReviewEvent", "MergedEvent", "ClosedEvent", "ReopenedEvent"]),
+		createdAt: Schema.String,
+		actor: ActorNode,
+	}),
+]);
+
+type TimelineNode = typeof TimelineNode.Type;
+
+const SubjectNode = Schema.Struct({
+	type: Schema.Literals(["PullRequest", "Issue"]),
+	number: Schema.Finite,
+	url: Schema.String,
+	createdAt: Schema.String,
+	state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+	isDraft: Schema.optional(Schema.Boolean),
+	headRefOid: Schema.optional(Schema.String),
+	author: ActorNode,
+	labels: Schema.NullOr(
+		Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) }),
+	),
+	assignees: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ login: Schema.String })) }),
+	timelineItems: Schema.Struct({
+		pageInfo: Schema.Struct({ hasPreviousPage: Schema.Boolean }),
+		nodes: Schema.Array(TimelineNode),
+	}),
+});
+
+type SubjectNode = typeof SubjectNode.Type;
+
+const ViewerData = Schema.Struct({
+	viewer: Schema.Struct({ login: Schema.String }),
+	search: Schema.Struct({
+		nodes: Schema.Array(
+			Schema.Struct({
+				number: Schema.Finite,
+				repository: Schema.Struct({ nameWithOwner: Schema.String }),
+			}),
+		),
+	}),
+});
+
+/** A subject this token cannot read comes back null beside the ones it can. */
+const SubjectsData = Schema.Record(
+	Schema.String,
+	Schema.NullOr(Schema.Struct({ issueOrPullRequest: Schema.NullOr(SubjectNode) })),
+);
+
+const PullData = Schema.Struct({
+	repository: Schema.NullOr(
+		Schema.Struct({
+			pullRequest: Schema.NullOr(
+				Schema.Struct({
+					title: Schema.String,
+					repository: Schema.Struct({ databaseId: Schema.Finite }),
+					baseRefOid: Schema.String,
+					timelineItems: Schema.Struct({
+						nodes: Schema.Array(
+							Schema.Struct({ beforeCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String })) }),
+						),
+					}),
+				}),
+			),
+		}),
+	),
+});
+
+const VIEWER = `query($search: String!) {
+	viewer { login }
+	search(type: ISSUE, first: 100, query: $search) {
+		nodes { ... on PullRequest { number repository { nameWithOwner } } }
+	}
+}`;
+
+const PULL = `query($owner: String!, $repo: String!, $number: Int!) {
+	repository(owner: $owner, name: $repo) {
+		pullRequest(number: $number) {
+			title
+			repository { databaseId }
+			baseRefOid
+			timelineItems(last: 100, itemTypes: [BASE_REF_FORCE_PUSHED_EVENT]) {
+				nodes { ... on BaseRefForcePushedEvent { beforeCommit { oid } } }
+			}
+		}
+	}
+}`;
+
+const FRAGMENTS = `
+fragment Who on Actor { type: __typename login avatarUrl(size: 40) }
+fragment Comment on IssueComment { createdAt author { ...Who } body url }
+fragment Assigned on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { login } } }
+fragment Closed on ClosedEvent { createdAt actor { ...Who } }
+fragment Reopened on ReopenedEvent { createdAt actor { ...Who } }
+fragment Pull on PullRequest {
+	number url createdAt state isDraft headRefOid author { ...Who }
+	labels(first: 50) { nodes { name } }
+	assignees(first: 20) { nodes { login } }
+	timelineItems(last: 60, itemTypes: [
+		PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, ISSUE_COMMENT, PULL_REQUEST_REVIEW,
+		REVIEW_REQUESTED_EVENT, ASSIGNED_EVENT, READY_FOR_REVIEW_EVENT, MERGED_EVENT, CLOSED_EVENT,
+		REOPENED_EVENT
+	]) {
+		pageInfo { hasPreviousPage }
+		nodes {
+			type: __typename
+			...Comment ...Assigned ...Closed ...Reopened
+			... on PullRequestCommit {
+				url commit { oid committedDate message author { name avatarUrl(size: 40) user { login } } }
+			}
+			... on HeadRefForcePushedEvent {
+				createdAt actor { ...Who } beforeCommit { oid } afterCommit { oid }
+			}
+			... on PullRequestReview {
+				submittedAt state commit { oid } author { ...Who } body url
+				comments(first: 20) { nodes { body } }
+			}
+			... on ReviewRequestedEvent {
+				createdAt actor { ...Who } requestedReviewer { type: __typename ... on User { login } }
+			}
+			... on ReadyForReviewEvent { createdAt actor { ...Who } }
+			... on MergedEvent { createdAt actor { ...Who } }
+		}
+	}
+}
+fragment Issue on Issue {
+	number url createdAt state author { ...Who }
+	labels(first: 50) { nodes { name } }
+	assignees(first: 20) { nodes { login } }
+	timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, ASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT]) {
+		pageInfo { hasPreviousPage }
+		nodes { type: __typename ...Comment ...Assigned ...Closed ...Reopened }
+	}
+}`;
+
+const toActor = (node: typeof ActorNode.Type): Actor | null =>
+	node && {
+		login: node.login,
+		avatarUrl: node.avatarUrl,
+		bot: node.type === "Bot",
+		user: node.type === "User",
+	};
+
+const isIgnored = (node: TimelineNode) =>
+	node.type === "IssueComment" && ignoredComments.some((marker) => node.body.includes(marker));
+
+const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[] => {
+	switch (node.type) {
+		case "PullRequestCommit": {
+			const { author, committedDate, oid } = node.commit;
+			const name = author?.user?.login ?? author?.name;
+
+			return [
+				{
+					kind: "commits",
+					at: committedDate,
+					actor:
+						author && name
+							? { login: name, avatarUrl: author.avatarUrl, bot: false, user: author.user !== null }
+							: null,
+					url: node.url,
+					oid,
+				},
+			];
+		}
+
+		case "HeadRefForcePushedEvent":
+			return node.beforeCommit && node.afterCommit
+				? [
+						{
+							kind: "force_push",
+							at: node.createdAt,
+							actor: toActor(node.actor),
+							url: subjectUrl,
+							before: node.beforeCommit.oid,
+							after: node.afterCommit.oid,
+						},
+					]
+				: [];
+		case "IssueComment":
+			return [
+				{
+					kind: "comment",
+					at: node.createdAt,
+					actor: toActor(node.author),
+					url: node.url,
+					body: written(node.body),
+				},
+			];
+		case "PullRequestReview":
+			return node.submittedAt === null
+				? []
+				: [
+						{
+							kind: Match.value(node.state).pipe(
+								Match.when("APPROVED", () => "approved" as const),
+								Match.when("CHANGES_REQUESTED", () => "changes_requested" as const),
+								Match.orElse(() => "reviewed" as const),
+							),
+							at: node.submittedAt,
+							actor: toActor(node.author),
+							url: node.url,
+							body: [node.body, ...node.comments.nodes.map((comment) => comment.body)]
+								.map(written)
+								.filter(Boolean)
+								.join("\n"),
+						},
+					];
+		case "ReviewRequestedEvent":
+			// GitHub shows only teams the viewer can see; a request to one may be a request to me.
+			return node.requestedReviewer?.type === "Team" || node.requestedReviewer?.login === login
+				? [
+						{
+							kind: "review_requested",
+							at: node.createdAt,
+							actor: toActor(node.actor),
+							url: subjectUrl,
+						},
+					]
+				: [];
+		case "AssignedEvent":
+			return node.assignee?.login === login
+				? [{ kind: "assigned", at: node.createdAt, actor: toActor(node.actor), url: subjectUrl }]
+				: [];
+		case "ReadyForReviewEvent":
+		case "MergedEvent":
+		case "ClosedEvent":
+		case "ReopenedEvent":
+			return [
+				{
+					kind: (
+						{
+							ReadyForReviewEvent: "ready",
+							MergedEvent: "merged",
+							ClosedEvent: "closed",
+							ReopenedEvent: "reopened",
+						} as const
+					)[node.type],
+					at: node.createdAt,
+					actor: toActor(node.actor),
+					url: subjectUrl,
+				},
+			];
+	}
+};
+
+const toState = (node: SubjectNode): SubjectState => {
+	if (node.type === "Issue") {
+		return node.state === "OPEN" ? "issue-open" : "issue-closed";
+	}
+
+	if (node.state === "OPEN") {
+		return node.isDraft ? "draft" : "open";
+	}
+
+	return node.state === "MERGED" ? "merged" : "closed";
+};
+
+const toSubject = (node: SubjectNode, login: string): Subject => {
+	const author = toActor(node.author);
+	const partial = node.timelineItems.pageInfo.hasPreviousPage;
+	const ignored = node.timelineItems.nodes.findLast(isIgnored);
+	const review = node.timelineItems.nodes.findLast(
+		(item) => item.type === "PullRequestReview" && item.author?.login === login,
+	);
+	const events = node.timelineItems.nodes
+		.filter((item) => !isIgnored(item))
+		.flatMap((item) => toEvents(item, node.url, login))
+		.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
+
+	return {
+		pull: node.type === "PullRequest",
+		number: node.number,
+		state: toState(node),
+		url: node.url,
+		author,
+		labels: node.labels?.nodes.map((label) => label.name) ?? [],
+		assignees: node.assignees.nodes.map((assignee) => assignee.login),
+		events: [{ kind: "opened", at: node.createdAt, actor: author, url: node.url }, ...events],
+		ignoredAt: ignored && "createdAt" in ignored ? ignored.createdAt : null,
+		ampThreads: [
+			...new Set(
+				node.timelineItems.nodes
+					.flatMap((item) =>
+						item.type === "PullRequestCommit" ? ampThreadsIn(item.commit.message) : [],
+					)
+					.toReversed(),
+			),
+		],
+		// A commit can be older than the review it was pushed after, so dates cannot tell.
+		changedSinceReview:
+			review?.type === "PullRequestReview" && review.commit?.oid !== node.headRefOid,
+		partial,
+	};
+};
+
+const subjectNumber = (thread: Thread) => {
+	const match = /\/(?:issues|pulls)\/(\d+)$/.exec(thread.subject.url ?? "");
+
+	return match ? Number(match[1]) : null;
+};
+
+/** Where to go for a notification with no loadable subject, such as a discussion. */
+const fallbackUrl = (thread: Thread, number: number | null) => {
+	if (number !== null) {
+		return `${thread.repository.html_url}/issues/${number.toString()}`;
+	}
+
+	switch (thread.subject.type) {
+		case "Discussion":
+			return `${thread.repository.html_url}/discussions?discussions_q=${encodeURIComponent(thread.subject.title)}`;
+		case "RepositoryAdvisory":
+			return `${thread.repository.html_url}/security/advisories`;
+		case "RepositoryDependabotAlertsThread":
+		case "RepositoryVulnerabilityAlert":
+			return `${thread.repository.html_url}/security/dependabot`;
+		default:
+			return thread.repository.html_url;
+	}
+};
+
+/** GitHub, as whoever is signed in. */
+export class GitHub extends Context.Service<
+	GitHub,
+	{
+		/** Changes nothing on GitHub. */
+		readonly inbox: Effect.Effect<Inbox, GitHubError, CurrentUser>;
+		/** Clear a notification's unread dot, as opening it on GitHub does. */
+		readonly read: (id: string) => Effect.Effect<void, GitHubError, CurrentUser>;
+		/** Take a notification out of the inbox, as Done does on GitHub. */
+		readonly done: (id: string) => Effect.Effect<void, GitHubError, CurrentUser>;
+		/** Mark hidden notifications as done or read, except any that changed since they were listed. */
+		readonly clear: (request: ClearRequest) => Effect.Effect<Cleared, never, CurrentUser>;
+		/** Someone's profile, and the last few months of what they did in public. */
+		readonly publicActivity: (
+			login: string,
+		) => Effect.Effect<GitHubInput, GitHubError, CurrentUser>;
+		/**
+		 * A pull request's title, its repository's permanent ID, and every commit its base branch is
+		 * known to have pointed at. Fails when the signed-in user cannot see the pull request.
+		 */
+		readonly pull: (
+			owner: string,
+			repo: string,
+			number: number,
+		) => Effect.Effect<
+			{ readonly title: string; readonly repoId: number; readonly bases: readonly string[] },
+			GitHubError,
+			CurrentUser
+		>;
+	}
+>()("github-inbox/GitHub") {
+	static readonly layer = Layer.effect(
+		GitHub,
+		Effect.gen(function* () {
+			const client = (yield* HttpClient.HttpClient).pipe(
+				HttpClient.mapRequestEffect((request) =>
+					Effect.map(CurrentUser, ({ token }) =>
+						request.pipe(
+							HttpClientRequest.bearerToken(token),
+							HttpClientRequest.setHeaders({
+								accept: "application/vnd.github+json",
+								"user-agent": "petalnet-github-inbox",
+								"x-github-api-version": "2022-11-28",
+							}),
+						),
+					),
+				),
+			);
+
+			const execute = Effect.fnUntraced(
+				function* (request: HttpClientRequest.HttpClientRequest) {
+					const response = yield* client.execute(request);
+
+					if (response.status === 401) {
+						return yield* new GitHubError({
+							message: "GitHub no longer accepts this sign-in. Sign out, then sign in again.",
+						});
+					}
+
+					if (
+						(response.status === 403 || response.status === 429) &&
+						("retry-after" in response.headers || response.headers["x-ratelimit-remaining"] === "0")
+					) {
+						return yield* new GitHubError({
+							message: "You reached GitHub's request limit. It resets within the hour",
+						});
+					}
+
+					if (response.status === 403 && request.url.includes("/notifications")) {
+						return yield* new GitHubError({
+							message:
+								"GitHub did not let this sign-in use notifications. Sign out, then sign in again and allow access to them.",
+						});
+					}
+
+					return yield* HttpClientResponse.filterStatusOk(response);
+				},
+				Effect.timeout("20 seconds"),
+				Effect.catchTags({
+					HttpClientError: (cause) =>
+						Effect.fail(new GitHubError({ message: "GitHub did not answer", cause })),
+					TimeoutError: (cause) =>
+						Effect.fail(new GitHubError({ message: "GitHub took too long to answer", cause })),
+				}),
+			);
+			const unexpected = (cause: unknown) =>
+				new GitHubError({ message: "GitHub sent an answer this app does not understand", cause });
+
+			const graphql = <A>(
+				data: Schema.ConstraintDecoder<A>,
+				query: string,
+				variables: Record<string, string | number>,
+			) =>
+				HttpClientRequest.post(`${API}/graphql`).pipe(
+					HttpClientRequest.bodyJson({ query, variables }),
+					Effect.mapError(unexpected),
+					Effect.flatMap(execute),
+					Effect.flatMap((response) =>
+						HttpClientResponse.schemaBodyJson(Schema.Struct({ data }))(response).pipe(
+							Effect.mapError(unexpected),
+						),
+					),
+					Effect.map((body) => body.data),
+				);
+
+			const threads = Effect.fnUntraced(function* (filter: Record<string, string | boolean>) {
+				const found: Thread[] = [];
+
+				for (let page = 1; page <= MAX_PAGES; page++) {
+					const response = yield* execute(
+						HttpClientRequest.get(`${API}/notifications`).pipe(
+							HttpClientRequest.setUrlParams({ per_page: PAGE_SIZE, page, ...filter }),
+						),
+					);
+					const batch = yield* HttpClientResponse.schemaBodyJson(Schema.Array(Thread))(
+						response,
+					).pipe(Effect.mapError(unexpected));
+
+					found.push(...batch);
+
+					if (batch.length < PAGE_SIZE) {
+						return { found, truncated: false };
+					}
+				}
+
+				return { found, truncated: true };
+			});
+
+			const subjects = Effect.fnUntraced(function* (wanted: readonly Thread[], login: string) {
+				const variables: Record<string, string | number> = {};
+				const fields = wanted.map((thread, index) => {
+					const n = index.toString();
+					const [owner = "", name = ""] = thread.repository.full_name.split("/");
+
+					variables[`o${n}`] = owner;
+					variables[`r${n}`] = name;
+					variables[`n${n}`] = subjectNumber(thread) ?? 0;
+
+					return `s${n}: repository(owner: $o${n}, name: $r${n}) {
+							issueOrPullRequest(number: $n${n}) { type: __typename ...Pull ...Issue }
+						}`;
+				});
+				const parameters = wanted.map((_, index) => {
+					const n = index.toString();
+
+					return `$o${n}: String!, $r${n}: String!, $n${n}: Int!`;
+				});
+				const data = yield* graphql(
+					SubjectsData,
+					`query(${parameters.join(", ")}) { ${fields.join("\n")} } ${FRAGMENTS}`,
+					variables,
+				);
+
+				return wanted.flatMap((thread, index): [string, Subject][] => {
+					const node = data[`s${index.toString()}`]?.issueOrPullRequest;
+
+					return node ? [[thread.id, toSubject(node, login)]] : [];
+				});
+			});
+
+			const read = (id: string) =>
+				Effect.asVoid(execute(HttpClientRequest.patch(`${API}/notifications/threads/${id}`)));
+			const done = (id: string) =>
+				Effect.asVoid(execute(HttpClientRequest.delete(`${API}/notifications/threads/${id}`)));
+
+			return {
+				inbox: Effect.gen(function* () {
+					const now = yield* Clock.currentTimeMillis;
+					const [unread, recent, me] = yield* Effect.all(
+						[
+							threads({}),
+							threads({
+								all: true,
+								is_done: false,
+								since: new Date(now - READ_DAYS * 86_400_000).toISOString(),
+							}),
+							graphql(ViewerData, VIEWER, {
+								search: [
+									"is:pr is:open draft:false review-requested:@me",
+									...[...strictRepos].map((repo) => `repo:${repo}`),
+								].join(" "),
+							}),
+						],
+						{ concurrency: "unbounded" },
+					);
+					const found = [
+						...new Map(
+							[...unread.found, ...recent.found].map((thread) => [thread.id, thread]),
+						).values(),
+					].toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+					const { login } = me.viewer;
+					const viewer = {
+						login,
+						reviewRequests: new Set(
+							me.search.nodes.map(
+								(pull) => `${pull.repository.nameWithOwner}#${pull.number.toString()}`,
+							),
+						),
+					};
+					const loadable = found.filter(
+						(thread) =>
+							subjectNumber(thread) !== null &&
+							!isNoise({ type: thread.subject.type, reason: thread.reason }),
+					);
+					const batches = Array.from({ length: Math.ceil(loadable.length / BATCH) }, (_, index) =>
+						loadable.slice(index * BATCH, (index + 1) * BATCH),
+					);
+					const loaded = new Map(
+						(yield* Effect.forEach(batches, (batch) => subjects(batch, login), {
+							concurrency: 4,
+						})).flat(),
+					);
+					const hidden: Hidden[] = [];
+					const items = found.flatMap((thread): Item[] => {
+						const subject = loaded.get(thread.id) ?? null;
+						const repo = thread.repository.full_name;
+						const placed = place(
+							{
+								repo,
+								type: thread.subject.type,
+								reason: thread.reason,
+								lastReadAt: thread.last_read_at,
+							},
+							subject,
+							viewer,
+						);
+
+						if (placed === "waiting") {
+							return [];
+						}
+
+						const number = subjectNumber(thread);
+						const row = {
+							id: thread.id,
+							repo,
+							number,
+							title: thread.subject.title,
+							url: subject?.url ?? fallbackUrl(thread, number),
+							updatedAt: thread.updated_at,
+						};
+
+						if (typeof placed === "object") {
+							// Read and not done is already what "read" asks for.
+							if (thread.unread || placed.as === "done") {
+								hidden.push({ ...row, ...placed });
+							}
+
+							return [];
+						}
+
+						return [
+							{
+								...row,
+								state: subject?.state ?? "other",
+								unread: thread.unread,
+								author: subject?.author ? toPerson(subject.author, login) : null,
+								ampThreads: subject?.ampThreads ?? [],
+								place: placed,
+								...(subject
+									? activitySince(repo, subject, thread.last_read_at, login)
+									: { activity: [], fresh: false, truncated: false }),
+							},
+						];
+					});
+
+					return {
+						fetchedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+						items,
+						hidden,
+						truncated: unread.truncated || recent.truncated,
+					};
+				}),
+				read,
+				done,
+				clear: Effect.fnUntraced(function* ({ threads: listed }) {
+					const results = yield* Effect.forEach(
+						listed,
+						({ id, as, updatedAt }) =>
+							Effect.gen(function* () {
+								const response = yield* execute(
+									HttpClientRequest.get(`${API}/notifications/threads/${id}`),
+								);
+								const thread = yield* HttpClientResponse.schemaBodyJson(Thread)(response).pipe(
+									Effect.mapError(unexpected),
+								);
+
+								if (thread.updated_at !== updatedAt) {
+									return [];
+								}
+
+								yield* as === "done" ? done(id) : read(id);
+
+								return [id];
+							}).pipe(Effect.orElseSucceed(() => null)),
+						{ concurrency: 1 },
+					);
+
+					return {
+						ids: results.flatMap((ids) => ids ?? []),
+						failed: results.filter((ids) => ids === null).length,
+					};
+				}),
+				publicActivity: Effect.fnUntraced(function* (login) {
+					const get = <A>(path: string, params: Record<string, number> = {}) =>
+						execute(
+							HttpClientRequest.get(`${API}/users/${login}${path}`).pipe(
+								HttpClientRequest.setUrlParams(params),
+							),
+						).pipe(
+							Effect.flatMap((response) =>
+								Effect.mapBoth(response.json, {
+									onFailure: unexpected,
+									// AgentScan's package reads these, and allows for missing fields.
+									onSuccess: (body) => body as A,
+								}),
+							),
+						);
+					const [user, ...pages] = yield* Effect.all(
+						[
+							get<GitHubInput["user"]>(""),
+							...[1, 2, 3].map((page) =>
+								get<GitHubInput["events"]>("/events/public", { per_page: 100, page }),
+							),
+						] as const,
+						{ concurrency: "unbounded" },
+					);
+
+					return { user, events: pages.flat() };
+				}),
+				pull: Effect.fnUntraced(function* (owner, repo, number) {
+					const data = yield* graphql(PullData, PULL, { owner, repo, number });
+					const pull = data.repository?.pullRequest;
+
+					if (!pull) {
+						return yield* new GitHubError({ message: "GitHub has no such pull request" });
+					}
+
+					return {
+						title: pull.title,
+						repoId: pull.repository.databaseId,
+						bases: [
+							pull.baseRefOid,
+							...pull.timelineItems.nodes.flatMap((event) => event.beforeCommit?.oid ?? []),
+						],
+					};
+				}),
+			};
+		}),
+	);
+}

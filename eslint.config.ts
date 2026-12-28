@@ -110,7 +110,7 @@ export default defineConfig([
 	},
 	{
 		files: [
-			"apps/{astrolabe,chaos,clarity,collegemap,grove,label-studio,petalboard,relics,slide,storybook,tasks,whoami}/**/*.svelte",
+			"apps/{astrolabe,chaos,clarity,collegemap,github-inbox,grove,label-studio,petalboard,relics,slide,storybook,tasks,whoami}/**/*.svelte",
 		],
 		extends: svelte.configs.recommended,
 		languageOptions: {

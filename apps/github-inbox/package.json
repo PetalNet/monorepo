@@ -1,0 +1,43 @@
+{
+	"name": "@petalnet/github-inbox",
+	"version": "0.0.1",
+	"private": true,
+	"description": "GitHub notifications that say what happened, with interdiffs for force-pushes.",
+	"type": "module",
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"build": "vite build",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --tsgo-experimental-api",
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"dev": "vite dev",
+		"lint:eslint": "eslint . --max-warnings=0",
+		"prepare": "svelte-kit sync",
+		"preview": "vite preview",
+		"test": "vitest run"
+	},
+	"devDependencies": {
+		"@effect/platform-node": "catalog:",
+		"@effect/vitest": "catalog:",
+		"@petalnet/effect-api": "workspace:*",
+		"@petalnet/effect-sveltekit": "workspace:*",
+		"@pierre/diffs": "catalog:prod",
+		"@primer/css": "catalog:prod",
+		"@primer/octicons": "catalog:prod",
+		"@primer/primitives": "catalog:prod",
+		"@sveltejs/adapter-node": "catalog:",
+		"@sveltejs/kit": "catalog:",
+		"@sveltejs/vite-plugin-svelte": "catalog:dev",
+		"@types/node": "catalog:types",
+		"@types/primer__octicons": "catalog:types",
+		"@unveil/identity": "catalog:prod",
+		"better-auth": "catalog:",
+		"effect": "catalog:",
+		"svelte": "catalog:prod",
+		"svelte-check": "catalog:dev",
+		"typescript": "catalog:dev",
+		"vite": "catalog:dev",
+		"vitest": "catalog:dev"
+	}
+}

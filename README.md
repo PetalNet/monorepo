@@ -18,7 +18,7 @@ docs/         repository architecture, migration history, and design specs for
 
 ### Applications
 
-- Web and Node: `chaos`, `clarity`, `clarity-mcp`, `collegemap`, `gh-matrix-notify`, `grove`, `petalboard`, `slide`, and `tasks`
+- Web and Node: `chaos`, `clarity`, `clarity-mcp`, `collegemap`, `gh-matrix-notify`, `github-inbox`, `grove`, `petalboard`, `slide`, and `tasks`
 - Static sites: `design-system`, the paper-and-ink reference served as files
 - Rust: `courier`, `manager`, and the Point server
 - Flutter: the Point client under `apps/point/app`

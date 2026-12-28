@@ -1,0 +1,22 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"allowImportingTsExtensions": true,
+		"sourceMap": true,
+		"strict": true,
+		"plugins": [
+			{
+				"name": "@effect/language-service",
+				"diagnostics": false,
+				"allowedUnstableApis": [
+					"@effect/platform-node/NodeServices#layer",
+					"@effect/vitest#layer",
+					"effect/FileSystem#FileSystem",
+					"effect/http",
+					"effect/process"
+				]
+			}
+		]
+	},
+	"include": ["src", "test", "vite.config.ts"]
+}
