@@ -134,7 +134,10 @@
 		{:else if shown.length === 0}
 			<p class="panel empty">All caught up.</p>
 		{:else}
-			<Repositories items={shown} inbox={query} now={inbox.fetchedAt} />
+			<!-- Each page starts with nothing selected. -->
+			{#key `${place} ${view}`}
+				<Repositories items={shown} inbox={query} now={inbox.fetchedAt} />
+			{/key}
 		{/if}
 	</main>
 </div>

@@ -46,7 +46,7 @@ export const markDone = command(Schema.toStandardSchemaV1(ThreadRef), async ({ i
 	);
 });
 
-export const clearHidden = command(Schema.toStandardSchemaV1(ClearRequest), (request) =>
+export const clearThreads = command(Schema.toStandardSchemaV1(ClearRequest), (request) =>
 	api.run(
 		Effect.flatMap(GitHub, (github) => github.clear(request)),
 		getRequestEvent(),

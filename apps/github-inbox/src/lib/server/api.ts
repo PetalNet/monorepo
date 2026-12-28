@@ -126,7 +126,7 @@ export const api = createServer({
 		}),
 		operation({
 			name: "inbox.clear",
-			description: "Mark hidden notifications as done or read, unless they changed since listing.",
+			description: "Mark notifications as done or read, unless they changed since listing.",
 			method: "POST",
 			path: "/notifications/clear",
 			input: ClearRequest,

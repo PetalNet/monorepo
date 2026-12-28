@@ -48,6 +48,23 @@ h3,
 	border-radius: var(--borderRadius-medium);
 }
 
+/* A checkbox whose whole padding takes clicks, without moving what is beside it. */
+.select {
+	display: flex;
+	align-self: start;
+	padding: var(--base-size-8);
+	margin: -4px calc(-1 * var(--base-size-8));
+	cursor: pointer;
+}
+
+.select input {
+	inline-size: 13px;
+	block-size: 13px;
+	margin: 0;
+	cursor: inherit;
+	accent-color: var(--control-checked-bgColor-rest);
+}
+
 .empty {
 	padding: var(--base-size-40) var(--base-size-16);
 	text-align: center;

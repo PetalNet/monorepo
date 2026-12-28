@@ -12,6 +12,7 @@
 	import security from "@primer/octicons/build/svg/shield-16.svg";
 
 	import amp from "#lib/assets/amp.svg";
+	import { settle } from "#lib/clear.ts";
 	import { markDone, markRead } from "#lib/inbox.remote.ts";
 	import { onOpen } from "#lib/open.ts";
 	import type { Inbox, Item, SubjectState } from "#lib/schema.ts";
@@ -22,7 +23,19 @@
 	import ScanLabels from "./ScanLabels.svelte";
 	import Title from "./Title.svelte";
 
-	let { item, inbox, now }: { item: Item; inbox: RemoteQuery<Inbox>; now: string } = $props();
+	let {
+		item,
+		inbox,
+		now,
+		selected,
+		onselect,
+	}: {
+		item: Item;
+		inbox: RemoteQuery<Inbox>;
+		now: string;
+		selected: boolean;
+		onselect: (on: boolean) => void;
+	} = $props();
 
 	const states: Record<SubjectState, { icon: string; label: string }> = {
 		open: { icon: open, label: "Open pull request" },
@@ -53,17 +66,7 @@
 		try {
 			await (as === "read" ? markRead : markDone)({ id });
 
-			if (list.current) {
-				list.set({
-					...list.current,
-					items:
-						as === "read"
-							? list.current.items.map((other) =>
-									other.id === id ? { ...other, unread: false } : other,
-								)
-							: list.current.items.filter((other) => other.id !== id),
-				});
-			}
+			settle(list, [id], as);
 		} catch {
 			failed = as;
 		} finally {
@@ -80,6 +83,16 @@
 
 <li class="row" class:unread={item.unread}>
 	{#if item.unread}<span class="dot" role="img" aria-label="Unread"></span>{/if}
+	<label class="select">
+		<input
+			type="checkbox"
+			aria-label={`Select ${item.title}`}
+			checked={selected}
+			onchange={(event) => {
+				onselect(event.currentTarget.checked);
+			}}
+		/>
+	</label>
 	<span class="state" data-state={item.state}>
 		<Octicon src={status.icon} label={status.label} />
 	</span>
@@ -165,7 +178,7 @@
 	.row {
 		position: relative;
 		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-columns: auto auto minmax(0, 1fr) auto;
 		gap: var(--base-size-12);
 		padding: var(--base-size-12) var(--base-size-16) var(--base-size-12) var(--base-size-24);
 		list-style: none;
@@ -272,11 +285,11 @@
 
 	@media (width < 48rem) {
 		.row {
-			grid-template-columns: auto minmax(0, 1fr);
+			grid-template-columns: auto auto minmax(0, 1fr);
 		}
 
 		.actions {
-			grid-column: 2;
+			grid-column: 3;
 			justify-content: start;
 		}
 	}

@@ -48,7 +48,7 @@ const answer = async (request: Request) => {
 		const list = notifications();
 		// An etag only means something for the same address.
 		const etag = JSON.stringify(
-			`${request.url} ${list.map((n) => `${n.updated_at} ${n.unread.toString()}`).join()}`,
+			`${request.url} ${list.map((n) => `${n.updated_at} ${n.unread.toString()}`).join(",")}`,
 		);
 		const status = request.headers.get("if-none-match") === etag ? 304 : 200;
 

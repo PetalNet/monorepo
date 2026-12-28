@@ -484,7 +484,7 @@ export class GitHub extends Context.Service<
 		readonly read: (id: string) => Effect.Effect<void, GitHubError, CurrentUser>;
 		/** Take a notification out of the inbox, as Done does on GitHub. */
 		readonly done: (id: string) => Effect.Effect<void, GitHubError, CurrentUser>;
-		/** Mark hidden notifications as done or read, except any that changed since they were listed. */
+		/** Mark notifications as done or read, except any that changed since they were listed. */
 		readonly clear: (request: ClearRequest) => Effect.Effect<Cleared, never, CurrentUser>;
 		/** Someone's profile, and the last few months of what they did in public. */
 		readonly publicActivity: (
@@ -602,10 +602,9 @@ export class GitHub extends Context.Service<
 							: yield* HttpClientResponse.schemaBodyJson(Schema.Array(Thread))(response).pipe(
 									Effect.mapError(unexpected),
 								);
-					const { etag } = response.headers;
 
-					if (etag !== undefined) {
-						pages.set(key, { etag, batch });
+					if ("etag" in response.headers) {
+						pages.set(key, { etag: response.headers.etag, batch });
 					}
 
 					found.push(...batch);
@@ -890,6 +889,9 @@ export class GitHub extends Context.Service<
 								);
 
 								if (thread.updated_at !== updatedAt) {
+									// The next load shows what is new, instead of the list that lacks it.
+									yield* Cache.invalidate(loads, (yield* CurrentUser).token);
+
 									return [];
 								}
 

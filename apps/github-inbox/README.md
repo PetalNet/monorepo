@@ -6,7 +6,7 @@ New commits link to their pages on GitHub. Comments show their first few lines, 
 
 The page checks GitHub every minute, even in a hidden tab, and shows what arrived without a reload. It loads a thread again when it changed, or about every four minutes, so a label change can take that long to show. Tabs in the same browser share one load a minute, and checks that find nothing new cost no REST requests. That leaves room for about 450 threads within the 5,000 GraphQL points GitHub gives each person an hour. Every tool a person uses shares those points.
 
-Marking a notification as read or done here does the same on GitHub. Following a link marks it as read.
+Marking a notification as read or done here does the same on GitHub. Checkboxes mark several at once, except any that changed since the list loaded. Following a link marks it as read.
 
 ## Hidden notifications
 
