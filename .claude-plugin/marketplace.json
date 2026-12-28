@@ -6,7 +6,7 @@
 	"description": "PetalNet's shared Claude Code skills, as an installable plugin.",
 	"plugins": [
 		{
-			"name": "monorepo-skills",
+			"name": "petalnet-skills",
 			"source": "./skills",
 			"version": "0.1.0",
 			"description": "PetalNet's shared Claude Code skills, grown from real work across our repos."

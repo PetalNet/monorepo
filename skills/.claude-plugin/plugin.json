@@ -1,5 +1,5 @@
 {
-	"name": "monorepo-skills",
+	"name": "petalnet-skills",
 	"version": "0.1.0",
 	"description": "PetalNet's shared Claude Code skills, grown from real work across our repos.",
 	"repository": "https://github.com/PetalNet/monorepo",
