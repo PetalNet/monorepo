@@ -28,19 +28,28 @@ export const agents: ReadonlySet<string> = new Set([
 	"google-labs-jules",
 ]);
 
+/** Bots whose open pull requests show, also in strict repositories. */
+export const welcomeBots: ReadonlySet<string> = new Set(["allcontributors"]);
+
 /** Bots that run on ordinary user accounts, which GitHub does not mark as bots. */
 export const userBots: ReadonlySet<string> = new Set(["flint-tokens-bot"]);
 
+/** Accounts whose comments are ignored. A thread with no other news does not show. */
+export const ignoredCommenters: ReadonlySet<string> = new Set(["allcontributors"]);
+
 /**
- * Hidden markers of comments to ignore. A thread with no other news does not show. These comments
- * post from whatever account runs the workflow, so their author does not identify them.
+ * Hidden markers of other comments to ignore. These comments post from whatever account runs the
+ * workflow, so their author does not identify them.
  */
 export const ignoredComments: readonly string[] = [
 	// https://github.com/marcalexiei/changesets-release-commenter
 	"<!-- changesets-release-commenter:",
 ];
 
-/** Repositories where a pull request shows only when it is open, ready and needs me. */
+/**
+ * Repositories where a pull request shows only when it is open, ready and needs me, or when someone
+ * else merged or closed it since I last read it.
+ */
 export const strictRepos: ReadonlySet<string> = new Set(["flint-fyi/flint"]);
 
 /** In a strict repository, hides a pull request from everyone but its author. */

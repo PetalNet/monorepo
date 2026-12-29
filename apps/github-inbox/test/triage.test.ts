@@ -64,6 +64,12 @@ const forcePush = (before: string, after: string, at: string): Event => ({
 	after,
 });
 
+const end = (kind: "merged" | "closed", login: string, at: string): Event => ({
+	kind,
+	at,
+	actor: person(login),
+	url: "",
+});
 const review = (
 	kind: "approved" | "changes_requested",
 	login: string,
@@ -92,7 +98,18 @@ describe("place", () => {
 		["nothing that needs me", {}, "read"],
 		["a draft awaiting my review", { number: 7, state: "draft" }, "waiting"],
 		["a draft that does not need me", { state: "draft" }, "read"],
-		["a merged pull request", { number: 1, state: "merged" }, "done"],
+		[
+			"a merge I have not seen",
+			{ state: "merged", events: [end("merged", "other", day(4))] },
+			"inbox",
+		],
+		["a merge I have seen", { state: "merged", events: [end("merged", "other", day(2))] }, "done"],
+		["my own merge", { state: "merged", events: [end("merged", "me", day(4))] }, "done"],
+		[
+			"a close I have not seen",
+			{ state: "closed", events: [end("closed", "other", day(4))] },
+			"inbox",
+		],
 		["a pending review, waiting for the author", { ...waiting, number: 7 }, "waiting"],
 		["mine, waiting for me", { ...waiting, ...mine }, "inbox"],
 		["my quiet draft", { ...mine, state: "draft" }, "read"],
@@ -144,7 +161,7 @@ describe("place", () => {
 
 	it.each([
 		["nothing", [], {}, "done"],
-		["only a merge", [{ kind: "merged", at: day(4), actor: person("other"), url: "" }], {}, "done"],
+		["only a merge", [end("merged", "other", day(4))], {}, "done"],
 		["another plain approval", [review("approved", "other", day(4))], {}, "done"],
 		["another review with words", [review("approved", "other", day(4), "one thing")], {}, "inbox"],
 		["a comment", [comment("other", day(4))], {}, "inbox"],
@@ -215,6 +232,14 @@ describe("place", () => {
 		expect(place(notification({ type: "Release" }), null, viewer)).toBe("done");
 		expect(place(notification({ reason: "ci_activity" }), null, viewer)).toBe("done");
 		expect(place(notification({ repo: "a/b" }), byBot, viewer)).toBe("done");
+	});
+
+	it("shows what allcontributors opens, also in a strict repository", () => {
+		const author = { login: "allcontributors", avatarUrl: null, bot: true, user: false };
+
+		expect(place(notification(), subject({ author }), viewer)).toBe("inbox");
+		expect(place(notification({ repo: "a/b" }), subject({ author }), viewer)).toBe("inbox");
+		expect(place(notification(), subject({ author, state: "merged" }), viewer)).toBe("done");
 	});
 
 	it("hides a thread only while an ignored comment is its only news", () => {
