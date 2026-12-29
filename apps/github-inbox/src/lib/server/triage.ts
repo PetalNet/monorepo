@@ -9,6 +9,7 @@ import {
 	strictRepos,
 	userBots,
 	waitingForAuthor,
+	welcomeBots,
 } from "./rules.ts";
 
 export interface Actor {
@@ -215,7 +216,9 @@ export const place = (
 		return notification.reason === "subscribed" ? "tabs" : "inbox";
 	}
 
-	if (isBot(subject.author)) {
+	const welcome = subject.author !== null && welcomeBots.has(subject.author.login);
+
+	if (isBot(subject.author) && !welcome) {
 		return { as: "done", why: "Opened by a bot" };
 	}
 
@@ -229,7 +232,7 @@ export const place = (
 	}
 
 	if (onlyIgnored(subject, notification.lastReadAt, viewer.login)) {
-		return { as: "read", why: "Only automated release comments" };
+		return { as: "read", why: "Only automated comments" };
 	}
 
 	const wanted = subject.author && agents.has(subject.author.login) ? "agents" : "inbox";
@@ -242,11 +245,18 @@ export const place = (
 	const news = since(chatter ?? [], notification.lastReadAt).length > 0;
 
 	if (subject.state === "merged" || subject.state === "closed") {
-		if (news) {
+		const finished = since(subject.events, notification.lastReadAt).some(
+			(event) =>
+				(event.kind === "merged" || event.kind === "closed") && event.actor?.login !== viewer.login,
+		);
+
+		if (news || finished) {
 			return wanted;
 		}
 
-		return called ? "waiting" : { as: "done", why: "Merged or closed" };
+		return called
+			? "waiting"
+			: { as: "done", why: "Merged or closed by you, or before you last read it" };
 	}
 
 	const mine = subject.author?.login === viewer.login;
@@ -257,7 +267,7 @@ export const place = (
 		return unfinished ? "waiting" : wanted;
 	}
 
-	return mine && !unfinished ? wanted : { as: "read", why: "Does not need you yet" };
+	return (mine || welcome) && !unfinished ? wanted : { as: "read", why: "Does not need you yet" };
 };
 
 const plural = (count: number, noun: string) =>

@@ -14,7 +14,7 @@ import type {
 } from "../schema.ts";
 import { CurrentUser } from "./current-user.ts";
 import { type GitError, Interdiffs } from "./interdiff.ts";
-import { ignoredComments, strictRepos } from "./rules.ts";
+import { ignoredCommenters, ignoredComments, strictRepos } from "./rules.ts";
 import {
 	activitySince,
 	ampThreadsIn,
@@ -284,7 +284,9 @@ const toActor = (node: typeof ActorNode.Type): Actor | null =>
 	};
 
 const isIgnored = (node: TimelineNode) =>
-	node.type === "IssueComment" && ignoredComments.some((marker) => node.body.includes(marker));
+	node.type === "IssueComment" &&
+	(ignoredCommenters.has(node.author?.login ?? "") ||
+		ignoredComments.some((marker) => node.body.includes(marker)));
 
 const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[] => {
 	switch (node.type) {
