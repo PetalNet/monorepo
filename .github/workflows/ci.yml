@@ -207,7 +207,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q tmux && tmux -V
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup component add rustfmt clippy
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@0.9.154
       - uses: $/.github/actions/setup-turbo
@@ -235,7 +235,7 @@ jobs:
       # runner image versions.
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain uninstall stable && rustup toolchain install && rustup component add rustfmt clippy
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@0.9.154
       - uses: $/.github/actions/setup-turbo
