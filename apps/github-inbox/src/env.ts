@@ -17,6 +17,38 @@ const origin = Schema.NonEmptyString.check(
 	}),
 );
 
+const optionalDsn =
+	({ allowHttp }: { allowHttp: boolean }) =>
+	(value: string | undefined): string | undefined => {
+		const trimmed = value?.trim();
+
+		if (!trimmed) {
+			return undefined;
+		}
+
+		const url = URL.parse(trimmed);
+
+		if (url === null || (url.protocol !== "https:" && !(allowHttp && url.protocol === "http:"))) {
+			throw new Error(
+				allowHttp
+					? "expected a GlitchTip/Sentry DSN URL"
+					: "expected an HTTPS GlitchTip/Sentry DSN URL",
+			);
+		}
+
+		return trimmed;
+	};
+
+const optionalString = (value: string | undefined): string | undefined => {
+	const trimmed = value?.trim();
+
+	if (!trimmed) {
+		return undefined;
+	}
+
+	return trimmed;
+};
+
 export const variables = defineEnvVars({
 	BETTER_AUTH_SECRET: {
 		public: false,
@@ -49,5 +81,32 @@ export const variables = defineEnvVars({
 		description:
 			"Origin of a Plausible server that counts visits, under this app's host name. Without it, nothing does.",
 		schema: Schema.toStandardSchemaV1(Schema.optional(origin)),
+	},
+	GLITCHTIP_DSN: {
+		public: false,
+		static: false,
+		description:
+			"GlitchTip (Sentry-compatible) DSN for server errors. Falls back to PUBLIC_GLITCHTIP_DSN when unset; empty disables reporting.",
+		schema: optionalDsn({ allowHttp: true }),
+	},
+	GLITCHTIP_ENV: {
+		public: false,
+		static: false,
+		description:
+			"Environment label for server error reports. Falls back to PUBLIC_GLITCHTIP_ENV, then production.",
+		schema: optionalString,
+	},
+	PUBLIC_GLITCHTIP_DSN: {
+		public: true,
+		static: false,
+		description:
+			"GlitchTip (Sentry-compatible) DSN for browser errors (and server errors when GLITCHTIP_DSN is unset). Empty disables reporting.",
+		schema: optionalDsn({ allowHttp: dev }),
+	},
+	PUBLIC_GLITCHTIP_ENV: {
+		public: true,
+		static: false,
+		description: "Environment label for browser error reports (default: production).",
+		schema: optionalString,
 	},
 });

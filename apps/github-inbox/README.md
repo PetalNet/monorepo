@@ -41,6 +41,8 @@ Merges to `main` publish `ghcr.io/petalnet/github-inbox`, tagged with the commit
 
 Set `PLAUSIBLE_ORIGIN` to count visits with a [Plausible](https://plausible.io) server. It receives the address of each page, and an interdiff's address names its repository.
 
+Set `PUBLIC_GLITCHTIP_DSN` to report unexpected browser and server errors to a GlitchTip (or Sentry-compatible) server; leave it unset to disable error reporting. Set `GLITCHTIP_DSN` separately to use a distinct server-only DSN without exposing one to browsers, and `PUBLIC_GLITCHTIP_ENV` / `GLITCHTIP_ENV` to override the `production` environment label. Error reports strip cookies, auth and proxy headers, OAuth query parameters, and GitHub/Bearer tokens before leaving the app.
+
 ## AgentScan
 
 Labels such as "Likely AI" come from [AgentScan](https://agentscan.tools)'s scoring package, which runs in this app on people's public GitHub activity. The app also downloads AgentScan's public list of reported accounts. It sends no names to AgentScan.

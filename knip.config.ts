@@ -72,6 +72,12 @@ export default (({ strict }) => ({
 		"apps/github-inbox": {
 			// SvelteKit loads src/env.ts by convention.
 			entry: ["src/env.ts!"],
+			ignoreDependencies: [
+				// Only @sentry/sveltekit imports these. They are listed so adapter-node keeps them
+				// external, because bundled into the ESM server their require hook breaks require.
+				"@sentry/core",
+				"@sentry/node",
+			],
 		},
 		"apps/grove": {
 			// Local OIDC and the dynamically installed browser collector are dev entrypoints.

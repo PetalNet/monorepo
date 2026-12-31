@@ -7,13 +7,15 @@ import {
 } from "$app/env/private";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+	defaultLogCause,
 	mapOperationErrors,
 	operation,
 	operationError,
 	type OperationErrors,
 } from "@petalnet/effect-api";
 import { createServer, SvelteKitRequestEvent } from "@petalnet/effect-sveltekit";
-import { Context, Data, Effect, Layer, Schema } from "effect";
+import * as Sentry from "@sentry/sveltekit";
+import { Cause, Context, Data, Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 import {
@@ -83,6 +85,15 @@ export const api = createServer({
 		Layer.merge(authLayer),
 	),
 	mapFailure: mapOperationErrors(errors),
+	logCause: (operationName, cause) => {
+		defaultLogCause(operationName, cause);
+
+		if (Sentry.isEnabled()) {
+			Sentry.captureException(Cause.squash(cause), {
+				tags: { operation: operationName },
+			});
+		}
+	},
 	auth: {
 		browser: Effect.gen(function* () {
 			const { locals } = yield* SvelteKitRequestEvent;

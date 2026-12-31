@@ -17,6 +17,10 @@
 		"preview": "vite preview",
 		"test": "vitest run"
 	},
+	"dependencies": {
+		"@sentry/core": "catalog:prod",
+		"@sentry/node": "catalog:prod"
+	},
 	"devDependencies": {
 		"@effect/platform-node": "catalog:",
 		"@effect/vitest": "catalog:",
@@ -26,6 +30,7 @@
 		"@primer/css": "catalog:prod",
 		"@primer/octicons": "catalog:prod",
 		"@primer/primitives": "catalog:prod",
+		"@sentry/sveltekit": "catalog:prod",
 		"@sveltejs/adapter-node": "catalog:",
 		"@sveltejs/kit": "catalog:",
 		"@sveltejs/vite-plugin-svelte": "catalog:dev",
