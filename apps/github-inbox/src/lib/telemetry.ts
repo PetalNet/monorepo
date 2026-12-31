@@ -8,7 +8,7 @@ const REDACTED = "[redacted]";
 
 const SECRET_HEADER =
 	/^(?:authorization|proxy-authorization|cookie|set-cookie|forwarded|x-.*|cf-.*)$/iu;
-const URL_HEADER = /^referr?er$/iu;
+const URL_HEADER = /^(?:referer|referrer)$/iu;
 const SECRET_PARAM =
 	/^(?:code|state|oauth_code|oauth_state)$|token|key|secret|passw|auth|session|sig|dsn/iu;
 const SECRET_KEY =
