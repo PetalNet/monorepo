@@ -15,6 +15,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "EnvGenGameMode.h"
 #include "EnvGenSiteInfo.h"
 #include "FileHelpers.h"
@@ -283,6 +284,7 @@ namespace
 		// Photo colour in linear light times this is albedo; fitted to surfaces of known reflectance.
 		float AlbedoScale = 0.5f;
 		double TileSizeCm = 0;
+		double GridToWorldYawDeg = 0;
 		TSharedPtr<FJsonObject> Georeference;
 		TSharedPtr<FJsonObject> StencilClasses;
 	};
@@ -1287,7 +1289,7 @@ return lerp(Texture2DSampleGrad(Scan,ScanSampler,UV,dx,dy).rgb,varied,blend);
 			Input.InputName = Pair.Key;
 			Input.Input.Connect(0, Pair.Value);
 		}
-		FString VegetationCode;
+		FString Code;
 		for (int32 Index = 0; Index < Lawn.Surfaces.Num(); ++Index)
 		{
 			UMaterialExpressionTextureSample* Leaves = Node<UMaterialExpressionTextureSample>(Material, -400, -550 + Index * 100);
@@ -1310,7 +1312,7 @@ return lerp(Texture2DSampleGrad(Scan,ScanSampler,UV,dx,dy).rgb,varied,blend);
 				Alpha.InputName = FName(*FString::Printf(TEXT("Soil%d"), Index));
 				Alpha.Input.Connect(4, Leaves);
 				const FLinearColor Delta = (Manifest.Turf.FieldDry[Index] - Lawn.BaseColours[Index]) * 1.2f;
-				VegetationCode += FString::Printf(TEXT("Lawn%d += Soil%d*float3(%.9f,%.9f,%.9f);"), Index, Index, Delta.R, Delta.G, Delta.B);
+				Code += FString::Printf(TEXT("Lawn%d += Soil%d*float3(%.9f,%.9f,%.9f);"), Index, Index, Delta.R, Delta.G, Delta.B);
 			}
 		}
 		const FTurf& Turf = Manifest.Turf;
@@ -1318,7 +1320,16 @@ return lerp(Texture2DSampleGrad(Scan,ScanSampler,UV,dx,dy).rgb,varied,blend);
 		const FLinearColor Reference = Lawn.Means[0];
 		const float ReferenceY = Reference.R * 0.2126f + Reference.G * 0.7152f + Reference.B * 0.0722f;
 		const float CanopyShade = bVegetation ? 1.f : Turf.RootShade;
-		Surface->Code = VegetationCode + FString::Printf(TEXT("float3 lawn=lerp(lerp(Lawn0,Lawn1,Condition.r),Lawn2,Condition.g); float brightness=dot(Site,float3(0.2126,0.7152,0.0722))/max(%.9f,0.0001); return lerp(lawn*brightness*%.6f,Far,FarBlend);"), ReferenceY, CanopyShade);
+		if (!bBladeRoot && Reference.G > 0.f)
+		{
+			// Retain some maintained-turf chroma in distant grass without changing its aerial luminance or blue channel.
+			Code += FString::Printf(TEXT(R"(
+float gTarget=dot(Far.rg,float2(0.2126,0.7152))/(0.7152+0.2126*%.9f);
+float d=0.60*(1-smoothstep(0.55,0.85,Condition.r))*(1-saturate(Condition.g))*max(0,gTarget-Far.g);
+Far+=d*float3(-0.7152/0.2126,1,0);
+)"), Reference.R / Reference.G);
+		}
+		Surface->Code = Code + FString::Printf(TEXT("float3 lawn=lerp(lerp(Lawn0,Lawn1,Condition.r),Lawn2,Condition.g); float brightness=dot(Site,float3(0.2126,0.7152,0.0722))/max(%.9f,0.0001); return lerp(lawn*brightness*%.6f,Far,FarBlend);"), ReferenceY, CanopyShade);
 		return Surface;
 	}
 
@@ -1779,18 +1790,20 @@ return lerp(Texture2DSampleGrad(Scan,ScanSampler,UV,dx,dy).rgb,varied,blend);
 		// the landscape's axes (north, east) one tile is one repeat, from its south-west corner.
 		UMaterialExpressionWorldPosition* Place = Node<UMaterialExpressionWorldPosition>(Material, -1100, -100);
 		Place->WorldPositionShaderOffset = WPT_ExcludeAllShaderOffsets;
-		UMaterialExpressionComponentMask* Plan = Node<UMaterialExpressionComponentMask>(Material, -950, -100);
-		Plan->Input.Connect(0, Place);
-		Plan->R = true;
-		Plan->G = true;
-		Plan->B = false;
-		Plan->A = false;
-		UMaterialExpressionAdd* FromCorner = Node<UMaterialExpressionAdd>(Material, -800, -100);
-		FromCorner->A.Connect(0, Plan);
-		FromCorner->ConstB = float(Manifest.TileSizeCm / 2);
-		UMaterialExpressionMultiply* Coords = Node<UMaterialExpressionMultiply>(Material, -650, -100);
-		Coords->A.Connect(0, FromCorner);
-		Coords->ConstB = float(1.0 / Manifest.TileSizeCm);
+		// Masks stay in the input grid even when the flight world's actors face true north.
+		const auto TileCoords = [&](UMaterialExpression* Position, double RepeatCm, int32 Y)
+		{
+			UMaterialExpressionCustom* Coordinates = Node<UMaterialExpressionCustom>(Material, -900, Y);
+			Coordinates->OutputType = CMOT_Float2;
+			FCustomInput& Input = Coordinates->Inputs.AddDefaulted_GetRef();
+			Input.InputName = TEXT("P");
+			Input.Input.Connect(0, Position);
+			const double Angle = FMath::DegreesToRadians(Manifest.GridToWorldYawDeg);
+			Coordinates->Code = FString::Printf(TEXT("return (float2(%0.12f*P.x+(%0.12f)*P.y, %0.12f*P.y-(%0.12f)*P.x)+%.6f)/%.6f;"),
+				FMath::Cos(Angle), FMath::Sin(Angle), FMath::Cos(Angle), FMath::Sin(Angle), Manifest.TileSizeCm / 2, RepeatCm);
+			return Coordinates;
+		};
+		UMaterialExpression* Coords = TileCoords(Place, Manifest.TileSizeCm, -100);
 		UMaterialExpressionConstant3Vector* Origin = Node<UMaterialExpressionConstant3Vector>(Material, -1100, 1150);
 		Origin->Constant = FLinearColor(0, 0, 0);
 		UMaterialExpressionTransformPosition* Root = Node<UMaterialExpressionTransformPosition>(Material, -900, 1150);
@@ -1812,13 +1825,7 @@ return lerp(Texture2DSampleGrad(Scan,ScanSampler,UV,dx,dy).rgb,varied,blend);
 			PerBladeRoot->TransformType = TRANSFORMPOSSOURCE_World;
 			BladeRoot = PerBladeRoot;
 		}
-		UMaterialExpressionCustom* RootCoords = Node<UMaterialExpressionCustom>(Material, -1100, 1600);
-		RootCoords->OutputType = CMOT_Float2;
-		RootCoords->Inputs.Empty();
-		FCustomInput& RootInput = RootCoords->Inputs.AddDefaulted_GetRef();
-		RootInput.InputName = TEXT("Root");
-		RootInput.Input.Connect(0, BladeRoot);
-		RootCoords->Code = FString::Printf(TEXT("return (Root.xy+%.6f)/%.6f;"), Manifest.TileSizeCm / 2, Manifest.TileSizeCm);
+		UMaterialExpression* RootCoords = TileCoords(BladeRoot, Manifest.TileSizeCm, 1600);
 		UMaterialExpressionVertexInterpolator* ColourCoords = Node<UMaterialExpressionVertexInterpolator>(Material, -650, -300);
 		ColourCoords->Input.Connect(0, RootCoords);
 		UMaterialExpressionTextureSample* Ground = Node<UMaterialExpressionTextureSample>(Material, -500, -100);
@@ -1939,18 +1946,11 @@ return lerp(Texture2DSampleGrad(Scan,ScanSampler,UV,dx,dy).rgb,varied,blend);
 			ConditionAt->Coordinates.Connect(0, RootCoords);
 			ConditionAt->MipValueMode = TMVM_MipLevel;
 			ConditionAt->ConstMipValue = 0;
-			UMaterialExpressionCustom* DeadCoords = Node<UMaterialExpressionCustom>(Material, -900, 1550);
-			DeadCoords->OutputType = CMOT_Float2;
-			DeadCoords->Inputs.Empty();
-			FCustomInput& DeadRoot = DeadCoords->Inputs.AddDefaulted_GetRef();
-			DeadRoot.InputName = TEXT("Root");
-			DeadRoot.Input.Connect(0, BladeRoot);
-			DeadCoords->Code = FString::Printf(TEXT("return (Root.xy+%.6f)/%.6f;"), Manifest.TileSizeCm / 2, Lawn.RepeatCm);
 			UMaterialExpressionTextureSample* DeadAt = Node<UMaterialExpressionTextureSample>(Material, -650, 1550);
 			DeadAt->Texture = Lawn.DeadMasks ? Lawn.DeadMasks : Growth;
 			DeadAt->SamplerType = SAMPLERTYPE_LinearColor;
 			DeadAt->SamplerSource = SSM_Wrap_WorldGroupSettings;
-			DeadAt->Coordinates.Connect(0, DeadCoords);
+			DeadAt->Coordinates.Connect(0, TileCoords(BladeRoot, Lawn.RepeatCm, 1550));
 			DeadAt->MipValueMode = TMVM_MipLevel;
 			DeadAt->ConstMipValue = 0;
 			UMaterialExpressionCustom* Offset = Node<UMaterialExpressionCustom>(Material, -200, 1050);
@@ -3392,6 +3392,7 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 		Site->OriginHeightM = Geo.GetNumberField(TEXT("origin_height_m"));
 		Site->VerticalDatum = Geo.GetStringField(TEXT("vertical_datum"));
 		Site->TrueNorthFromGridNorthDeg = Geo.GetNumberField(TEXT("true_north_from_grid_north_deg"));
+		Site->GridToWorldYawDeg = Manifest.GridToWorldYawDeg;
 		Site->TileSizeCm = Manifest.TileSizeCm;
 		for (const auto& Class : Manifest.StencilClasses->Values)
 		{
@@ -3403,7 +3404,7 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 	 * Trace the collision surface at vertices spread unevenly over the tile and compare with the heights
 	 * that were imported. A transposed or mirrored import fails this; so does missing collision.
 	 */
-	double WorstSurfaceErrorCm(UWorld* World, const FManifest& Manifest, const TArray64<uint8>& HeightBytes, const TArray<const AActor*>& Above, int32& Missed)
+	double WorstSurfaceErrorCm(UWorld* World, const FManifest& Manifest, const TArray64<uint8>& HeightBytes, const TArray<const AActor*>& Above, int32& Missed, const FQuat& GridToWorld = FQuat::Identity)
 	{
 		const uint16* Heights = reinterpret_cast<const uint16*>(HeightBytes.GetData());
 		const int32 Last = Manifest.Tile.Vertices - 1;
@@ -3423,7 +3424,8 @@ return normalize(float3(ScanNormal.xy*lerp(1,1.8,close)-slope*Grass,ScanNormal.z
 			const int32 NorthIndex = FMath::RoundToInt32(Fraction[0] * Last);
 			const int32 EastIndex = FMath::RoundToInt32(Fraction[1] * Last);
 			const double Expected = Manifest.Tile.LocationCm.Z + (double(Heights[EastIndex * Manifest.Tile.Vertices + NorthIndex]) - 32768.0) * Manifest.Tile.Scale.Z / 128.0;
-			const FVector At(Manifest.Tile.LocationCm.X + NorthIndex * Manifest.Tile.Scale.X, Manifest.Tile.LocationCm.Y + EastIndex * Manifest.Tile.Scale.Y, 0);
+			const FVector At = GridToWorld.RotateVector(FVector(Manifest.Tile.LocationCm.X + NorthIndex * Manifest.Tile.Scale.X,
+				Manifest.Tile.LocationCm.Y + EastIndex * Manifest.Tile.Scale.Y, 0));
 			FHitResult Hit;
 			if (!World->LineTraceSingleByChannel(Hit, At + FVector(0, 0, 200000), At - FVector(0, 0, 200000), ECC_WorldStatic, Params))
 			{
@@ -3502,12 +3504,33 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 		UE_LOG(LogEnvGen, Error, TEXT("the map must be under %s, got %s"), OwnedPath, *State->MapPath);
 		return false;
 	}
+	UClass* GameMode = AEnvGenGameMode::StaticClass();
+	FString GameModePath;
+	if (FParse::Value(FCommandLine::Get(), TEXT("EnvGenGameMode="), GameModePath))
+	{
+		GameMode = LoadClass<AGameModeBase>(nullptr, *GameModePath);
+		if (!GameMode)
+		{
+			UE_LOG(LogEnvGen, Error, TEXT("cannot load level GameMode %s"), *GameModePath);
+			return false;
+		}
+	}
 	FManifest& Manifest = State->Manifest;
 	FString Error;
 	if (!LoadManifest(ManifestPath, Manifest, Error))
 	{
 		UE_LOG(LogEnvGen, Error, TEXT("%s"), *Error);
 		return false;
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("EnvGenTrueNorth")))
+	{
+		double TrueNorth;
+		if (!Manifest.Georeference->TryGetNumberField(TEXT("true_north_from_grid_north_deg"), TrueNorth) || !FMath::IsFinite(TrueNorth))
+		{
+			UE_LOG(LogEnvGen, Error, TEXT("true-north flight requires a finite grid convergence in the manifest"));
+			return false;
+		}
+		Manifest.GridToWorldYawDeg = -TrueNorth;
 	}
 
 	if (!LoadScans(MaterialsDirectory, Manifest.Layers, Error))
@@ -3902,7 +3925,7 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 	}
 	if (!BuildEnvGenStreetscape(State->World, ManifestPath,
 		StreetscapeHeight,
-		State->Packages, State->StreetscapeActors, State->StreetscapeReceipt, Error))
+		State->Packages, State->StreetscapeActors, State->StreetscapeReceipt, Error, Manifest.GridToWorldYawDeg))
 	{
 		UE_LOG(LogEnvGen, Error, TEXT("%s"), *Error);
 		return false;
@@ -3917,7 +3940,7 @@ bool FEnvGenLevelBuild::Start(const FString& ManifestPath, const FString& MapPat
 	AddSiteInfo(State->World, Manifest);
 	APlayerStart* PlayerStart = State->World->SpawnActor<APlayerStart>(FVector(0, 0, 150), FRotator::ZeroRotator);
 	PlayerStart->SetActorLabel(TEXT("EnvGenPlayerStart"));
-	State->World->GetWorldSettings()->DefaultGameMode = AEnvGenGameMode::StaticClass();
+	State->World->GetWorldSettings()->DefaultGameMode = GameMode;
 	for (UPackage* Package : State->Packages)
 	{
 		ForEachObjectWithPackage(Package, [&](UObject* Object)
@@ -3972,12 +3995,38 @@ bool FEnvGenLevelBuild::Finish(float DeltaSeconds, bool& bSucceeded)
 	const bool bContextOk = FinishEnvGenContext(State->Surround, State->ContextGeometry, Receipt, ContextError);
 	Receipt->SetBoolField(TEXT("context_geometry_ok"), bContextOk);
 	Receipt->SetStringField(TEXT("context_geometry_error"), ContextError);
-	const bool bSaved = bContextOk && UEditorLoadingAndSavingUtils::SavePackages(State->Packages, false) && UEditorLoadingAndSavingUtils::SaveMap(State->World, State->MapPath);
+	bool bPlacementOk = true;
+	if (Manifest.GridToWorldYawDeg != 0)
+	{
+		const FQuat Yaw(FVector::UpVector, FMath::DegreesToRadians(Manifest.GridToWorldYawDeg));
+		for (TActorIterator<AActor> It(State->World); It; ++It)
+		{
+			AActor* Actor = *It;
+			if (!Actor->GetRootComponent() || Actor->GetAttachParentActor()) continue;
+			const FVector Location = Yaw.RotateVector(Actor->GetActorLocation());
+			const FQuat Rotation = Yaw * Actor->GetActorQuat();
+			Actor->SetActorLocationAndRotation(Location, Rotation, false, nullptr, ETeleportType::TeleportPhysics);
+			if (!Actor->GetActorLocation().Equals(Location, 0.01) || !Actor->GetActorQuat().Equals(Rotation, 1.e-6))
+			{
+				UE_LOG(LogEnvGen, Error, TEXT("failed true-north placement for %s"), *Actor->GetName());
+				bPlacementOk = false;
+			}
+		}
+		int32 RotatedMissed = 0;
+		const double RotatedError = WorstSurfaceErrorCm(State->World, Manifest, State->HeightBytes, Standing, RotatedMissed, Yaw);
+		bPlacementOk &= RotatedMissed == 0 && RotatedError <= SurfaceToleranceCm;
+		Receipt->SetNumberField(TEXT("rotated_surface_points_missed"), RotatedMissed);
+		Receipt->SetNumberField(TEXT("rotated_surface_worst_error_cm"), RotatedError);
+	}
+	const bool bSaved = bContextOk && bPlacementOk && UEditorLoadingAndSavingUtils::SavePackages(State->Packages, false) && UEditorLoadingAndSavingUtils::SaveMap(State->World, State->MapPath);
 	const bool bMaterialsOk = State->MaterialErrors == 0;
 	bSucceeded = bMerged && bSurfaceOk && bWeightsOk && bMaterialsOk && bTreesOk && bBuildingsOk && bSaved;
 
 	Receipt->Values.Append(State->StreetscapeReceipt->Values);
 	Receipt->SetStringField(TEXT("map"), State->MapPath);
+	Receipt->SetStringField(TEXT("game_mode"), GetPathNameSafe(State->World->GetWorldSettings()->DefaultGameMode.Get()));
+	Receipt->SetNumberField(TEXT("grid_to_world_yaw_deg"), Manifest.GridToWorldYawDeg);
+	Receipt->SetBoolField(TEXT("placement_ok"), bPlacementOk);
 	Receipt->SetStringField(TEXT("engine"), FEngineVersion::Current().ToString());
 	Receipt->SetNumberField(TEXT("landscape_components"), Components);
 	Receipt->SetNumberField(TEXT("surround_components"), State->Surround ? State->Surround->LandscapeComponents.Num() : 0);
