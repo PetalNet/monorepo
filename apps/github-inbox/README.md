@@ -12,7 +12,11 @@ Marking a notification as read or done here does the same on GitHub. Checkboxes 
 
 The rules keep some notifications off every page. The first visit lists them, and changes nothing on GitHub until you approve the list. After that, the app marks hidden notifications as done or read on GitHub whenever it is open. Security alerts have their own page and are never cleared. A browser remembers the approval; another browser asks again.
 
-[`src/lib/server/rules.ts`](src/lib/server/rules.ts) lists what never shows, which bots count as agents, whose pull requests show although a bot opened them, which comments are ignored, and which repositories show only pull requests that need you. Those repositories also show a pull request that someone else merged or closed, until you read it.
+[`src/lib/server/rules.ts`](src/lib/server/rules.ts) lists what never shows, which bots count as agents, whose pull requests show although a bot opened them, which comments are ignored, and which repositories show only pull requests that need you. Those repositories leave out pull requests labeled as waiting for their author, and ones where nobody has answered you. They also show a pull request that someone else merged or closed, until you read it.
+
+Draft pull requests are marked as read and do not show until a person comments on them, reviews them, or asks you to review. Comments from bots do not count, nor do yours on your own draft.
+
+Actions notifications show only for runs that failed on `main` or `master`. An issue that a pull request closed is hidden when you have a notification for that pull request, unless something else happened on the issue.
 
 ## Sign-in
 

@@ -11,10 +11,13 @@ export const securityReasons: ReadonlySet<string> = new Set([
 	"security_alert",
 ]);
 
-/** Notification types that never show, and are marked as done on GitHub: Actions and releases. */
+/**
+ * Notification types that never show, and are marked as done on GitHub: releases, and Actions
+ * except for failures on the main branch.
+ */
 export const noiseTypes: ReadonlySet<string> = new Set(["CheckSuite", "WorkflowRun", "Release"]);
 
-/** Notification reasons that never show, whatever their type. */
+/** Notification reasons that never show, with the same exception. */
 export const noiseReasons: ReadonlySet<string> = new Set(["approval_requested", "ci_activity"]);
 
 /** Bot accounts that do an agent's work. Threads opened by any other bot never show. */
@@ -47,8 +50,8 @@ export const ignoredComments: readonly string[] = [
 ];
 
 /**
- * Repositories where a pull request shows only when it is open, ready and needs me, or when someone
- * else merged or closed it since I last read it.
+ * Repositories where a pull request shows only when it is open, ready and not waiting for its
+ * author to answer me, or when someone else merged or closed it since I last read it.
  */
 export const strictRepos: ReadonlySet<string> = new Set(["flint-fyi/flint"]);
 

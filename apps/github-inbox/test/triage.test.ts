@@ -23,6 +23,7 @@ const subject = (over: Partial<Subject> = {}): Subject => ({
 	author: person("author"),
 	labels: [],
 	assignees: [],
+	closes: [],
 	events: [],
 	ignoredAt: null,
 	ampThreads: [],
@@ -35,6 +36,7 @@ const subject = (over: Partial<Subject> = {}): Subject => ({
 const notification = (over: Partial<Notification> = {}): Notification => ({
 	repo: strict,
 	type: "PullRequest",
+	title: "",
 	reason: "review_requested",
 	lastReadAt: day(3),
 	...over,
@@ -95,9 +97,48 @@ const waiting = { labels: ["status: waiting for author"] };
 describe("place", () => {
 	it.each([
 		["a pending review", { number: 7 }, "inbox"],
-		["nothing that needs me", {}, "read"],
-		["a draft awaiting my review", { number: 7, state: "draft" }, "waiting"],
-		["a draft that does not need me", { state: "draft" }, "read"],
+		["a pull request nobody has reviewed", {}, "inbox"],
+		["a draft awaiting my review", { number: 7, state: "draft" }, "inbox"],
+		["a quiet draft", { state: "draft" }, "read"],
+		[
+			"a draft that mentions me",
+			{ state: "draft", events: [comment("author", day(4), "@me, thoughts?")] },
+			"inbox",
+		],
+		[
+			"a draft where only a bot commented",
+			{
+				state: "draft",
+				events: [
+					{
+						...comment("codecov", day(4)),
+						actor: { login: "codecov", avatarUrl: null, bot: true, user: false },
+					},
+				],
+			},
+			"read",
+		],
+		[
+			"a draft where someone commented after me",
+			{ state: "draft", events: [comment("me", day(2)), comment("other", day(4))] },
+			"inbox",
+		],
+		[
+			"a draft whose author has not answered me",
+			{ state: "draft", events: [comment("me", day(4))] },
+			"read",
+		],
+		[
+			"my draft where only I commented",
+			{ ...mine, state: "draft", events: [comment("me", day(4))] },
+			"read",
+		],
+		[
+			"a comment on my draft",
+			{ ...mine, state: "draft", events: [comment("other", day(4))] },
+			"inbox",
+		],
+		["one waiting for its author, where I said nothing", waiting, "waiting"],
 		[
 			"a merge I have not seen",
 			{ state: "merged", events: [end("merged", "other", day(4))] },
@@ -119,9 +160,43 @@ describe("place", () => {
 			"waiting",
 		],
 		["an unread mention", { events: [comment("author", day(4), "@me, thoughts?")] }, "inbox"],
-		["a mention I have read", { events: [comment("author", day(2), "@me, thoughts?")] }, "read"],
-		["a quoted mention", { events: [comment("author", day(4), "> @me\n\nsure")] }, "read"],
-		["a mention of a longer name", { events: [comment("author", day(4), "@me-too")] }, "read"],
+		[
+			"a mention after a merge I have seen",
+			{ state: "merged", events: [comment("other", day(4), "@me, thoughts?")] },
+			"waiting",
+		],
+		[
+			"a quoted mention after a merge I have seen",
+			{ state: "merged", events: [comment("other", day(4), "> @me\n\nsure")] },
+			"done",
+		],
+		[
+			"a mention of a longer name after a merge I have seen",
+			{ state: "merged", events: [comment("other", day(4), "@me-too")] },
+			"done",
+		],
+		[
+			"the author's answer, which I have read",
+			{ events: [comment("me", day(1)), comment("author", day(2))] },
+			"inbox",
+		],
+		["a push after my comment", { events: [comment("me", day(2)), commit("a", day(4))] }, "inbox"],
+		["my unanswered review", { events: [review("changes_requested", "me", day(2))] }, "read"],
+		[
+			"my review, then a push of older commits",
+			{ changedSinceReview: true, events: [review("changes_requested", "me", day(2))] },
+			"inbox",
+		],
+		[
+			"my review, then only a rebase",
+			{ events: [review("changes_requested", "me", day(2)), commit("a", day(4))] },
+			"read",
+		],
+		[
+			"a review request I only commented on",
+			{ number: 7, events: [comment("me", day(4))] },
+			"inbox",
+		],
 		[
 			"the author's answer to me",
 			{ events: [comment("me", day(2)), comment("author", day(4))] },
@@ -130,6 +205,16 @@ describe("place", () => {
 		[
 			"other people talking after me",
 			{ events: [comment("me", day(2)), comment("other", day(4))] },
+			"inbox",
+		],
+		[
+			"other people talking after me, which I have read",
+			{ events: [comment("me", day(1)), comment("other", day(2))] },
+			"read",
+		],
+		[
+			"a plain approval after my comment",
+			{ events: [comment("me", day(2)), review("approved", "other", day(4))] },
 			"read",
 		],
 		[
@@ -150,9 +235,7 @@ describe("place", () => {
 	);
 
 	it("applies strict rules only to pull requests in strict repositories", () => {
-		const draft = subject({ state: "draft" });
-
-		expect(place(notification({ repo: "a/b" }), draft, viewer)).toBe("inbox");
+		expect(place(notification({ repo: "a/b" }), subject(waiting), viewer)).toBe("inbox");
 
 		expect(place(notification(), subject({ pull: false, state: "issue-open" }), viewer)).toBe(
 			"inbox",
@@ -202,6 +285,28 @@ describe("place", () => {
 		}
 	});
 
+	it("hides drafts in every repository until someone discusses them or asks me", () => {
+		const draft = subject({ state: "draft" });
+
+		expect(place(notification({ repo: "a/b" }), draft, viewer)).toBe("read");
+		expect(place(notification({ repo: "a/b", reason: "subscribed" }), draft, viewer)).toBe("read");
+
+		const discussed = { ...draft, events: [comment("other", day(4))] };
+
+		expect(place(notification({ repo: "a/b" }), discussed, viewer)).toBe("inbox");
+
+		const requested: Event = {
+			kind: "review_requested",
+			at: day(4),
+			actor: person("author"),
+			url: "",
+		};
+
+		expect(place(notification({ repo: "a/b" }), { ...draft, events: [requested] }, viewer)).toBe(
+			"inbox",
+		);
+	});
+
 	it("gives subscriptions, agents and security their own pages", () => {
 		const elsewhere = { repo: "a/b", reason: "subscribed" };
 		const byAgent = subject({
@@ -222,6 +327,40 @@ describe("place", () => {
 				viewer,
 			),
 		).toBe("security");
+	});
+
+	it.each([
+		["CI workflow run failed for main branch", "inbox"],
+		["CI workflow run, Attempt #2 failed for main branch", "inbox"],
+		["CI workflow run failed at startup for master branch", "inbox"],
+		["CI workflow run failed for fix-main branch", "done"],
+		["CI workflow run failed for feat/main branch", "done"],
+		["CI workflow run succeeded for main branch", "done"],
+		["Retry failed for main workflow run cancelled for main branch", "done"],
+	])("places the run %j", (title, expected) => {
+		const run = { type: "CheckSuite", reason: "ci_activity", title };
+
+		expect(place(notification(run), null, viewer)).toBe(expected);
+	});
+
+	it("hides an issue that a pull request closed, unless the issue has other news", () => {
+		const closed = new Set(["a/b#1"]);
+		const placed = (events: Event[], issues = closed, lastReadAt = day(3)) =>
+			place(
+				notification({ repo: "a/b", type: "Issue", lastReadAt }),
+				subject({ pull: false, state: "issue-closed", events }),
+				viewer,
+				issues,
+			);
+		const close = end("closed", "other", day(5));
+
+		expect(placed([comment("other", day(2)), close])).toBe("done");
+		expect(placed([end("closed", "me", day(5))])).toBe("done");
+		expect(placed([close, comment("me", day(6))])).toBe("done");
+		expect(placed([comment("other", day(4)), close])).toBe("inbox");
+		expect(placed([close, comment("other", day(6))])).toBe("inbox");
+		expect(placed([close], new Set(["a/b#2"]))).toBe("inbox");
+		expect(placed([close], closed, day(6))).toBe("inbox");
 	});
 
 	it("clears Actions, releases and what bots open", () => {

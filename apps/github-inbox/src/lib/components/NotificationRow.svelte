@@ -10,6 +10,7 @@
 	import issueOpen from "@primer/octicons/build/svg/issue-opened-16.svg";
 	import readIcon from "@primer/octicons/build/svg/read-16.svg";
 	import security from "@primer/octicons/build/svg/shield-16.svg";
+	import runFailed from "@primer/octicons/build/svg/x-circle-16.svg";
 
 	import amp from "#lib/assets/amp.svg";
 	import { settle } from "#lib/clear.ts";
@@ -44,6 +45,7 @@
 		closed: { icon: closed, label: "Closed pull request" },
 		"issue-open": { icon: issueOpen, label: "Open issue" },
 		"issue-closed": { icon: issueClosed, label: "Closed issue" },
+		"run-failed": { icon: runFailed, label: "Failed workflow run" },
 		other: { icon: discussion, label: "Notification" },
 	};
 	const status = $derived(
@@ -118,7 +120,7 @@
 		{/if}
 		{#if item.activity.length === 0}
 			<p>
-				{item.state === "other" ? "Updated" : "Nothing from other people. Updated"}
+				{item.author === null ? "Updated" : "Nothing from other people. Updated"}
 				{ago(item.updatedAt, now)}
 			</p>
 		{:else}
@@ -210,6 +212,10 @@
 	.state[data-state="merged"],
 	.state[data-state="issue-closed"] {
 		color: var(--fgColor-done);
+	}
+
+	.state[data-state="run-failed"] {
+		color: var(--fgColor-danger);
 	}
 
 	.state[data-state="closed"] {

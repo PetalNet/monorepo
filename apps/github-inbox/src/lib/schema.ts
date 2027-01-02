@@ -56,6 +56,8 @@ export const SubjectState = Schema.Literals([
 	"closed",
 	"issue-open",
 	"issue-closed",
+	/** A workflow run that failed on the main branch. */
+	"run-failed",
 	"other",
 ]);
 export type SubjectState = typeof SubjectState.Type;
