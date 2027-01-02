@@ -18,6 +18,7 @@ import { ignoredCommenters, ignoredComments, strictRepos } from "./rules.ts";
 import {
 	activitySince,
 	ampThreadsIn,
+	failedOnMain,
 	isNoise,
 	toPerson,
 	place,
@@ -163,6 +164,19 @@ const SubjectNode = Schema.Struct({
 		Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) }),
 	),
 	assignees: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ login: Schema.String })) }),
+	/** Only on pull requests. */
+	closingIssuesReferences: Schema.optional(
+		Schema.NullOr(
+			Schema.Struct({
+				nodes: Schema.Array(
+					Schema.Struct({
+						number: Schema.Finite,
+						repository: Schema.Struct({ nameWithOwner: Schema.String }),
+					}),
+				),
+			}),
+		),
+	),
 	timelineItems: Schema.Struct({
 		pageInfo: Schema.Struct({ hasPreviousPage: Schema.Boolean }),
 		nodes: Schema.Array(TimelineNode),
@@ -238,6 +252,7 @@ fragment Pull on PullRequest {
 	number url createdAt state isDraft headRefOid author { ...Who }
 	labels(first: 50) { nodes { name } }
 	assignees(first: 20) { nodes { login } }
+	closingIssuesReferences(first: 20) { nodes { number repository { nameWithOwner } } }
 	timelineItems(last: 60, itemTypes: [
 		PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, ISSUE_COMMENT, PULL_REQUEST_REVIEW,
 		REVIEW_REQUESTED_EVENT, ASSIGNED_EVENT, READY_FOR_REVIEW_EVENT, MERGED_EVENT, CLOSED_EVENT,
@@ -429,6 +444,10 @@ const toSubject = (node: SubjectNode, login: string): Subject => {
 		author,
 		labels: node.labels?.nodes.map((label) => label.name) ?? [],
 		assignees: node.assignees.nodes.map((assignee) => assignee.login),
+		closes:
+			node.closingIssuesReferences?.nodes.map(
+				(issue) => `${issue.repository.nameWithOwner}#${issue.number.toString()}`,
+			) ?? [],
 		events: [{ kind: "opened", at: node.createdAt, actor: author, url: node.url }, ...events],
 		ignoredAt: ignored && "createdAt" in ignored ? ignored.createdAt : null,
 		ampThreads: [
@@ -464,6 +483,8 @@ const fallbackUrl = (thread: Thread, number: number | null) => {
 	}
 
 	switch (thread.subject.type) {
+		case "CheckSuite":
+			return `${thread.repository.html_url}/actions`;
 		case "Discussion":
 			return `${thread.repository.html_url}/discussions?discussions_q=${encodeURIComponent(thread.subject.title)}`;
 		case "RepositoryAdvisory":
@@ -702,7 +723,7 @@ export class GitHub extends Context.Service<
 						}),
 						graphql(ViewerData, VIEWER, {
 							search: [
-								"is:pr is:open draft:false review-requested:@me",
+								"is:pr is:open review-requested:@me",
 								...[...strictRepos].map((repo) => `repo:${repo}`),
 							].join(" "),
 						}),
@@ -726,7 +747,7 @@ export class GitHub extends Context.Service<
 				const loadable = found.filter(
 					(thread) =>
 						subjectNumber(thread) !== null &&
-						!isNoise({ type: thread.subject.type, reason: thread.reason }),
+						!isNoise({ ...thread.subject, reason: thread.reason }),
 				);
 				const known = yield* Cache.get(reusable, login);
 				const version = (thread: Thread) => `${thread.id} ${thread.updated_at}`;
@@ -781,21 +802,32 @@ export class GitHub extends Context.Service<
 
 				yield* Effect.timeoutOption(Fiber.join(checking), REBASE_WAIT);
 
-				const hidden: Hidden[] = [];
-				const items = found.flatMap((thread): Item[] => {
+				const listed = found.map((thread) => {
 					const fetched = known.get(version(thread));
-					const subject = fetched ? withUnchanged(fetched, same) : null;
-					const repo = thread.repository.full_name;
-					const placed = place(
-						{
-							repo,
+
+					return {
+						thread,
+						subject: fetched ? withUnchanged(fetched, same) : null,
+						notification: {
+							repo: thread.repository.full_name,
 							type: thread.subject.type,
+							title: thread.subject.title,
 							reason: thread.reason,
 							lastReadAt: thread.last_read_at,
 						},
-						subject,
-						viewer,
-					);
+					};
+				});
+				const closedIssues = new Set(
+					listed.flatMap(({ notification, subject }) =>
+						subject?.state === "merged" && place(notification, subject, viewer) !== "waiting"
+							? subject.closes
+							: [],
+					),
+				);
+				const hidden: Hidden[] = [];
+				const items = listed.flatMap(({ thread, subject, notification }): Item[] => {
+					const { repo } = notification;
+					const placed = place(notification, subject, viewer, closedIssues);
 
 					if (placed === "waiting") {
 						return [];
@@ -823,7 +855,7 @@ export class GitHub extends Context.Service<
 					return [
 						{
 							...row,
-							state: subject?.state ?? "other",
+							state: subject?.state ?? (failedOnMain(notification) ? "run-failed" : "other"),
 							unread: thread.unread,
 							author: subject?.author ? toPerson(subject.author, login) : null,
 							ampThreads: subject?.ampThreads ?? [],

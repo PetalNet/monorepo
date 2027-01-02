@@ -65,6 +65,8 @@ export interface Subject {
 	readonly author: Actor | null;
 	readonly labels: readonly string[];
 	readonly assignees: readonly string[];
+	/** Issues that merging this pull request closes: "owner/name#1". */
+	readonly closes: readonly string[];
 	/** Oldest first. */
 	readonly events: readonly Event[];
 	/** When the latest ignored comment was left. It is not among `events`. */
@@ -84,6 +86,7 @@ export interface Subject {
 export interface Notification {
 	readonly repo: string;
 	readonly type: string;
+	readonly title: string;
 	readonly reason: string;
 	readonly lastReadAt: string | null;
 }
@@ -118,9 +121,15 @@ const isPush = (event: Event) => event.kind === "commits" || event.kind === "for
 const isSecurity = ({ type, reason }: Pick<Notification, "type" | "reason">) =>
 	securityTypes.has(type) || securityReasons.has(reason);
 
+/** Whether a workflow run failed on the main branch. Only the title says so. */
+export const failedOnMain = ({ type, title }: Pick<Notification, "type" | "title">) =>
+	type === "CheckSuite" &&
+	/ workflow run(?:, Attempt #\d+)? failed(?: at startup)? for (?:main|master) branch$/.test(title);
+
 /** Whether a notification never shows, whatever its subject turns out to be. */
-export const isNoise = (notification: Pick<Notification, "type" | "reason">) =>
+export const isNoise = (notification: Pick<Notification, "type" | "title" | "reason">) =>
 	!isSecurity(notification) &&
+	!failedOnMain(notification) &&
 	(noiseTypes.has(notification.type) || noiseReasons.has(notification.reason));
 
 const since = (events: readonly Event[], at: string | null) =>
@@ -131,6 +140,40 @@ const onlyIgnored = (subject: Subject, lastReadAt: string | null, login: string)
 	subject.ignoredAt !== null &&
 	(lastReadAt === null || Date.parse(subject.ignoredAt) > Date.parse(lastReadAt)) &&
 	since(subject.events, lastReadAt).every((event) => event.actor?.login === login);
+
+/** Whether being closed is all that happened to an issue since the last read. */
+const onlyClosed = (subject: Subject, lastReadAt: string | null, login: string) => {
+	const news = since(subject.events, lastReadAt).filter(
+		(event) =>
+			event.kind === "closed" ||
+			(event.actor?.login !== login && !("body" in event && isBot(event.actor))),
+	);
+
+	return (
+		subject.state === "issue-closed" &&
+		news.length > 0 &&
+		news.every((event) => event.kind === "closed")
+	);
+};
+
+/** Whether I had the last word, and the author has neither answered nor pushed since. */
+const awaitsAuthor = (subject: Subject, login: string) => {
+	const mine = subject.events.findLast((event) => event.actor?.login === login && isWritten(event));
+
+	if (mine === undefined) {
+		return false;
+	}
+
+	const answers = since(subject.events, mine.at).filter(
+		(event) => event.actor?.login === subject.author?.login,
+	);
+
+	// Dates cannot tell what was pushed after a review: a rebase renews them, and commits can be old.
+	return (
+		!answers.some(isWritten) &&
+		(mine.kind === "comment" ? !answers.some(isPush) : !subject.changedSinceReview)
+	);
+};
 
 /** Whether someone said something that calls for me and I have not read it. */
 const calledOn = (notification: Notification, subject: Subject, login: string) => {
@@ -159,7 +202,8 @@ const calledOn = (notification: Notification, subject: Subject, login: string) =
 		(event) =>
 			Date.parse(event.at) > Date.parse(mine.at) &&
 			event.actor?.login === subject.author?.login &&
-			(isWritten(event) || (mine.kind === "changes_requested" && isPush(event))),
+			(isWritten(event) ||
+				(mine.kind === "changes_requested" && subject.changedSinceReview && isPush(event))),
 	);
 };
 
@@ -194,15 +238,18 @@ const afterApproval = (subject: Subject, login: string) => {
  * Where a notification belongs: on a page, or off every page and
  *
  * - Marked as done on GitHub, because it is noise or finished.
- * - Marked as read on GitHub, because it does not need me yet.
+ * - Marked as read on GitHub, because it is a draft nobody has discussed, or its author has yet to
+ *   answer me.
  * - "waiting": left unread on GitHub, because it will need me once its author is finished.
  *
- * A subject that could not be loaded is shown, never cleared.
+ * A subject that could not be loaded is shown, never cleared. `closedIssues` are those that merged
+ * pull requests closed, where I have a notification for the pull request too.
  */
 export const place = (
 	notification: Notification,
 	subject: Subject | null,
 	viewer: Viewer,
+	closedIssues: ReadonlySet<string> = new Set(),
 ): Place | "waiting" | Pick<Hidden, "as" | "why"> => {
 	if (isSecurity(notification)) {
 		return "security";
@@ -222,9 +269,13 @@ export const place = (
 		return { as: "done", why: "Opened by a bot" };
 	}
 
-	const asked =
-		viewer.reviewRequests.has(`${notification.repo}#${subject.number.toString()}`) ||
-		subject.assignees.includes(viewer.login);
+	const name = `${notification.repo}#${subject.number.toString()}`;
+
+	if (closedIssues.has(name) && onlyClosed(subject, notification.lastReadAt, viewer.login)) {
+		return { as: "done", why: "Closed by a pull request you were notified about" };
+	}
+
+	const asked = viewer.reviewRequests.has(name) || subject.assignees.includes(viewer.login);
 	const chatter = afterApproval(subject, viewer.login);
 
 	if (chatter?.length === 0 && !subject.changedSinceReview && !asked) {
@@ -235,13 +286,27 @@ export const place = (
 		return { as: "read", why: "Only automated comments" };
 	}
 
+	const mine = subject.author?.login === viewer.login;
+	// Nobody has asked me to look at this draft, or written on it, apart from me on my own.
+	const quiet =
+		subject.state === "draft" &&
+		(mine || !asked) &&
+		!subject.events.some((event) =>
+			isWritten(event)
+				? !isBot(event.actor) && !(mine && event.actor?.login === viewer.login)
+				: !mine && (event.kind === "review_requested" || event.kind === "assigned"),
+		);
+
+	if (quiet) {
+		return { as: "read", why: "Drafts nobody has discussed" };
+	}
+
 	const wanted = subject.author && agents.has(subject.author.login) ? "agents" : "inbox";
 
 	if (!subject.pull || !strictRepos.has(notification.repo)) {
 		return wanted === "inbox" && notification.reason === "subscribed" ? "tabs" : wanted;
 	}
 
-	const called = calledOn(notification, subject, viewer.login);
 	const news = since(chatter ?? [], notification.lastReadAt).length > 0;
 
 	if (subject.state === "merged" || subject.state === "closed") {
@@ -254,20 +319,26 @@ export const place = (
 			return wanted;
 		}
 
-		return called
+		return calledOn(notification, subject, viewer.login)
 			? "waiting"
 			: { as: "done", why: "Merged or closed by you, or before you last read it" };
 	}
 
-	const mine = subject.author?.login === viewer.login;
-	const unfinished =
-		subject.state === "draft" || (!mine && subject.labels.includes(waitingForAuthor));
-
-	if (asked || called || news) {
-		return unfinished ? "waiting" : wanted;
+	if (!mine && subject.labels.includes(waitingForAuthor)) {
+		return "waiting";
 	}
 
-	return (mine || welcome) && !unfinished ? wanted : { as: "read", why: "Does not need you yet" };
+	const replied = since(subject.events, notification.lastReadAt).some(
+		(event) =>
+			isWritten(event) &&
+			!settles(event) &&
+			!isBot(event.actor) &&
+			event.actor?.login !== viewer.login,
+	);
+
+	return mine || asked || news || replied || !awaitsAuthor(subject, viewer.login)
+		? wanted
+		: { as: "read", why: "Waiting for an answer to you" };
 };
 
 const plural = (count: number, noun: string) =>
