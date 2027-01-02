@@ -10,11 +10,13 @@ import type {
 	Interdiff,
 	InterdiffQuery,
 	Item,
+	Pull,
+	Pulls,
 	SubjectState,
 } from "../schema.ts";
 import { CurrentUser } from "./current-user.ts";
 import { type GitError, Interdiffs } from "./interdiff.ts";
-import { ignoredCommenters, ignoredComments, strictRepos } from "./rules.ts";
+import { ignoredCommenters, ignoredComments } from "./rules.ts";
 import {
 	activitySince,
 	ampThreadsIn,
@@ -164,6 +166,21 @@ const SubjectNode = Schema.Struct({
 		Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) }),
 	),
 	assignees: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ login: Schema.String })) }),
+	/** Only on issues: the pull requests that will close it. */
+	closedByPullRequestsReferences: Schema.optional(
+		Schema.NullOr(
+			Schema.Struct({
+				nodes: Schema.Array(
+					Schema.Struct({
+						number: Schema.Finite,
+						url: Schema.String,
+						createdAt: Schema.String,
+						author: ActorNode,
+					}),
+				),
+			}),
+		),
+	),
 	/** Only on pull requests. */
 	closingIssuesReferences: Schema.optional(
 		Schema.NullOr(
@@ -200,8 +217,41 @@ const ViewerData = Schema.Struct({
 /** A subject this token cannot read comes back null beside the ones it can. */
 const SubjectsData = Schema.Record(
 	Schema.String,
-	Schema.NullOr(Schema.Struct({ issueOrPullRequest: Schema.NullOr(SubjectNode) })),
+	Schema.NullOr(
+		Schema.Struct({
+			viewerSubscription: Schema.NullOr(Schema.String),
+			issueOrPullRequest: Schema.NullOr(SubjectNode),
+		}),
+	),
 );
+
+const PullNode = Schema.Struct({
+	number: Schema.Finite,
+	title: Schema.String,
+	url: Schema.String,
+	isDraft: Schema.Boolean,
+	updatedAt: Schema.String,
+	reviewDecision: Schema.NullOr(Schema.String),
+	repository: Schema.Struct({
+		nameWithOwner: Schema.String,
+		isArchived: Schema.Boolean,
+	}),
+	statusCheckRollup: Schema.NullOr(Schema.Struct({ state: Schema.String })),
+});
+
+type PullNode = typeof PullNode.Type;
+
+const PullsData = Schema.Struct({
+	viewer: Schema.Struct({
+		pullRequests: Schema.Struct({
+			pageInfo: Schema.Struct({
+				hasNextPage: Schema.Boolean,
+				endCursor: Schema.NullOr(Schema.String),
+			}),
+			nodes: Schema.Array(PullNode),
+		}),
+	}),
+});
 
 const PullData = Schema.Struct({
 	repository: Schema.NullOr(
@@ -226,6 +276,22 @@ const VIEWER = `query($search: String!) {
 	viewer { login }
 	search(type: ISSUE, first: 100, query: $search) {
 		nodes { ... on PullRequest { number repository { nameWithOwner } } }
+	}
+}`;
+
+const PULLS = `query($after: String) {
+	viewer {
+		pullRequests(
+			first: ${PAGE_SIZE.toString()}, after: $after, states: OPEN
+			orderBy: { field: UPDATED_AT, direction: DESC }
+		) {
+			pageInfo { hasNextPage endCursor }
+			nodes {
+				number title url isDraft updatedAt reviewDecision
+				repository { nameWithOwner isArchived }
+				statusCheckRollup { state }
+			}
+		}
 	}
 }`;
 
@@ -284,6 +350,9 @@ fragment Issue on Issue {
 	number url createdAt state author { ...Who }
 	labels(first: 50) { nodes { name } }
 	assignees(first: 20) { nodes { login } }
+	closedByPullRequestsReferences(first: 10) {
+		nodes { number url createdAt author { ...Who } }
+	}
 	timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, ASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT]) {
 		pageInfo { hasPreviousPage }
 		nodes { type: __typename ...Comment ...Assigned ...Closed ...Reopened }
@@ -303,7 +372,37 @@ const isIgnored = (node: TimelineNode) =>
 	(ignoredCommenters.has(node.author?.login ?? "") ||
 		ignoredComments.some((marker) => node.body.includes(marker)));
 
-const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[] => {
+/** An assignment, which on an issue says who works on it. */
+const toAssignment = (
+	node: Extract<TimelineNode, { type: "AssignedEvent" }>,
+	issue: boolean,
+	url: string,
+	login: string,
+): Event[] => {
+	const base = { at: node.createdAt, actor: toActor(node.actor), url };
+	const assignee = node.assignee?.login;
+
+	if (assignee === login) {
+		return [{ ...base, kind: "assigned" }];
+	}
+
+	return issue && assignee !== undefined
+		? [
+				{
+					...base,
+					kind: "progress",
+					text: assignee === node.actor?.login ? "self-assigned this" : `assigned ${assignee}`,
+				},
+			]
+		: [];
+};
+
+const toEvents = (
+	node: TimelineNode,
+	issue: boolean,
+	subjectUrl: string,
+	login: string,
+): Event[] => {
 	switch (node.type) {
 		case "PullRequestCommit": {
 			const { author, committedDate, message, oid } = node.commit;
@@ -380,9 +479,7 @@ const toEvents = (node: TimelineNode, subjectUrl: string, login: string): Event[
 					]
 				: [];
 		case "AssignedEvent":
-			return node.assignee?.login === login
-				? [{ kind: "assigned", at: node.createdAt, actor: toActor(node.actor), url: subjectUrl }]
-				: [];
+			return toAssignment(node, issue, subjectUrl, login);
 		case "ReadyForReviewEvent":
 		case "MergedEvent":
 		case "ClosedEvent":
@@ -417,7 +514,27 @@ const toState = (node: SubjectNode): SubjectState => {
 	return node.state === "MERGED" ? "merged" : "closed";
 };
 
-const toSubject = (node: SubjectNode, login: string): Subject => {
+const toPull = (node: PullNode): Pull => ({
+	repo: node.repository.nameWithOwner,
+	number: node.number,
+	title: node.title,
+	url: node.url,
+	draft: node.isDraft,
+	review: Match.value(node.reviewDecision).pipe(
+		Match.when("APPROVED", () => "approved" as const),
+		Match.when("CHANGES_REQUESTED", () => "changes_requested" as const),
+		Match.orElse(() => null),
+	),
+	checks: Match.value(node.statusCheckRollup?.state).pipe(
+		Match.when(undefined, () => null),
+		Match.when("SUCCESS", () => "passed" as const),
+		Match.whenOr("FAILURE", "ERROR", () => "failed" as const),
+		Match.orElse(() => "running" as const),
+	),
+	updatedAt: node.updatedAt,
+});
+
+const toSubject = (node: SubjectNode, login: string, watched: boolean): Subject => {
 	const author = toActor(node.author);
 	const partial = node.timelineItems.pageInfo.hasPreviousPage;
 	const ignored = node.timelineItems.nodes.findLast(isIgnored);
@@ -431,13 +548,23 @@ const toSubject = (node: SubjectNode, login: string): Subject => {
 	);
 	const reviewed = review?.type === "PullRequestReview" ? review.commit?.oid : undefined;
 	const changedSinceReview = review !== undefined && reviewed !== node.headRefOid;
-	const events = node.timelineItems.nodes
-		.filter((item) => !isIgnored(item))
-		.flatMap((item) => toEvents(item, node.url, login))
-		.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
+	const fixes = node.closedByPullRequestsReferences?.nodes ?? [];
+	const events = [
+		...node.timelineItems.nodes
+			.filter((item) => !isIgnored(item))
+			.flatMap((item) => toEvents(item, node.type === "Issue", node.url, login)),
+		...fixes.map((pull): Event => ({
+			kind: "progress",
+			at: pull.createdAt,
+			actor: toActor(pull.author),
+			url: pull.url,
+			text: `opened pull request #${pull.number.toString()} to close this`,
+		})),
+	].toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
 	return {
 		pull: node.type === "PullRequest",
+		watched,
 		number: node.number,
 		state: toState(node),
 		url: node.url,
@@ -503,6 +630,10 @@ export class GitHub extends Context.Service<
 	{
 		/** Changes nothing on GitHub. */
 		readonly inbox: Effect.Effect<Inbox, GitHubError, CurrentUser>;
+		/** The signed-in user's open pull requests, except in archived repositories. */
+		readonly pulls: Effect.Effect<Pulls, GitHubError, CurrentUser>;
+		/** Sort the inbox anew on its next load, because the signed-in user's agents changed. */
+		readonly forget: Effect.Effect<void, never, CurrentUser>;
 		/** Clear a notification's unread dot, as opening it on GitHub does. */
 		readonly read: (id: string) => Effect.Effect<void, GitHubError, CurrentUser>;
 		/** Take a notification out of the inbox, as Done does on GitHub. */
@@ -578,7 +709,7 @@ export class GitHub extends Context.Service<
 			const graphql = <A>(
 				data: Schema.ConstraintDecoder<A>,
 				query: string,
-				variables: Record<string, string | number>,
+				variables: Record<string, string | number | null>,
 			) =>
 				HttpClientRequest.post(`${API}/graphql`).pipe(
 					HttpClientRequest.bodyJson({ query, variables }),
@@ -651,6 +782,7 @@ export class GitHub extends Context.Service<
 					variables[`n${n}`] = subjectNumber(thread) ?? 0;
 
 					return `s${n}: repository(owner: $o${n}, name: $r${n}) {
+							viewerSubscription
 							issueOrPullRequest(number: $n${n}) { type: __typename ...Pull ...Issue }
 						}`;
 				});
@@ -666,9 +798,12 @@ export class GitHub extends Context.Service<
 				);
 
 				return wanted.flatMap((thread, index): [string, Subject][] => {
-					const node = data[`s${index.toString()}`]?.issueOrPullRequest;
+					const repository = data[`s${index.toString()}`];
+					const node = repository?.issueOrPullRequest;
 
-					return node ? [[thread.id, toSubject(node, login)]] : [];
+					return node
+						? [[thread.id, toSubject(node, login, repository.viewerSubscription === "SUBSCRIBED")]]
+						: [];
 				});
 			});
 
@@ -722,10 +857,7 @@ export class GitHub extends Context.Service<
 							).toISOString(),
 						}),
 						graphql(ViewerData, VIEWER, {
-							search: [
-								"is:pr is:open review-requested:@me",
-								...[...strictRepos].map((repo) => `repo:${repo}`),
-							].join(" "),
+							search: "is:pr is:open review-requested:@me sort:updated-desc",
 						}),
 					],
 					{ concurrency: "unbounded" },
@@ -738,6 +870,7 @@ export class GitHub extends Context.Service<
 				const { login } = me.viewer;
 				const viewer = {
 					login,
+					agents: (yield* CurrentUser).agents,
 					reviewRequests: new Set(
 						me.search.nodes.map(
 							(pull) => `${pull.repository.nameWithOwner}#${pull.number.toString()}`,
@@ -775,7 +908,7 @@ export class GitHub extends Context.Service<
 					const [owner = "", repo = ""] = thread.repository.full_name.split("/");
 
 					return subject
-						? spansToCheck(subject, thread.last_read_at, login).map((span) => ({
+						? spansToCheck(subject, thread.last_read_at, viewer).map((span) => ({
 								owner,
 								repo,
 								number: subject.number,
@@ -857,12 +990,12 @@ export class GitHub extends Context.Service<
 							...row,
 							state: subject?.state ?? (failedOnMain(notification) ? "run-failed" : "other"),
 							unread: thread.unread,
-							author: subject?.author ? toPerson(subject.author, login) : null,
+							author: subject?.author ? toPerson(subject.author, viewer) : null,
 							ampThreads: subject?.ampThreads ?? [],
 							sinceReview: subject && sinceReviewUrl(repo, subject),
 							place: placed,
 							...(subject
-								? activitySince(repo, subject, thread.last_read_at, login)
+								? activitySince(repo, subject, thread.last_read_at, viewer)
 								: { activity: [], fresh: false, truncated: false }),
 						},
 					];
@@ -875,21 +1008,65 @@ export class GitHub extends Context.Service<
 					truncated: unread.truncated || recent.truncated,
 				};
 			});
-			/** Loads by token. Each runs on its own, so closing the tab that began it stops nobody else's. */
-			const loads = yield* Cache.make({
-				lookup: (_token: string) => Effect.forkDetach(load),
-				capacity: 1000,
-				timeToLive: SHARED,
-				requireServicesAt: "lookup",
+			const loadPulls = Effect.gen(function* () {
+				const pulls: Pull[] = [];
+				let after: string | null = null;
+
+				for (let page = 1; page <= MAX_PAGES; page++) {
+					const data: typeof PullsData.Type = yield* graphql(PullsData, PULLS, { after });
+					const { nodes, pageInfo } = data.viewer.pullRequests;
+
+					pulls.push(...nodes.filter((node) => !node.repository.isArchived).map(toPull));
+					after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+
+					if (after === null) {
+						break;
+					}
+				}
+
+				return {
+					fetchedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+					pulls,
+					truncated: after !== null,
+				};
 			});
+
+			/**
+			 * Loads by token, which tabs share. Each runs on its own, so closing the tab that began it
+			 * stops nobody else's.
+			 */
+			const share = Effect.fnUntraced(function* <A>(
+				effect: Effect.Effect<A, GitHubError, CurrentUser>,
+			) {
+				const loads = yield* Cache.make({
+					lookup: (_token: string) => Effect.forkDetach(effect),
+					capacity: 1000,
+					timeToLive: SHARED,
+					requireServicesAt: "lookup",
+				});
+
+				return {
+					forget: (token: string) => Cache.invalidate(loads, token),
+					get: Effect.gen(function* () {
+						const { token } = yield* CurrentUser;
+						const exit = yield* Fiber.await(yield* Cache.get(loads, token));
+
+						if (Exit.isFailure(exit)) {
+							yield* Cache.invalidate(loads, token);
+						}
+
+						return yield* exit;
+					}),
+				};
+			});
+			const inbox = yield* share(load);
+			const pulls = yield* share(loadPulls);
 
 			/** Sends a change, after which lists from before it are out of date, even if GitHub times out. */
 			const change = (request: HttpClientRequest.HttpClientRequest) =>
 				Effect.flatMap(CurrentUser, ({ token }) =>
 					Effect.asVoid(execute(request)).pipe(
-						Effect.ensuring(
-							Effect.andThen(Cache.invalidate(answered, token), Cache.invalidate(loads, token)),
-						),
+						Effect.ensuring(Effect.andThen(Cache.invalidate(answered, token), inbox.forget(token))),
 					),
 				);
 			const read = (id: string) =>
@@ -898,16 +1075,9 @@ export class GitHub extends Context.Service<
 				change(HttpClientRequest.delete(`${API}/notifications/threads/${id}`));
 
 			return {
-				inbox: Effect.gen(function* () {
-					const { token } = yield* CurrentUser;
-					const exit = yield* Fiber.await(yield* Cache.get(loads, token));
-
-					if (Exit.isFailure(exit)) {
-						yield* Cache.invalidate(loads, token);
-					}
-
-					return yield* exit;
-				}),
+				inbox: inbox.get,
+				pulls: pulls.get,
+				forget: Effect.flatMap(CurrentUser, ({ token }) => inbox.forget(token)),
 				read,
 				done,
 				clear: Effect.fnUntraced(function* ({ threads: listed }) {
@@ -924,7 +1094,7 @@ export class GitHub extends Context.Service<
 
 								if (thread.updated_at !== updatedAt) {
 									// The next load shows what is new, instead of the list that lacks it.
-									yield* Cache.invalidate(loads, (yield* CurrentUser).token);
+									yield* inbox.forget((yield* CurrentUser).token);
 
 									return [];
 								}

@@ -128,7 +128,7 @@
 					{item.unread ? "Nothing new from people. Latest:" : "Read. Latest:"}
 				</p>{/if}
 			<ul>
-				{#each item.activity as activity (`${activity.kind} ${activity.actor?.login ?? ""}`)}
+				{#each item.activity as activity (`${activity.kind} ${activity.actor?.login ?? ""} ${activity.kind === "progress" ? activity.text : ""}`)}
 					<ActivityLine
 						{activity}
 						author={item.author?.login}

@@ -6,8 +6,7 @@ import {
 	noiseTypes,
 	securityReasons,
 	securityTypes,
-	strictRepos,
-	userBots,
+	userBot,
 	waitingForAuthor,
 	welcomeBots,
 } from "./rules.ts";
@@ -29,6 +28,8 @@ interface EventBase {
 export type Event = EventBase &
 	(
 		| { readonly kind: "commits"; readonly oid: string; readonly headline: string }
+		/** Someone else took an issue on. `text` says how. */
+		| { readonly kind: "progress"; readonly text: string }
 		| { readonly kind: "force_push"; readonly before: string; readonly after: string }
 		| {
 				readonly kind: "comment" | "approved" | "changes_requested" | "reviewed";
@@ -59,6 +60,8 @@ export const spanKey = ({ before, after }: Span) => `${before}..${after}`;
 
 export interface Subject {
 	readonly pull: boolean;
+	/** I watch all activity in its repository. */
+	readonly watched: boolean;
 	readonly number: number;
 	readonly state: SubjectState;
 	readonly url: string;
@@ -93,17 +96,47 @@ export interface Notification {
 
 export interface Viewer {
 	readonly login: string;
-	/** Open pull requests in strict repositories awaiting my review, or my team's: "owner/name#1". */
+	/** Open pull requests awaiting my review, or my team's: "owner/name#1". */
 	readonly reviewRequests: ReadonlySet<string>;
+	/** Accounts I call agents, besides the ones in the rules. Named the same way. */
+	readonly agents: ReadonlySet<string>;
 }
 
-const isBot = (actor: Actor | null) =>
-	actor !== null && (actor.bot || userBots.has(actor.login)) && !agents.has(actor.login);
+const isAgent = (actor: Actor | null, viewer: Viewer) => {
+	if (actor === null) {
+		return false;
+	}
 
-export const toPerson = (actor: Actor, login: string): Person => ({
+	const login = actor.login.toLowerCase();
+
+	return [login, ...(actor.bot ? [`${login}[bot]`] : [])].some(
+		(name) => agents.has(name) || viewer.agents.has(name),
+	);
+};
+
+const isBot = (actor: Actor | null, viewer: Viewer) =>
+	actor !== null && (actor.bot || userBot.test(actor.login)) && !isAgent(actor, viewer);
+
+/** Whether a bot warns that it will close this, which an answer prevents. */
+const isStaleWarning = (event: Event, subject: Subject, viewer: Viewer) =>
+	event.kind === "comment" &&
+	(subject.state === "open" || subject.state === "draft" || subject.state === "issue-open") &&
+	isBot(event.actor, viewer) &&
+	/\bstale\b|\b(?:no|recent) activity\b|\binactivity\b/i.test(written(event.body));
+
+/**
+ * Whether nobody needs to answer this. An agent speaks for itself only on what it opened; elsewhere
+ * it reviews like any other bot.
+ */
+const isAutomated = (event: Event, subject: Subject, viewer: Viewer) =>
+	(isBot(event.actor, viewer) && !isStaleWarning(event, subject, viewer)) ||
+	(isAgent(event.actor, viewer) && event.actor?.login !== subject.author?.login);
+
+export const toPerson = (actor: Actor, viewer: Viewer): Person => ({
 	login: actor.login,
 	avatarUrl: actor.avatarUrl,
-	scan: actor.user && !isBot(actor) && !agents.has(actor.login) && actor.login !== login,
+	scan:
+		actor.user && !isBot(actor, viewer) && !isAgent(actor, viewer) && actor.login !== viewer.login,
 });
 
 /** The Amp threads a commit message names in its trailers. */
@@ -135,18 +168,22 @@ export const isNoise = (notification: Pick<Notification, "type" | "title" | "rea
 const since = (events: readonly Event[], at: string | null) =>
 	at === null ? events : events.filter((event) => Date.parse(event.at) > Date.parse(at));
 
-/** Whether an ignored comment is all that happened since the last read. */
+/** Whether an ignored comment is all that happened since the last read, besides progress. */
 const onlyIgnored = (subject: Subject, lastReadAt: string | null, login: string) =>
 	subject.ignoredAt !== null &&
 	(lastReadAt === null || Date.parse(subject.ignoredAt) > Date.parse(lastReadAt)) &&
-	since(subject.events, lastReadAt).every((event) => event.actor?.login === login);
+	since(subject.events, lastReadAt).every(
+		(event) => event.actor?.login === login || event.kind === "progress",
+	);
 
-/** Whether being closed is all that happened to an issue since the last read. */
-const onlyClosed = (subject: Subject, lastReadAt: string | null, login: string) => {
+/** Whether being closed is all that happened to an issue since the last read, besides progress. */
+const onlyClosed = (subject: Subject, lastReadAt: string | null, viewer: Viewer) => {
 	const news = since(subject.events, lastReadAt).filter(
 		(event) =>
 			event.kind === "closed" ||
-			(event.actor?.login !== login && !("body" in event && isBot(event.actor))),
+			(event.kind !== "progress" &&
+				event.actor?.login !== viewer.login &&
+				!("body" in event && isAutomated(event, subject, viewer))),
 	);
 
 	return (
@@ -176,10 +213,11 @@ const awaitsAuthor = (subject: Subject, login: string) => {
 };
 
 /** Whether someone said something that calls for me and I have not read it. */
-const calledOn = (notification: Notification, subject: Subject, login: string) => {
+const calledOn = (notification: Notification, subject: Subject, viewer: Viewer) => {
+	const { login } = viewer;
 	const mention = new RegExp(`@${RegExp.escape(login)}(?![\\w-])`, "i");
 	const news = since(subject.events, notification.lastReadAt).filter(
-		(event) => event.actor?.login !== login && !isBot(event.actor),
+		(event) => event.actor?.login !== login && !isAutomated(event, subject, viewer),
 	);
 
 	if (
@@ -215,7 +253,8 @@ const settles = (event: Event) =>
 	(event.kind === "approved" && written(event.body) === "");
 
 /** What people did after I approved, or null when my latest verdict is not an approval. */
-const afterApproval = (subject: Subject, login: string) => {
+const afterApproval = (subject: Subject, viewer: Viewer) => {
+	const { login } = viewer;
 	const verdict = subject.events.findLast(
 		(event) =>
 			event.actor?.login === login &&
@@ -226,7 +265,7 @@ const afterApproval = (subject: Subject, login: string) => {
 		? since(subject.events, verdict.at).filter(
 				(event) =>
 					event.actor?.login !== login &&
-					!isBot(event.actor) &&
+					!isAutomated(event, subject, viewer) &&
 					!settles(event) &&
 					// A rebase gives the commits I approved new dates.
 					(subject.changedSinceReview || !isPush(event)),
@@ -235,7 +274,10 @@ const afterApproval = (subject: Subject, login: string) => {
 };
 
 /**
- * Where a notification belongs: on a page, or off every page and
+ * Where a notification belongs. Watching a repository means helping to maintain it, so its pull
+ * requests show only when they are open, ready and not waiting for their author to answer me, or
+ * when someone else merged or closed them since I last read them. Threads I subscribed to by hand
+ * are on "tabs", without those rules. The rest are on a page, or off every page and
  *
  * - Marked as done on GitHub, because it is noise or finished.
  * - Marked as read on GitHub, because it is a draft nobody has discussed, or its author has yet to
@@ -259,24 +301,27 @@ export const place = (
 		return { as: "done", why: notification.type === "Release" ? "Releases" : "Actions" };
 	}
 
+	const manual = notification.reason === "manual";
+	const general = manual ? "tabs" : "inbox";
+
 	if (subject === null) {
-		return notification.reason === "subscribed" ? "tabs" : "inbox";
+		return general;
 	}
 
 	const welcome = subject.author !== null && welcomeBots.has(subject.author.login);
 
-	if (isBot(subject.author) && !welcome) {
+	if (isBot(subject.author, viewer) && !welcome) {
 		return { as: "done", why: "Opened by a bot" };
 	}
 
 	const name = `${notification.repo}#${subject.number.toString()}`;
 
-	if (closedIssues.has(name) && onlyClosed(subject, notification.lastReadAt, viewer.login)) {
+	if (closedIssues.has(name) && onlyClosed(subject, notification.lastReadAt, viewer)) {
 		return { as: "done", why: "Closed by a pull request you were notified about" };
 	}
 
 	const asked = viewer.reviewRequests.has(name) || subject.assignees.includes(viewer.login);
-	const chatter = afterApproval(subject, viewer.login);
+	const chatter = afterApproval(subject, viewer);
 
 	if (chatter?.length === 0 && !subject.changedSinceReview && !asked) {
 		return { as: "done", why: "You approved, and nobody has said more" };
@@ -293,7 +338,7 @@ export const place = (
 		(mine || !asked) &&
 		!subject.events.some((event) =>
 			isWritten(event)
-				? !isBot(event.actor) && !(mine && event.actor?.login === viewer.login)
+				? !isAutomated(event, subject, viewer) && !(mine && event.actor?.login === viewer.login)
 				: !mine && (event.kind === "review_requested" || event.kind === "assigned"),
 		);
 
@@ -301,10 +346,12 @@ export const place = (
 		return { as: "read", why: "Drafts nobody has discussed" };
 	}
 
-	const wanted = subject.author && agents.has(subject.author.login) ? "agents" : "inbox";
+	const wanted = isAgent(subject.author, viewer) ? "agents" : general;
+	// GitHub gives this reason for watching, which can be limited to some kinds of activity.
+	const watched = subject.watched || notification.reason === "subscribed";
 
-	if (!subject.pull || !strictRepos.has(notification.repo)) {
-		return wanted === "inbox" && notification.reason === "subscribed" ? "tabs" : wanted;
+	if (!subject.pull || !watched || manual) {
+		return wanted;
 	}
 
 	const news = since(chatter ?? [], notification.lastReadAt).length > 0;
@@ -319,7 +366,7 @@ export const place = (
 			return wanted;
 		}
 
-		return calledOn(notification, subject, viewer.login)
+		return calledOn(notification, subject, viewer)
 			? "waiting"
 			: { as: "done", why: "Merged or closed by you, or before you last read it" };
 	}
@@ -332,7 +379,7 @@ export const place = (
 		(event) =>
 			isWritten(event) &&
 			!settles(event) &&
-			!isBot(event.actor) &&
+			!isAutomated(event, subject, viewer) &&
 			event.actor?.login !== viewer.login,
 	);
 
@@ -355,7 +402,10 @@ const written = (markdown: string) =>
 		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
 		.trim();
 
-const phrases: Record<Exclude<Event["kind"], "commits" | "force_push" | "comment">, string> = {
+const phrases: Record<
+	Exclude<Event["kind"], "commits" | "force_push" | "comment" | "progress">,
+	string
+> = {
 	opened: "opened this",
 	approved: "approved",
 	changes_requested: "requested changes",
@@ -388,7 +438,7 @@ const describe = (
 	repo: string,
 	subject: Subject,
 	events: readonly Event[],
-	login: string,
+	viewer: Viewer,
 ): Activity[] => {
 	const lastPush = events.findLast((event) => event.kind === "force_push");
 	const pushed = pushSpan(events);
@@ -403,8 +453,15 @@ const describe = (
 					Date.parse(event.at) <= Date.parse(lastPush.at)
 				) && !(event.kind === "closed" && merged),
 		),
-		(event) =>
-			event.kind === "force_push" ? event.kind : `${event.kind} ${event.actor?.login ?? ""}`,
+		(event) => {
+			if (event.kind === "force_push") {
+				return event.kind;
+			}
+
+			const key = `${event.kind} ${event.actor?.login ?? ""}`;
+
+			return event.kind === "progress" ? `${key} ${event.text}` : key;
+		},
 	);
 
 	const line = (group: readonly Event[]): Activity[] => {
@@ -416,7 +473,7 @@ const describe = (
 
 		const base = {
 			kind: last.kind,
-			actor: last.actor && toPerson(last.actor, login),
+			actor: last.actor && toPerson(last.actor, viewer),
 			url: last.url,
 			at: last.at,
 			excerpt: "body" in last ? excerpt(last.html, last.url) : null,
@@ -477,6 +534,8 @@ const describe = (
 						text: group.length === 1 ? "commented" : `left ${plural(group.length, "comment")}`,
 					},
 				];
+			case "progress":
+				return [{ ...base, text: last.text }];
 			case "opened":
 			case "approved":
 			case "changes_requested":
@@ -502,10 +561,16 @@ const describe = (
 	return [...groups.values()].flatMap(line).toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at));
 };
 
-/** What other people did since the last read, or the latest thing they did when that is nothing. */
-const latest = (subject: Subject, lastReadAt: string | null, login: string) => {
+/**
+ * What others did since the last read, or the latest thing they did when that is nothing. Bots and
+ * agents that review talk about checks on pull requests, but on issues they warn that it is stale
+ * or link the work on it.
+ */
+const latest = (subject: Subject, lastReadAt: string | null, viewer: Viewer) => {
 	const others = subject.events.filter(
-		(event) => event.actor?.login !== login && !("body" in event && isBot(event.actor)),
+		(event) =>
+			event.actor?.login !== viewer.login &&
+			!(subject.pull && "body" in event && isAutomated(event, subject, viewer)),
 	);
 	const news = since(others, lastReadAt);
 
@@ -515,8 +580,8 @@ const latest = (subject: Subject, lastReadAt: string | null, login: string) => {
 };
 
 /** The spans whose effect on the pull request decides where it goes and what its row says. */
-export const spansToCheck = (subject: Subject, lastReadAt: string | null, login: string) =>
-	[subject.sinceReview, pushSpan(latest(subject, lastReadAt, login).events)].filter(
+export const spansToCheck = (subject: Subject, lastReadAt: string | null, viewer: Viewer) =>
+	[subject.sinceReview, pushSpan(latest(subject, lastReadAt, viewer).events)].filter(
 		(span) => span !== null,
 	);
 
@@ -530,13 +595,13 @@ export const activitySince = (
 	repo: string,
 	subject: Subject,
 	lastReadAt: string | null,
-	login: string,
+	viewer: Viewer,
 ) => {
-	const { events, fresh } = latest(subject, lastReadAt, login);
+	const { events, fresh } = latest(subject, lastReadAt, viewer);
 	const oldest = subject.events.at(0);
 
 	return {
-		activity: describe(repo, subject, events, login),
+		activity: describe(repo, subject, events, viewer),
 		fresh,
 		truncated:
 			fresh && subject.partial && oldest !== undefined && since([oldest], lastReadAt).length > 0,

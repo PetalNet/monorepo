@@ -4,6 +4,7 @@ import { building } from "$app/env";
 import type { ServerInit } from "@sveltejs/kit/hooks";
 import { Effect } from "effect";
 
+import { readAgents } from "#lib/server/agents.ts";
 import { api } from "#lib/server/api.ts";
 import { Auth } from "#lib/server/auth.ts";
 
@@ -26,7 +27,12 @@ export const handle = api.handle(({ event, resolve }) =>
 				return yield* auth.handler(event.request);
 			}
 
-			event.locals.user = yield* auth.user(event.request.headers);
+			const account = yield* auth.user(event.request.headers);
+
+			event.locals.user = account && {
+				...account,
+				agents: readAgents(event.cookies, account.login),
+			};
 		}
 
 		return yield* Effect.promise(() => Promise.resolve(resolve(event)));

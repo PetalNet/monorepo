@@ -1,7 +1,8 @@
 import { command, getRequestEvent, query } from "$app/server";
 import { Effect, Schema } from "effect";
 
-import { ClearRequest, InterdiffQuery, ScanQuery, ThreadRef } from "./schema.ts";
+import { AgentsRequest, ClearRequest, InterdiffQuery, ScanQuery, ThreadRef } from "./schema.ts";
+import { writeAgents } from "./server/agents.ts";
 import { api } from "./server/api.ts";
 import { GitHub } from "./server/github.ts";
 import { Scans } from "./server/scan.ts";
@@ -10,6 +11,13 @@ import { syncCookie } from "./server/sync.ts";
 export const getInbox = query(() =>
 	api.run(
 		Effect.flatMap(GitHub, (github) => github.inbox),
+		getRequestEvent(),
+	),
+);
+
+export const getPulls = query(() =>
+	api.run(
+		Effect.flatMap(GitHub, (github) => github.pulls),
 		getRequestEvent(),
 	),
 );
@@ -60,4 +68,18 @@ export const startSync = command(() => {
 	if (locals.user) {
 		cookies.set(syncCookie, locals.user.login, { path: "/", maxAge: 400 * 86_400 });
 	}
+});
+
+/** Replace the accounts this person calls agents. */
+export const setAgents = command(Schema.toStandardSchemaV1(AgentsRequest), async ({ agents }) => {
+	const event = getRequestEvent();
+
+	if (event.locals.user) {
+		writeAgents(event.cookies, event.locals.user.login, [...new Set(agents)]);
+	}
+
+	await api.run(
+		Effect.flatMap(GitHub, (github) => github.forget),
+		event,
+	);
 });

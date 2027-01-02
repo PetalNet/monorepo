@@ -5,7 +5,7 @@ import { refreshAccessToken } from "better-auth/oauth2";
 import { sveltekitCookies } from "better-auth/svelte-kit";
 import { Cache, Context, Data, Effect, Exit, Layer } from "effect";
 
-import type { SignedIn } from "./current-user.ts";
+import type { Account } from "./current-user.ts";
 
 export class AuthError extends Data.TaggedError("AuthError")<{
 	readonly message: string;
@@ -26,7 +26,7 @@ export interface AuthConfig {
 export class Auth extends Context.Service<
 	Auth,
 	{
-		readonly user: (headers: Headers) => Effect.Effect<SignedIn | null, AuthError>;
+		readonly user: (headers: Headers) => Effect.Effect<Account | null, AuthError>;
 		/** Start signing in, and get the GitHub page to send the browser to. */
 		readonly signIn: (headers: Headers, returnTo: string) => Effect.Effect<string, AuthError>;
 		readonly signOut: (headers: Headers) => Effect.Effect<void, AuthError>;

@@ -12,6 +12,7 @@
 	import assigned from "@primer/octicons/build/svg/person-16.svg";
 	import opened from "@primer/octicons/build/svg/plus-circle-16.svg";
 	import commits from "@primer/octicons/build/svg/repo-push-16.svg";
+	import progress from "@primer/octicons/build/svg/tools-16.svg";
 	import type { Attachment } from "svelte/attachments";
 
 	import { onOpen } from "#lib/open.ts";
@@ -53,6 +54,7 @@
 		reviewed,
 		review_requested: reviewRequested,
 		assigned,
+		progress,
 		ready,
 		merged,
 		closed,

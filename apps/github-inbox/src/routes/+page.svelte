@@ -4,14 +4,18 @@
 	import agents from "@primer/octicons/build/svg/agent-16.svg";
 	import tabs from "@primer/octicons/build/svg/eye-16.svg";
 	import hiddenIcon from "@primer/octicons/build/svg/eye-closed-16.svg";
+	import flight from "@primer/octicons/build/svg/git-pull-request-16.svg";
 	import inboxIcon from "@primer/octicons/build/svg/inbox-16.svg";
 	import security from "@primer/octicons/build/svg/shield-16.svg";
 
 	import { BATCH, clear } from "#lib/clear.ts";
+	import Agents from "#lib/components/Agents.svelte";
+	import InFlight from "#lib/components/InFlight.svelte";
 	import Octicon from "#lib/components/Octicon.svelte";
 	import Preview from "#lib/components/Preview.svelte";
 	import Repositories from "#lib/components/Repositories.svelte";
 	import { getInbox } from "#lib/inbox.remote.ts";
+	import { poll } from "#lib/poll.ts";
 	import type { Place } from "#lib/schema.ts";
 	import { ago } from "#lib/time.ts";
 
@@ -19,8 +23,9 @@
 
 	let { data }: PageProps = $props();
 
-	const places: readonly { id: Place; label: string; icon: string }[] = [
+	const places: readonly { id: Place | "flight"; label: string; icon: string }[] = [
 		{ id: "inbox", label: "Inbox", icon: inboxIcon },
+		{ id: "flight", label: "In flight", icon: flight },
 		{ id: "agents", label: "Agents", icon: agents },
 		{ id: "tabs", label: "Keeping tabs on", icon: tabs },
 		{ id: "security", label: "Security", icon: security },
@@ -30,23 +35,7 @@
 	const query = getInbox();
 	// A failed refresh keeps the last list on screen instead of replacing the page with an error.
 	const inbox = $derived(query.current ?? (await query));
-	// Hidden tabs keep up too. GitHub asks clients to poll no faster than once a minute.
-	$effect(() => {
-		const timer = setInterval(() => void query.refresh(), 60_000);
-		// Browsers may put the timer of a hidden tab to sleep.
-		const refresh = () => {
-			if (document.visibilityState === "visible") {
-				void query.refresh();
-			}
-		};
-
-		document.addEventListener("visibilitychange", refresh);
-
-		return () => {
-			clearInterval(timer);
-			document.removeEventListener("visibilitychange", refresh);
-		};
-	});
+	$effect(() => poll(() => query.refresh()));
 
 	// Until its owner has agreed to sync, the app opens on what syncing would clear.
 	const preview = $derived(!data.synced && inbox.hidden.length > 0);
@@ -106,7 +95,7 @@
 	</nav>
 
 	<main>
-		{#if place !== "hidden"}<nav class="BtnGroup" aria-label="View">
+		{#if place !== "hidden" && place !== "flight"}<nav class="BtnGroup" aria-label="View">
 				<a
 					class="btn btn-sm BtnGroup-item"
 					href={resolve(href({ view: "unread" }))}
@@ -118,7 +107,7 @@
 					aria-current={view === "all" ? "page" : undefined}>Last 7 days</a
 				>
 			</nav>{/if}
-		{#if query.error}
+		{#if query.error && place !== "flight"}
 			<p class="notice" role="status">
 				Could not refresh: {query.error.message}. This list is from {ago(
 					inbox.fetchedAt,
@@ -126,11 +115,14 @@
 				)}.
 			</p>
 		{/if}
-		{#if inbox.truncated}
+		{#if inbox.truncated && place !== "flight"}
 			<p class="notice">You have more notifications than this page loads. These are the newest.</p>
 		{/if}
+		{#if place === "agents"}<Agents agents={data.agents} />{/if}
 		{#if place === "hidden"}
 			<Preview inbox={query} items={inbox.hidden} />
+		{:else if place === "flight"}
+			<InFlight />
 		{:else if shown.length === 0}
 			<p class="panel empty">All caught up.</p>
 		{:else}

@@ -12,6 +12,8 @@ export const ActivityKind = Schema.Literals([
 	"reviewed",
 	"review_requested",
 	"assigned",
+	/** Someone else took an issue on. */
+	"progress",
 	"ready",
 	"merged",
 	"closed",
@@ -110,6 +112,30 @@ export const Inbox = Schema.Struct({
 });
 export type Inbox = typeof Inbox.Type;
 
+/** An open pull request of mine, drafts included, whether or not it has a notification. */
+export const Pull = Schema.Struct({
+	repo: Schema.String,
+	number: Schema.Finite,
+	title: Schema.String,
+	url: Schema.String,
+	draft: Schema.Boolean,
+	/** Null while nobody's review decides whether it can merge. */
+	review: Schema.NullOr(Schema.Literals(["approved", "changes_requested"])),
+	/** Of its latest commit; null when it has none. */
+	checks: Schema.NullOr(Schema.Literals(["passed", "failed", "running"])),
+	updatedAt: Schema.String,
+});
+export type Pull = typeof Pull.Type;
+
+export const Pulls = Schema.Struct({
+	fetchedAt: Schema.String,
+	/** Most recently updated first. */
+	pulls: Schema.Array(Pull),
+	/** There are more than were fetched. */
+	truncated: Schema.Boolean,
+});
+export type Pulls = typeof Pulls.Type;
+
 export const ThreadRef = Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^\d+$/)) });
 export type ThreadRef = typeof ThreadRef.Type;
 
@@ -163,6 +189,13 @@ export const Scan = Schema.Struct({
 	bountyHunter: Schema.Boolean,
 });
 export type Scan = typeof Scan.Type;
+
+/** In lower case, as GitHub ignores it. Enough for the list to fit in a cookie. */
+export const AgentsRequest = Schema.Struct({
+	agents: Schema.Array(
+		Schema.String.check(Schema.isPattern(/^[a-z\d][a-z\d_-]{0,38}(?:\[bot\])?$/)),
+	).check(Schema.isMaxLength(50)),
+});
 
 /** Whoever is signed in, as pages see them. */
 export interface User {

@@ -11,6 +11,7 @@ export const load: LayoutServerLoad = ({
 }): {
 	user: User | null;
 	synced: boolean;
+	agents: readonly string[];
 	plausible: { origin: string; domain: string } | null;
 } => ({
 	user: user && { login: user.login, avatarUrl: user.avatarUrl },
@@ -21,5 +22,6 @@ export const load: LayoutServerLoad = ({
 					domain: new URL(BETTER_AUTH_URL).hostname,
 				}
 			: null,
+	agents: [...(user?.agents ?? [])],
 	synced: user !== null && cookies.get(syncCookie) === user.login,
 });
