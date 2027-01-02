@@ -10,7 +10,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$work/public" "$work/store/repo"
 cat >"$work/public/index-v1.json" <<'JSON'
-{"repo":{"address":"https://fdroid.petalcat.dev/repo"},
+{"repo":{"address":"https://fdroid.petalcat.dev/fdroid/repo"},
  "apps":[{"packageName":"com.pub.app","name":"Public App","summary":"Open"}],
  "packages":{"com.pub.app":[{"apkName":"pub-1.apk","versionName":"1.0","versionCode":1,"size":1048576,"added":1785094081000}]}}
 JSON
