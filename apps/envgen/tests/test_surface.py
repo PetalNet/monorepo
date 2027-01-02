@@ -10,7 +10,7 @@ from envgen import surface
 from envgen.build import build
 
 from . import helpers as h
-from .test_cover import DARK, LIDAR, TREE, colour, sources, tree_returns
+from .test_cover import CANOPY, DARK, LIDAR, TREE, colour, sources, tree_returns, write_canopy
 
 SOIL = (215, 165, 140)
 NOISE = 3
@@ -215,6 +215,39 @@ def test_ground_hidden_under_cover_takes_the_class_of_the_nearest_ground_in_view
 
     by_name = layers(out, manifest)
     assert at(by_name["paved"], 57, 63) == 255 and at(by_name["grass"], 69, 63) == 255
+
+
+def test_canopy_only_ground_repair_removes_photo_crown_and_cast_shadow_without_touching_lawn_or_paving(tmp_path):
+    h.write_dem(tmp_path / "dem.tif")
+    short, tall = (30, 30, 48, 48), (77, 41, 95, 59)
+    dark_grass = tuple(round(channel * 0.5) for channel in h.GRASS)
+    write_noisy_scene(tmp_path / "imagery.tif", h.GRASS, [
+        (104, 0, 126, 126, h.PAVED), (*short, dark_grass), (30, 48, 48, 54, dark_grass),
+        (*tall, dark_grass), (77, 59, 95, 80, dark_grass), (30, 18, 48, 25, dark_grass),
+    ])
+    write_canopy(tmp_path / "canopy.tif", [(*short, 8), (*tall, 22), (15, 83, 30, 98, 8)])
+    config = h.write_site(tmp_path, sources=sources(**CANOPY))
+    out = tmp_path / "out"
+    manifest = build(config, out)
+
+    assert manifest["cover"]["cutoff_m"] > 8  # The shared fit didn't hide the short crown.
+    with rasterio.open(out / manifest["canopy_ground"]["file"]) as repair:
+        mask = repair.read(1)[::-1]
+    assert mask[39, 39] == 255 and mask[52, 39] == 255
+    assert mask[21, 39] == 0  # Equally dark grass up-sun is not cast by the crown.
+    assert mask[90, 22] == 0  # A stale height peak in sunlit lawn.
+    assert mask[35, 115] == 0  # Paving.
+    ratio = np.asarray(Image.open(out / "detail_ratio.png"))
+
+    def detail(east, north):
+        return ratio[int(east * len(ratio) / h.SIZE_M), int(north * len(ratio) / h.SIZE_M)]
+
+    assert (detail(39, 39) == 127).all()  # Low crown.
+    assert (detail(39, 52) == 127).all()  # Its photographed shadow, down-sun.
+    assert np.max(np.abs(colour(out, manifest, 39, 39) - colour(out, manifest, 60, 30))) <= 10
+    cached = build(config, out)
+    assert {"cover", "surface", "canopy_ground", "macro_colour", "detail"} <= set(cached["stages_reused"])
+    assert cached["artifacts"] == manifest["artifacts"]
 
 
 def test_the_colour_map_is_low_passed_within_each_class(tmp_path):

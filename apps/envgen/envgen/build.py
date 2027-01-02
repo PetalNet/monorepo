@@ -17,6 +17,7 @@ from rasterio.transform import from_origin
 from rasterio.warp import reproject, transform, transform_bounds
 from rasterio.windows import Window, from_bounds
 from scipy import ndimage
+from shapely.geometry import LineString, Polygon
 
 from . import imagery as imagery_sources
 from . import (
@@ -200,11 +201,11 @@ def build_elevation(tile: Tile, crs: str, dem: Path, out: Path, ground_gap: np.n
     }
 
 
-def _on_grid(path: Path, crs: str, tile: Tile, resampling: Resampling) -> np.ndarray:
+def _on_grid(path: Path, crs: str, tile: Tile, resampling: Resampling, bands: list[int] | None = None) -> np.ndarray:
     """A raster's bands on the cover grid: north-up cells of lidar.CELL_M over the tile."""
     half = lidar.CELL_M / 2
     cells = round(tile.size_m / lidar.CELL_M)
-    return _warp(path, crs, tile.west + half, tile.north - half, lidar.CELL_M, cells, resampling)
+    return _warp(path, crs, tile.west + half, tile.north - half, lidar.CELL_M, cells, resampling, bands)
 
 
 def _write_grid(values: np.ndarray, path: Path, crs: str, tile: Tile) -> None:
@@ -292,6 +293,11 @@ def build_trees(
     """Find every tree in the canopy heights and write the inventory the engine places trees from."""
     tile = site.tile
     cutoff = covering["cutoff_m"]
+    has_vegetation_split = classes["splits"] and classes["splits"][0]["split"]
+    # On canopy-only heights, the ground/shadow histogram can split short trees from tall ones. Keep the lower
+    # crowns for placement only, with the imagery vegetation test and the usual physical exclusions still in force.
+    if canopy and lidar_height is None and not site.survey and has_vegetation_split:
+        cutoff = cover.CUTOFF_PRIOR_M
     with rasterio.open(out / covering["height"]) as file:
         height = file.read(1).astype(np.float32)
     ground, _ = _fill_gaps(_on_grid(dem, site.crs, tile, Resampling.bilinear)[0], "elevation")
@@ -333,7 +339,7 @@ def build_trees(
 
     # Roofs stand over the ground too. What the imagery shows as vegetation is canopy; the rest is not a tree.
     vegetated = np.ones(height.shape, dtype=bool)
-    if classes["splits"] and classes["splits"][0]["split"]:
+    if has_vegetation_split:
         bands, has_nir = imagery_bands(site.imagery)
         half = lidar.CELL_M / 2
         cells = height.shape[0]
@@ -403,6 +409,7 @@ def build_trees(
         "files": ["trees.json"],
         "file": "trees.json",
         "count": len(records),
+        "cutoff_m": cutoff,
         "by_source": count("source"),
         "by_kind": count("kind"),
         "by_kind_from": count("kind_from"),
@@ -536,6 +543,80 @@ def standing_cover(out: Path, covering: dict | None, size: int, roofs: np.ndarra
         standing = standing | roofs
     # The imagery and the heights are registered to about a cell of each other, so the edge cell is not trusted.
     return _sample_cells(ndimage.binary_dilation(standing), size)
+
+
+CANOPY_GROUND_SHADOW_STOPS = 0.7
+CANOPY_GROUND_FADE_M = 3.0
+
+
+def build_canopy_ground(site: Site, dem: Path, imagery: Path, out: Path, covering: dict, classes: dict,
+                        roofs: np.ndarray | None, grid_north_deg: float) -> dict:
+    """Find photographic crowns and cast shadows to remove from Landscape grass only."""
+    tile = site.tile
+    with rasterio.open(out / covering["height"]) as file:
+        height = file.read(1)
+    bands, has_nir = imagery_bands(site.imagery)
+    photo = _on_grid(imagery, site.crs, tile, Resampling.average, bands)
+    valid = np.isfinite(photo).all(axis=0)
+    vegetated = surface.apply_splits(photo[:3], photo[3] if has_nir else None, classes["splits"]) == 0
+    protected = roofs.copy() if roofs is not None else np.zeros_like(valid)
+    if site.streetscape:
+        inventory = streetscape.load_inventory(Path(site.streetscape.location), tile)
+        east, north = tile.west + tile.size_m / 2, tile.south + tile.size_m / 2
+        shapes = []
+        for feature in inventory.features:
+            if feature["type"] == "surface":
+                polygon = Polygon([(east + e, north + n) for e, n in feature["ring"]])
+            elif feature["type"] == "line" and feature["material"] == "concrete":
+                polygon = LineString([(east + e, north + n) for e, n in feature["points"]]).buffer(
+                    feature["width_m"] / 2, cap_style="flat", join_style="mitre"
+                )
+            else:
+                continue
+            shapes.append({"polygon": polygon})
+        protected |= buildings.mask(shapes, tile, lidar.CELL_M)
+    # Keep even the coarser macro texel and its edge clear of mapped roofs and pavement.
+    margin = math.ceil(tile.size_m / MACRO_PIXELS / lidar.CELL_M)
+    protected = ndimage.binary_dilation(protected, structure=cover.disc(margin))
+    weights = read_weights(out, classes["layers"])
+    grass_index = next(i for i, layer in enumerate(classes["layers"]) if layer["name"] == surface.GRASS)
+    grass = _sample_cells(weights[grass_index] > 0.5, height.shape[0])
+    # Older canopy-height data can show a tree where today's photo shows mown grass. Require a connected height
+    # and vegetation patch with a nearby dark crown core before removing any photographic detail.
+    candidates = ndimage.binary_opening((height > cover.CUTOFF_PRIOR_M) & valid & vegetated & ~protected)
+    luma = surface.luminous(surface.to_linear(np.where(valid[None], photo[:3], 0)))
+    visible = grass & valid & ~protected & ~candidates & (open_ground(out, covering, len(height)) > 0)
+    around = _low_pass_of_sunlit(luma[None], visible.astype(np.float32), MACRO_LOW_PASS_M / lidar.CELL_M)[0]
+    dark = luma < around * 2 ** -CANOPY_GROUND_SHADOW_STOPS
+    crowns = candidates & ndimage.binary_dilation(candidates & dark, structure=cover.disc(2))
+    sun = covering["sun"]
+    ground, _ = _fill_gaps(_on_grid(dem, site.crs, tile, Resampling.bilinear)[0], "elevation")
+    rays = (sun["azimuth_deg"] + grid_north_deg, sun["elevation_deg"], lidar.CELL_M)
+    projected = cover.cast_shadow(ground, np.where(crowns, height, 0), *rays)
+    projected &= ~cover.cast_shadow(ground, np.zeros_like(height), *rays)
+    # A fitted sun ray alone is not evidence of shade; the photo must show it too.
+    shadows = projected & ~crowns & dark
+    usable = grass & valid & ~protected
+    crowns &= usable
+    shadows &= usable
+    hidden = ndimage.binary_dilation(crowns | shadows) & usable
+    weight = np.zeros(height.shape, dtype=np.uint8)
+    if hidden.any():
+        # Full repair over confirmed cover plus the registration cell. Fade across at most 3 m of adjacent
+        # grass so small gaps between supported crowns don't outline the mask in the detail texture.
+        distance = ndimage.distance_transform_edt(~hidden, sampling=lidar.CELL_M)
+        weight = np.rint(255 * np.maximum(0, 1 - distance / CANOPY_GROUND_FADE_M) * usable).astype(np.uint8)
+    name = "canopy_ground_hidden.tif"
+    _write_grid(weight, out / name, site.crs, tile)
+    return {"file": name, "crown_cells": int(crowns.sum()), "shadow_cells": int(shadows.sum()),
+            "hidden_cells": int(hidden.sum()), "feather_cells": int((weight > 0).sum() - hidden.sum()),
+            "cell_m": lidar.CELL_M}
+
+
+def canopy_ground_weight(path: Path, size: int, grass: np.ndarray) -> np.ndarray:
+    with rasterio.open(path) as file:
+        weight = _sample_cells(file.read(1), size)
+    return weight.astype(np.float32) / 255 * grass
 
 
 def shadow_gap(darkness: np.ndarray) -> float | None:
@@ -957,6 +1038,7 @@ def build_macro_colour(
     curves: dict | None = None,
     reflectance: Path | None = None,
     reflectance_bands: list[int] | None = None,
+    canopy_ground: Path | None = None,
 ) -> dict:
     """The colour that varies over tens of metres. With `curves` it is written as albedo, class by class.
 
@@ -998,10 +1080,23 @@ def build_macro_colour(
                 by_class[index], measured[layer["name"]] = _measured_colour(
                     by_class[index], shares[index], sunlit, tile, crs, reflectance, reflectance_bands, sigma * spacing
                 )
-        albedo = sum(share * colour for share, colour in zip(shares, by_class, strict=True))
-        smooth = surface.to_encoded(albedo)
     else:
-        smooth = sum(share * colour for share, colour in zip(shares, passed, strict=True))
+        by_class = passed
+    if canopy_ground is not None:
+        index = next(i for i, layer in enumerate(layers) if layer["name"] == surface.GRASS)
+        blend = canopy_ground_weight(canopy_ground, MACRO_PIXELS, own == index)
+        visible = sunlit * (1 - blend)
+        repaired = _low_pass_of_sunlit(values, visible * (own == index), sigma)
+        if curves:
+            repaired = surface.apply_curve(repaired, curves[surface.GRASS])
+            if reflectance:
+                repaired, _ = _measured_colour(
+                    repaired, shares[index], visible, tile, crs, reflectance, reflectance_bands, sigma * spacing
+                )
+        by_class[index] += blend * (repaired - by_class[index])
+    smooth = sum(share * colour for share, colour in zip(shares, by_class, strict=True))
+    if curves:
+        smooth = surface.to_encoded(smooth)
     _write_rgb(smooth, out / "macro_colour.png")
     return {
         "file": "macro_colour.png",
@@ -1100,6 +1195,7 @@ def build_detail(
     layers: list[dict],
     bands: list[int] | None = None,
     roofs: np.ndarray | None = None,
+    canopy_ground: Path | None = None,
 ) -> dict:
     """What the photo shows finer than the macro colour: each pixel over the class's own smooth colour around it.
 
@@ -1166,6 +1262,9 @@ def build_detail(
     # A hidden cell is 1 exactly, however thin the thing that hides it: the fade is on the open side of the edge only.
     trust = np.minimum(_blur(open_cells, DETAIL_FADE_CELLS), open_cells)
     log_ratio = np.clip(np.log2(ratio) * trust, -DETAIL_LOG2_RANGE, DETAIL_LOG2_RANGE)
+    if canopy_ground is not None:
+        index = next(i for i, layer in enumerate(layers) if layer["name"] == surface.GRASS)
+        log_ratio *= 1 - canopy_ground_weight(canopy_ground, DETAIL_PIXELS, own == index)
     _write_rgb(DETAIL_ZERO + DETAIL_ZERO * log_ratio / DETAIL_LOG2_RANGE, out / "detail_ratio.png")
     return {
         "file": "detail_ratio.png",
@@ -1813,6 +1912,26 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
     clean = out / stages["vehicles"]["file"]
     if replacement := stages["vehicles"]["ground_replacement"]:
         classes = {**classes, **replacement, "files": [*classes["files"], *[v["file"] for v in replacement["layers"]]]}
+    class_hashes = [sha256_file(out / name) for name in classes["files"]]
+    canopy_ground = None
+    canopy_ground_key = []
+    if (site.canopy_height and not site.lidar and not site.survey and classes["splits"]
+            and classes["splits"][0]["split"] and any(layer["name"] == surface.GRASS for layer in classes["layers"])):
+        stages["canopy_ground"] = _cached(
+            out,
+            "canopy_ground",
+            _stage_key("canopy-ground-v2", grid, site.crs, cover_hashes, covering["sun"],
+                       geo["true_north_from_grid_north_deg"], sources["elevation"]["sha256"],
+                       sources["imagery"]["sha256"], imagery_bands(site.imagery), classes["splits"],
+                       class_hashes, buildings_key,
+                       sha256_file(Path(site.streetscape.location)) if site.streetscape else None,
+                       cover.CUTOFF_PRIOR_M, MACRO_PIXELS, MACRO_LOW_PASS_M,
+                       CANOPY_GROUND_SHADOW_STOPS, CANOPY_GROUND_FADE_M),
+            lambda: build_canopy_ground(site, dem, imagery, out, covering, classes, roofs,
+                                        geo["true_north_from_grid_north_deg"]),
+        )
+        canopy_ground = out / stages["canopy_ground"]["file"]
+        canopy_ground_key = [["canopy-ground-v2", sha256_file(canopy_ground)]]
     stages["macro_colour"] = _cached(
         out,
         "macro_colour",
@@ -1821,7 +1940,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             site.crs,
             sha256_file(clean),
             cover_hashes,
-            [sha256_file(out / name) for name in classes["files"]],
+            class_hashes,
             MACRO_PIXELS,
             MACRO_LOW_PASS_M,
             bands,
@@ -1835,6 +1954,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             ]
             if reflectance
             else None,
+            *canopy_ground_key,
         ),
         lambda: build_macro_colour(
             tile,
@@ -1847,6 +1967,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             classes["albedo"].get("curves"),
             reflectance,
             [site.reflectance.band(name) for name in ("red", "green", "blue")] if reflectance else None,
+            canopy_ground,
         ),
     )
     macro = stages["macro_colour"]
@@ -1858,7 +1979,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             site.crs,
             sha256_file(clean),
             cover_hashes,
-            [sha256_file(out / name) for name in classes["files"]],
+            class_hashes,
             DETAIL_PIXELS,
             DETAIL_LOG2_RANGE,
             DETAIL_ZERO,
@@ -1876,6 +1997,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             ],
             [covering["cutoff_m"], covering["sun"]["crown_spread_m"]] if covering else None,
             buildings_key,
+            *canopy_ground_key,
         ),
         lambda: build_detail(
             tile,
@@ -1886,6 +2008,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
             classes["layers"],
             None,
             roofs,
+            canopy_ground,
         ),
     )
     detail = stages["detail"]
@@ -2007,6 +2130,7 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
                 site.seed,
                 trees.SETTINGS,
                 trees.COLUMNS,
+                ("tree cutoff policy", cover.CUTOFF_PRIOR_M),
             ),
             lambda: build_trees(
                 site,
@@ -2231,6 +2355,9 @@ def build(site_path: Path, out: Path, cache: Path | None = None, *, internal_bui
     }
     artifacts = [elevation["file"], macro["file"], detail["file"], *classes["files"], *stages["vehicles"]["files"]]
     manifest["internal_only"] = internal_build
+    if canopy_ground is not None:
+        manifest["canopy_ground"] = {key: value for key, value in stages["canopy_ground"].items() if key != "cached"}
+        artifacts.append(canopy_ground.name)
     if survey_lighting:
         manifest["lighting"]["survey_fit"] = survey_lighting
     if ortho:

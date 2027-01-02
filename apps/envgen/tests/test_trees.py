@@ -204,6 +204,27 @@ def test_each_tree_is_found_where_it_stands_at_its_height_and_width_and_a_roof_i
     assert found[0]["species"] is None and any("no species" in prior for prior in manifest["trees"]["priors"])
 
 
+def test_canopy_only_crowns_below_ground_cutoff_need_vegetation_and_height(tmp_path):
+    tile = Tile(h.WEST, h.SOUTH, 1, 126)
+    row, col = np.indices((126, 126))
+    height = np.zeros((126, 126), dtype=np.float32)
+    for x, y, top in ((20, 25, 8.0), (45, 25, 1.5), (72, 25, 12.0), (100, 25, 20.0)):
+        distance = np.hypot(col - x, row - (125 - y))
+        height += np.where(distance <= 5, top * np.sqrt(np.maximum(1 - .75 * (distance / 5)**2, 0)), 0)
+    dem, chm, photo = (tmp_path / file for file in ("dem.tif", "height.tif", "photo.tif"))
+    h.write_raster(dem, np.zeros_like(height), tile.west, tile.north, 1)
+    h.write_raster(chm, height, tile.west, tile.north, 1)
+    h.write_scene(photo, h.GRASS, [(65, 17, 80, 34, h.PAVED)])
+    site = SimpleNamespace(tile=tile, crs=h.CRS, survey=None, lidar=None, tree_mix=None,
+                           imagery=Source("file", str(photo), "test", "2030"), seed=1)
+    classes = {"splits": [{"index": "green", "split": True, "threshold": 0.05}]}
+    report = build_trees(site, tmp_path, dem, photo, chm, tmp_path,
+                         {"height": chm.name, "cutoff_m": 16.625}, classes, None)
+
+    found = inventory(tmp_path, {"trees": report})
+    assert sorted(tree["height_m"] for tree in found) == [8.0, 20.0]
+
+
 def survey(tmp_path, crown):
     """A surface and terrain model of the tile's east half, 300 m off the elevation model, showing one crown only."""
     west, north, count = h.WEST + 63, h.SOUTH + h.SIZE_M, 63
