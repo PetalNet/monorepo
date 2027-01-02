@@ -13,6 +13,7 @@ services:
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ${PUBLIC_REPO_DIR:-/home/docker/fdroid/repo}:/srv/repo:ro
+      - ${PUBLIC_ARCHIVE_DIR:-/home/docker/fdroid/archive}:/srv/archive:ro
       - ${APP_STORE_DIR:-/home/docker/app-store}/repo:/srv/store/repo:ro
       - ${APP_STORE_DIR:-/home/docker/app-store}/hub:/srv/hub:ro
       - ./hub/static:/srv/static:ro
