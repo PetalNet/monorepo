@@ -122,7 +122,7 @@ catalogs:
     oxfmt: 0.82.0
     oxlint: 1.97.0
     oxlint-tsgolint: 7.0.2009
-    prisma: ^7.0.0
+    prisma: ^8.0.0
     svelte-check: ^4.7.0
     # Keep the TS 6 API at the name ecosystem tooling imports. The native TS 7
     # compiler is installed alongside it under the official alias below.
