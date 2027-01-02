@@ -10,6 +10,7 @@
 	"apps": [
 		{ "slug": "point", "package": "dev.petalcat.point_app", "repo": "repo" },
 		{ "slug": "pinch", "package": "com.pinch.pinch", "repo": "repo" },
-		{ "slug": "splashed", "package": "com.splashed.splashed", "repo": "repo" }
+		{ "slug": "splashed", "package": "com.splashed.splashed", "repo": "repo" },
+		{ "slug": "loom", "package": "dev.petalnet.loom_ui_shell", "repo": "repo" }
 	]
 }

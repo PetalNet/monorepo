@@ -11,8 +11,8 @@ push to main -> GitHub Actions builds and signs the APK -> GitHub release
 
 - Repository: `https://fdroid.petalcat.dev/store/repo`, behind a login.
 - Index key fingerprint (SHA-256): `13c63e0bdf3dca58c658a0e88a663540a0a2d263a6bd488af35d9f4d22e5a6e3`
-- The lab's older public repository, `https://fdroid.petalcat.dev/repo`, is served by the same
-  container and is not managed here beyond that.
+- The lab's older public repository, `https://fdroid.petalcat.dev/fdroid/repo` (`/repo` remains as a
+  compatibility alias), is served by the same container and is not managed here beyond that.
 - The app hub, `https://app.petalcat.dev`, is served by the same container. It lists every app in the public repository with a direct APK, an Obtainium link and an add-to-F-Droid link.
 
 ## The hub
