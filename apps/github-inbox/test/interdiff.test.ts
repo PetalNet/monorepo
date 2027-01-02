@@ -59,7 +59,12 @@ const setup = Effect.gen(function* () {
 				{ title: "Title", repoId: 1, bases },
 			),
 		).pipe(
-			Effect.provideService(CurrentUser, { login: "me", avatarUrl: null, token: "unused" }),
+			Effect.provideService(CurrentUser, {
+				login: "me",
+				avatarUrl: null,
+				token: "unused",
+				agents: new Set<string>(),
+			}),
 			Effect.provide(
 				Interdiffs.layer({
 					cache: path.join(root, "cache"),

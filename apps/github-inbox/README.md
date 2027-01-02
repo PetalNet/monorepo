@@ -8,13 +8,25 @@ The page checks GitHub every minute, even in a hidden tab, and shows what arrive
 
 Marking a notification as read or done here does the same on GitHub. Checkboxes mark several at once, except any that changed since the list loaded. Following a link marks it as read.
 
+On an issue, it also says who was assigned and who opened a pull request to close it, and shows what bots comment, such as a warning that the issue is stale. On pull requests, comments from bots and from agents that did not open it are left out. A bot that warns an open pull request is stale or inactive still shows; an agent such as CodeRabbit does not.
+
+## Pages
+
+"In flight" lists your own open pull requests, drafts included, with their reviews and checks. They do not need a notification to be there. Archived repositories are left out.
+
+"Keeping tabs on" has the threads you subscribed to by hand. Everything from a repository you watch goes to the inbox instead. Security alerts have their own page.
+
+"Agents" has what AI agents open. [`rules.ts`](src/lib/server/rules.ts) lists the well-known ones, and you can add your own on the page. A name ending in `[bot]` matches only the GitHub App of that name; any other name matches a user or an app. Each browser keeps its own list, so add your agents in every browser that syncs. An agent's comments on threads that others opened count as a bot's.
+
 ## Hidden notifications
 
 The rules keep some notifications off every page. The first visit lists them, and changes nothing on GitHub until you approve the list. After that, the app marks hidden notifications as done or read on GitHub whenever it is open. Security alerts have their own page and are never cleared. A browser remembers the approval; another browser asks again.
 
-[`src/lib/server/rules.ts`](src/lib/server/rules.ts) lists what never shows, which bots count as agents, whose pull requests show although a bot opened them, which comments are ignored, and which repositories show only pull requests that need you. Those repositories leave out pull requests labeled as waiting for their author, and ones where nobody has answered you. They also show a pull request that someone else merged or closed, until you read it.
+[`src/lib/server/rules.ts`](src/lib/server/rules.ts) lists what never shows, which bots count as agents, whose pull requests show although a bot opened them, and which comments are ignored. An account whose name ends in `-bot` counts as a bot.
 
-Draft pull requests are marked as read and do not show until a person comments on them, reviews them, or asks you to review. Comments from bots do not count, nor do yours on your own draft.
+Watching a repository on GitHub tells the app that you help maintain it. There it leaves out pull requests labeled `status: waiting for author`, and ones where nobody has answered you. It also shows a pull request that someone else merged or closed, until you read it. No repository is named in the code.
+
+Draft pull requests are marked as read and do not show until a person comments on them, reviews them, or asks you to review. Comments from bots do not count, except stale warnings, nor do yours on your own draft.
 
 Actions notifications show only for runs that failed on `main` or `master`. An issue that a pull request closed is hidden when you have a notification for that pull request, unless something else happened on the issue.
 

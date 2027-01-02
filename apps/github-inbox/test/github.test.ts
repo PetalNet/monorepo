@@ -34,6 +34,21 @@ const notifications = () =>
 		},
 	}));
 
+/** An open pull request, as GraphQL gives it. */
+const pull = (
+	number: number,
+	{ archived = false, isDraft = false, reviewDecision = "REVIEW_REQUIRED", state = "PENDING" } = {},
+) => ({
+	number,
+	title: "t",
+	url: `https://github.com/a/b/pull/${number.toString()}`,
+	isDraft,
+	updatedAt: "2026-01-01T00:00:00Z",
+	reviewDecision,
+	repository: { nameWithOwner: "a/b", isArchived: archived },
+	statusCheckRollup: { state },
+});
+
 /** GitHub, where a token is its owner's login. */
 const answer = async (request: Request) => {
 	const login = request.headers.get("authorization")?.replace("Bearer ", "");
@@ -67,10 +82,29 @@ const answer = async (request: Request) => {
 		);
 	}
 
-	const { variables } = (await request.json()) as { variables: Record<string, string | number> };
+	const { variables } = (await request.json()) as {
+		variables: Record<string, string | number | null>;
+	};
 
 	if ("search" in variables) {
 		return Response.json({ data: { viewer: { login }, search: { nodes: [] } } });
+	}
+
+	if ("after" in variables) {
+		const first = variables.after === null;
+
+		return Response.json({
+			data: {
+				viewer: {
+					pullRequests: {
+						pageInfo: { hasNextPage: first, endCursor: "one" },
+						nodes: first
+							? [pull(1, { isDraft: true }), pull(2, { archived: true })]
+							: [pull(3, { reviewDecision: "APPROVED", state: "ERROR" })],
+					},
+				},
+			},
+		});
 	}
 
 	for (const value of Object.values(variables)) {
@@ -101,7 +135,14 @@ const load = (login: string) =>
 		expect(items).toHaveLength(2);
 
 		return new Set(asked);
-	}).pipe(Effect.provideService(CurrentUser, { login, avatarUrl: null, token: login }));
+	}).pipe(
+		Effect.provideService(CurrentUser, {
+			login,
+			avatarUrl: null,
+			token: login,
+			agents: new Set<string>(),
+		}),
+	);
 
 layer(
 	GitHub.layer.pipe(
@@ -166,7 +207,32 @@ layer(
 
 			expect(yield* unread).toEqual(["2"]);
 		}).pipe(
-			Effect.provideService(CurrentUser, { login: "marks", avatarUrl: null, token: "marks" }),
+			Effect.provideService(CurrentUser, {
+				login: "marks",
+				avatarUrl: null,
+				token: "marks",
+				agents: new Set<string>(),
+			}),
+		),
+	);
+
+	it.effect("lists every page of my open pull requests, except in archived repositories", () =>
+		Effect.gen(function* () {
+			const { pulls, truncated } = yield* (yield* GitHub).pulls;
+
+			expect(truncated).toBe(false);
+
+			expect(pulls).toMatchObject([
+				{ number: 1, draft: true, review: null, checks: "running" },
+				{ number: 3, draft: false, review: "approved", checks: "failed" },
+			]);
+		}).pipe(
+			Effect.provideService(CurrentUser, {
+				login: "me",
+				avatarUrl: null,
+				token: "me",
+				agents: new Set<string>(),
+			}),
 		),
 	);
 

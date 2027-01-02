@@ -20,22 +20,65 @@ export const noiseTypes: ReadonlySet<string> = new Set(["CheckSuite", "WorkflowR
 /** Notification reasons that never show, with the same exception. */
 export const noiseReasons: ReadonlySet<string> = new Set(["approval_requested", "ci_activity"]);
 
-/** Bot accounts that do an agent's work. Threads opened by any other bot never show. */
+/**
+ * Accounts that do an agent's work, in lower case. A name with `[bot]` is only the GitHub App,
+ * since someone else can have the same name as a user. Each person can add their own on the Agents
+ * page.
+ */
 export const agents: ReadonlySet<string> = new Set([
 	"amp-code",
-	"chatgpt-codex-connector",
-	"claude",
-	"copilot-swe-agent",
-	"cursor",
-	"devin-ai-integration",
-	"google-labs-jules",
+	"ampagent",
+	// From https://github.com/octoguide/bot/blob/main/src/execution/isEntityFromAI.ts, where
+	// copilot-swe-agent has the name "Copilot" that GitHub's REST API gives it.
+	"amazon-q-developer[bot]",
+	"augmentcode[bot]",
+	"baz-reviewer[bot]",
+	"bito-code-review[bot]",
+	"charliecreates[bot]",
+	"chatgpt-codex-connector[bot]",
+	"claude[bot]",
+	"codeant-ai[bot]",
+	"codegen-sh[bot]",
+	"coderabbitai[bot]",
+	"codiumai-pr-agent-free[bot]",
+	"continue[bot]",
+	"copilot-pull-request-reviewer[bot]",
+	"copilot-swe-agent[bot]",
+	"corgea[bot]",
+	"cto-new[bot]",
+	"cubic-dev-ai[bot]",
+	"cursor[bot]",
+	"devin-ai-integration[bot]",
+	"ellipsis-dev[bot]",
+	"entelligence-ai-pr-reviews[bot]",
+	"factory-droid[bot]",
+	"gemini-cli[bot]",
+	"gemini-code-assist[bot]",
+	"gitauto-ai[bot]",
+	"google-labs-jules[bot]",
+	"greptile-apps[bot]",
+	"kilo-code-bot[bot]",
+	"kiro-agent[bot]",
+	"korbit-ai[bot]",
+	"llamapreview[bot]",
+	"macroscopeapp[bot]",
+	"mentatbot[bot]",
+	"opencode-agent[bot]",
+	"openhands-ai[bot]",
+	"qodo-code-review[bot]",
+	"recurseml[bot]",
+	"roomote[bot]",
+	"seer-by-sentry[bot]",
+	"sourcery-ai[bot]",
+	"tembo[bot]",
+	"what-the-diff[bot]",
 ]);
 
-/** Bots whose open pull requests show, also in strict repositories. */
+/** Bots whose open pull requests show. */
 export const welcomeBots: ReadonlySet<string> = new Set(["allcontributors"]);
 
-/** Bots that run on ordinary user accounts, which GitHub does not mark as bots. */
-export const userBots: ReadonlySet<string> = new Set(["flint-tokens-bot"]);
+/** Bots that run on ordinary user accounts, which GitHub does not mark as bots, by their login. */
+export const userBot = /-bot$/i;
 
 /** Accounts whose comments are ignored. A thread with no other news does not show. */
 export const ignoredCommenters: ReadonlySet<string> = new Set(["allcontributors"]);
@@ -49,11 +92,5 @@ export const ignoredComments: readonly string[] = [
 	"<!-- changesets-release-commenter:",
 ];
 
-/**
- * Repositories where a pull request shows only when it is open, ready and not waiting for its
- * author to answer me, or when someone else merged or closed it since I last read it.
- */
-export const strictRepos: ReadonlySet<string> = new Set(["flint-fyi/flint"]);
-
-/** In a strict repository, hides a pull request from everyone but its author. */
+/** In a repository I watch, hides a pull request from everyone but its author. */
 export const waitingForAuthor = "status: waiting for author";

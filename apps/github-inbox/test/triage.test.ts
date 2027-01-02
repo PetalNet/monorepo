@@ -10,16 +10,21 @@ import {
 	type Subject,
 } from "../src/lib/server/triage.ts";
 
-const strict = "flint-fyi/flint";
-const viewer = { login: "me", reviewRequests: new Set([`${strict}#7`]) };
+const repo = "owner/repo";
+const viewer = {
+	login: "me",
+	reviewRequests: new Set([`${repo}#7`]),
+	agents: new Set(["my-helper", "my-app[bot]"]),
+};
 const person = (login: string) => ({ login, avatarUrl: null, bot: false, user: true });
 const day = (n: number) => `2026-01-0${n.toString()}T00:00:00Z`;
 
 const subject = (over: Partial<Subject> = {}): Subject => ({
 	pull: true,
+	watched: true,
 	number: 1,
 	state: "open",
-	url: "https://github.com/flint-fyi/flint/pull/1",
+	url: "https://github.com/owner/repo/pull/1",
 	author: person("author"),
 	labels: [],
 	assignees: [],
@@ -34,7 +39,7 @@ const subject = (over: Partial<Subject> = {}): Subject => ({
 	...over,
 });
 const notification = (over: Partial<Notification> = {}): Notification => ({
-	repo: strict,
+	repo,
 	type: "PullRequest",
 	title: "",
 	reason: "review_requested",
@@ -45,7 +50,7 @@ const comment = (login: string, at: string, body = "words"): Event => ({
 	kind: "comment",
 	at,
 	actor: person(login),
-	url: `https://github.com/${strict}/pull/1#${at}`,
+	url: `https://github.com/${repo}/pull/1#${at}`,
 	body,
 	html: `<p>${body}</p>`,
 });
@@ -81,7 +86,7 @@ const review = (
 	kind,
 	at,
 	actor: person(login),
-	url: `https://github.com/${strict}/pull/1`,
+	url: `https://github.com/${repo}/pull/1`,
 	body,
 	html: "",
 });
@@ -228,18 +233,22 @@ describe("place", () => {
 			"inbox",
 		],
 	] satisfies [string, Partial<Subject>, string][])(
-		"places %s in a strict repository",
+		"places %s in a watched repository",
 		(_, over, expected) => {
 			expect(place(notification(), subject(over), viewer)).toBe(expected);
 		},
 	);
 
-	it("applies strict rules only to pull requests in strict repositories", () => {
-		expect(place(notification({ repo: "a/b" }), subject(waiting), viewer)).toBe("inbox");
+	it("asks more of pull requests in repositories I watch, whichever way I watch them", () => {
+		const elsewhere = subject({ ...waiting, watched: false });
 
-		expect(place(notification(), subject({ pull: false, state: "issue-open" }), viewer)).toBe(
-			"inbox",
-		);
+		expect(place(notification(), subject(waiting), viewer)).toBe("waiting");
+		expect(place(notification(), elsewhere, viewer)).toBe("inbox");
+		expect(place(notification({ reason: "subscribed" }), elsewhere, viewer)).toBe("waiting");
+
+		expect(
+			place(notification({ reason: "subscribed" }), subject({ ...waiting, pull: false }), viewer),
+		).toBe("inbox");
 	});
 
 	it.each([
@@ -256,8 +265,9 @@ describe("place", () => {
 		(_, after, over, expected) => {
 			expect(
 				place(
-					notification({ repo: "a/b" }),
+					notification(),
 					subject({
+						watched: false,
 						...over,
 						events: [comment("other", day(1)), review("approved", "me", day(2)), ...after],
 					}),
@@ -275,9 +285,9 @@ describe("place", () => {
 			events: [review("approved", "me", day(2)), commit("b", day(4)), forcePush("a", "b", day(5))],
 		});
 
-		for (const repo of ["a/b", strict]) {
+		for (const watched of [false, true]) {
 			const placed = (unchanged: string[]) =>
-				place(notification({ repo }), withUnchanged(pushed, new Set(unchanged)), viewer);
+				place(notification(), withUnchanged({ ...pushed, watched }, new Set(unchanged)), viewer);
 
 			expect(placed([])).toBe("inbox");
 			expect(placed(["a..c"])).toBe("inbox");
@@ -286,14 +296,14 @@ describe("place", () => {
 	});
 
 	it("hides drafts in every repository until someone discusses them or asks me", () => {
-		const draft = subject({ state: "draft" });
+		const draft = subject({ state: "draft", watched: false });
 
-		expect(place(notification({ repo: "a/b" }), draft, viewer)).toBe("read");
-		expect(place(notification({ repo: "a/b", reason: "subscribed" }), draft, viewer)).toBe("read");
+		expect(place(notification(), draft, viewer)).toBe("read");
+		expect(place(notification({ reason: "subscribed" }), draft, viewer)).toBe("read");
 
 		const discussed = { ...draft, events: [comment("other", day(4))] };
 
-		expect(place(notification({ repo: "a/b" }), discussed, viewer)).toBe("inbox");
+		expect(place(notification(), discussed, viewer)).toBe("inbox");
 
 		const requested: Event = {
 			kind: "review_requested",
@@ -302,19 +312,19 @@ describe("place", () => {
 			url: "",
 		};
 
-		expect(place(notification({ repo: "a/b" }), { ...draft, events: [requested] }, viewer)).toBe(
-			"inbox",
-		);
+		expect(place(notification(), { ...draft, events: [requested] }, viewer)).toBe("inbox");
 	});
 
-	it("gives subscriptions, agents and security their own pages", () => {
-		const elsewhere = { repo: "a/b", reason: "subscribed" };
+	it("gives threads I subscribed to, agents and security their own pages", () => {
+		const manual = notification({ reason: "manual" });
 		const byAgent = subject({
 			author: { login: "copilot-swe-agent", avatarUrl: null, bot: true, user: false },
 		});
 
-		expect(place(notification(elsewhere), subject(), viewer)).toBe("tabs");
-		expect(place(notification(elsewhere), byAgent, viewer)).toBe("agents");
+		expect(place(manual, subject({ watched: false }), viewer)).toBe("tabs");
+		expect(place(manual, subject(waiting), viewer)).toBe("tabs");
+		expect(place(manual, null, viewer)).toBe("tabs");
+		expect(place(manual, byAgent, viewer)).toBe("agents");
 
 		expect(place(notification({ type: "RepositoryVulnerabilityAlert" }), null, viewer)).toBe(
 			"security",
@@ -327,6 +337,30 @@ describe("place", () => {
 				viewer,
 			),
 		).toBe("security");
+	});
+
+	it("tells agents from people and apps of the same name", () => {
+		const app = (login: string) => ({ ...person(login), bot: true, user: false });
+		const by = (author: Subject["author"]) => place(notification(), subject({ author }), viewer);
+
+		expect(by(app("claude"))).toBe("agents");
+		expect(by(person("claude"))).toBe("inbox");
+		expect(by(person("ampagent"))).toBe("agents");
+		expect(by(app("my-app"))).toBe("agents");
+		expect(by(person("my-app"))).toBe("inbox");
+		expect(by(person("My-Helper"))).toBe("agents");
+		expect(by(app("my-helper"))).toBe("agents");
+		expect(by(app("unknown"))).toBe("done");
+	});
+
+	it("counts what agents say only on what they opened", () => {
+		const agent = person("my-helper");
+		const said = { ...comment("my-helper", day(4)), actor: agent };
+		const approved = { events: [review("approved", "me", day(2)), said] };
+
+		expect(place(notification(), subject({ state: "draft", events: [said] }), viewer)).toBe("read");
+		expect(place(notification(), subject(approved), viewer)).toBe("done");
+		expect(place(notification(), subject({ ...approved, author: agent }), viewer)).toBe("agents");
 	});
 
 	it.each([
@@ -357,6 +391,14 @@ describe("place", () => {
 		expect(placed([comment("other", day(2)), close])).toBe("done");
 		expect(placed([end("closed", "me", day(5))])).toBe("done");
 		expect(placed([close, comment("me", day(6))])).toBe("done");
+
+		expect(
+			placed([
+				{ kind: "progress", at: day(4), actor: person("other"), url: "", text: "opened #2" },
+				close,
+			]),
+		).toBe("done");
+
 		expect(placed([comment("other", day(4)), close])).toBe("inbox");
 		expect(placed([close, comment("other", day(6))])).toBe("inbox");
 		expect(placed([close], new Set(["a/b#2"]))).toBe("inbox");
@@ -370,14 +412,17 @@ describe("place", () => {
 
 		expect(place(notification({ type: "Release" }), null, viewer)).toBe("done");
 		expect(place(notification({ reason: "ci_activity" }), null, viewer)).toBe("done");
-		expect(place(notification({ repo: "a/b" }), byBot, viewer)).toBe("done");
+		expect(place(notification(), byBot, viewer)).toBe("done");
+		// On an ordinary user account.
+		expect(place(notification(), subject({ author: person("release-bot") }), viewer)).toBe("done");
+		expect(place(notification(), subject({ author: person("abbot") }), viewer)).toBe("inbox");
 	});
 
-	it("shows what allcontributors opens, also in a strict repository", () => {
+	it("shows what allcontributors opens, watched or not", () => {
 		const author = { login: "allcontributors", avatarUrl: null, bot: true, user: false };
 
 		expect(place(notification(), subject({ author }), viewer)).toBe("inbox");
-		expect(place(notification({ repo: "a/b" }), subject({ author }), viewer)).toBe("inbox");
+		expect(place(notification(), subject({ author, watched: false }), viewer)).toBe("inbox");
 		expect(place(notification(), subject({ author, state: "merged" }), viewer)).toBe("done");
 	});
 
@@ -403,7 +448,7 @@ describe("place", () => {
 
 describe("activitySince", () => {
 	const since = (events: Event[], at: string | null = day(3)) =>
-		activitySince(strict, subject({ events }), at, "me");
+		activitySince(repo, subject({ events }), at, viewer);
 
 	it("counts only what other people did since the last read", () => {
 		const { activity, fresh } = since([
@@ -420,9 +465,65 @@ describe("activitySince", () => {
 				actor: { login: "author" },
 				text: "left 2 comments",
 				excerpt: "<p>latest</p>",
-				url: `https://github.com/${strict}/pull/1#${day(5)}`,
+				url: `https://github.com/${repo}/pull/1#${day(5)}`,
 			},
 		]);
+	});
+
+	it("says what bots report and who takes an issue on, but not what bots say on a pull request", () => {
+		const bot = { login: "stale", avatarUrl: null, bot: true, user: false };
+		const warning: Event = { ...comment("stale", day(4)), actor: bot };
+		const progress = (text: string): Event => ({
+			kind: "progress",
+			at: day(5),
+			actor: person("other"),
+			url: "",
+			text,
+		});
+		const on = (pull: boolean) =>
+			activitySince(
+				repo,
+				subject({
+					pull,
+					events: [warning, progress("self-assigned this"), progress("opened pull request #2")],
+				}),
+				day(3),
+				viewer,
+			).activity.map(({ text }) => text);
+
+		expect(on(false)).toEqual(["self-assigned this", "opened pull request #2", "commented"]);
+		expect(on(true)).not.toContain("commented");
+	});
+
+	it("lets a bot's stale warning through on an open pull request", () => {
+		const said = (body: string, login = "github-actions"): Event => ({
+			...comment(login, day(4), body),
+			actor: { login, avatarUrl: null, bot: true, user: false },
+		});
+		const warning = said("This PR is Stale because it has been open 30 days.");
+		const placed = (event: Event, over: Partial<Subject>) =>
+			place(notification(), subject({ ...over, events: [event] }), viewer);
+		const shown = (event: Event, over: Partial<Subject> = {}) =>
+			activitySince(repo, subject({ ...over, events: [event] }), day(3), viewer).fresh;
+
+		expect(placed(warning, { ...mine, state: "draft" })).toBe("inbox");
+		expect(shown(warning)).toBe(true);
+
+		expect(shown(said("This PR has had no activity for 53 days and will close in 7 days."))).toBe(
+			true,
+		);
+
+		expect(shown(warning, { state: "merged" })).toBe(false);
+
+		for (const other of [
+			said("Coverage is 90%"),
+			said("<!-- stale-report --> Coverage is 90%"),
+			said("This reads a stale cache", "coderabbitai"),
+			said("There was no activity to review", "coderabbitai"),
+		]) {
+			expect(placed(other, { ...mine, state: "draft" })).toBe("read");
+			expect(shown(other)).toBe(false);
+		}
 	});
 
 	it("covers several force-pushes with one interdiff, and lists only later commits", () => {
@@ -437,7 +538,7 @@ describe("activitySince", () => {
 			{ text: "pushed a commit", url: "#d" },
 			{
 				text: "force-pushed 2 times",
-				url: "/flint-fyi/flint/pull/1/interdiff?before=a&after=c",
+				url: "/owner/repo/pull/1/interdiff?before=a&after=c",
 			},
 		]);
 	});
@@ -448,8 +549,8 @@ describe("activitySince", () => {
 			events: [forcePush("a", "b", day(4)), forcePush("b", "c", day(5))],
 		});
 		const line = (unchanged: string[]) =>
-			activitySince(strict, withUnchanged(pushed, new Set(unchanged)), day(3), "me").activity;
-		const url = "/flint-fyi/flint/pull/1/interdiff";
+			activitySince(repo, withUnchanged(pushed, new Set(unchanged)), day(3), viewer).activity;
+		const url = "/owner/repo/pull/1/interdiff";
 
 		expect(line([])).toMatchObject([{ kind: "force_push", url: `${url}?before=reviewed&after=c` }]);
 
@@ -473,7 +574,7 @@ describe("activitySince", () => {
 		expect(activity).toMatchObject([
 			{
 				text: "pushed 2 commits",
-				url: "https://github.com/flint-fyi/flint/pull/1/files/a..c",
+				url: "https://github.com/owner/repo/pull/1/files/a..c",
 			},
 		]);
 	});
